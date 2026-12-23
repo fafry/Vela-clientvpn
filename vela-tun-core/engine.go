@@ -1,0 +1,362 @@
+package velatun
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"runtime"
+	"runtime/debug"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+
+	_ "github.com/xtls/xray-core/main/distro/all"
+
+	tun "github.com/sagernet/sing-tun"
+	commonlog "github.com/xtls/xray-core/common/log"
+	"github.com/xtls/xray-core/core"
+	"github.com/xtls/xray-core/transport/internet"
+)
+
+// PlatformCallback bridges Go tunnel events back into Android (VpnService.protect, logs, Live Connections).
+type PlatformCallback interface {
+	Protect(fd int32) bool
+	OnLog(level string, message string)
+	OnConnectionEvent(network string, target string, outbound string)
+}
+
+type callbackBox struct {
+	cb PlatformCallback
+}
+
+var (
+	globalControllersOnce sync.Once
+	activeEngine          atomic.Pointer[VelaEngine]
+)
+
+// VelaEngine owns an in-process Xray-core instance bound directly to a sing-tun stack.
+type VelaEngine struct {
+	mu          sync.Mutex
+	lifecycleMu sync.Mutex // serializes Start/Stop across goroutines and threads
+	callback    atomic.Value // *callbackBox
+
+	instance  *core.Instance
+	nativeTun tun.Tun
+	tunStack  tun.Stack
+	cancel    context.CancelFunc
+	running   bool
+
+	uplink    atomic.Uint64
+	downlink  atomic.Uint64
+	blockIpv6 atomic.Bool
+
+	throttler *eventThrottler
+}
+
+// NewVelaEngine creates an engine ready for InitRuntime and Start.
+func NewVelaEngine() *VelaEngine {
+	return &VelaEngine{
+		throttler: newEventThrottler(),
+	}
+}
+
+// SetCallback stores the platform callback safely (nil-safe).
+func (e *VelaEngine) SetCallback(callback PlatformCallback) {
+	if e == nil {
+		return
+	}
+	e.callback.Store(&callbackBox{cb: callback})
+}
+
+func (e *VelaEngine) getCallback() PlatformCallback {
+	if e == nil {
+		return nil
+	}
+	if box, ok := e.callback.Load().(*callbackBox); ok && box != nil {
+		return box.cb
+	}
+	return nil
+}
+
+func activeCallback() PlatformCallback {
+	if e := activeEngine.Load(); e != nil {
+		return e.getCallback()
+	}
+	return nil
+}
+
+func (e *VelaEngine) emitConnEvent(network string, target string, outbound string) {
+	cb := e.getCallback()
+	if cb == nil || e.throttler == nil || !e.throttler.allow(network+"|"+target) {
+		return
+	}
+	cb.OnConnectionEvent(network, target, outbound)
+}
+
+// SetBlockIpv6 configures whether IPv6 packets trapped in TUN are immediately rejected (used in IPv4-only mode).
+func (e *VelaEngine) SetBlockIpv6(block bool) {
+	if e == nil {
+		return
+	}
+	e.blockIpv6.Store(block)
+}
+
+// ResetNetwork resets the active sing-tun stack network state (e.g. on Wi-Fi <-> LTE handoff).
+func (e *VelaEngine) ResetNetwork() {
+	if e == nil {
+		return
+	}
+	e.mu.Lock()
+	stack := e.tunStack
+	e.mu.Unlock()
+	if stack != nil {
+		stack.ResetNetwork()
+		if cb := e.getCallback(); cb != nil {
+			cb.OnLog("info", "velatun: ResetNetwork completed")
+		}
+	}
+}
+
+// isRunning reports whether this engine currently owns a live Xray instance/TUN stack.
+func (e *VelaEngine) isRunning() bool {
+	if e == nil {
+		return false
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.running
+}
+
+// InitEnvForDelay configures xray.location.asset, Go GC/memory limits, and global
+// socket protection controllers WITHOUT claiming activeEngine.
+func (e *VelaEngine) InitEnvForDelay(assetDir string, memoryLimitMB int32) {
+	if dir := strings.TrimSpace(assetDir); dir != "" {
+		_ = os.Setenv("xray.location.asset", dir)
+		_ = os.Setenv("xray.location.cert", dir)
+	}
+
+	memMB := memoryLimitMB
+	if memMB <= 0 {
+		memMB = 80
+	}
+	debug.SetMemoryLimit(int64(memMB) * 1024 * 1024)
+	debug.SetGCPercent(50)
+
+	globalControllersOnce.Do(func() {
+		_ = internet.RegisterDialerController(func(network, address string, conn syscall.RawConn) error {
+			cb := activeCallback()
+			if cb == nil {
+				return nil
+			}
+			var protectOk = true
+			if err := conn.Control(func(fd uintptr) {
+				if !cb.Protect(int32(fd)) {
+					protectOk = false
+				}
+			}); err != nil {
+				return err
+			}
+			if !protectOk {
+				cb.OnLog("warning", fmt.Sprintf("velatun: VpnService.protect failed for dial %s %s", network, address))
+				return fmt.Errorf("velatun: VpnService.protect failed for dial %s %s", network, address)
+			}
+			return nil
+		})
+
+		_ = internet.RegisterListenerController(func(network, address string, conn syscall.RawConn) error {
+			cb := activeCallback()
+			if cb == nil {
+				return nil
+			}
+			_ = conn.Control(func(fd uintptr) {
+				if !cb.Protect(int32(fd)) {
+					cb.OnLog("warning", fmt.Sprintf("velatun: VpnService.protect failed for listener %s %s", network, address))
+				}
+			})
+			return nil
+		})
+
+		commonlog.RegisterHandler(&xrayLogHandler{})
+	})
+}
+
+// InitRuntime configures xray.location.asset, Go GC/memory limits, socket protection, and log forwarding.
+// It claims activeEngine only if no other engine is currently running.
+func (e *VelaEngine) InitRuntime(assetDir string, memoryLimitMB int32) {
+	e.InitEnvForDelay(assetDir, memoryLimitMB)
+
+	prev := activeEngine.Load()
+	if prev == nil || prev == e || !prev.isRunning() {
+		activeEngine.Store(e)
+	}
+}
+
+type xrayLogHandler struct{}
+
+func (h *xrayLogHandler) Handle(msg commonlog.Message) {
+	if msg == nil {
+		return
+	}
+	cb := activeCallback()
+	if cb == nil {
+		return
+	}
+	text := strings.TrimSpace(msg.String())
+	if text == "" {
+		return
+	}
+	level := "info"
+	lower := strings.ToLower(text)
+	switch {
+	case strings.Contains(lower, "[error]"):
+		level = "error"
+	case strings.Contains(lower, "[warning]"):
+		level = "warning"
+	case strings.Contains(lower, "[debug]"):
+		level = "debug"
+	}
+	cb.OnLog(level, text)
+}
+
+// Start boots Xray-core from configJson and binds sing-tun directly onto tunFd.
+func (e *VelaEngine) Start(
+	configJson string,
+	tunFd int32,
+	mtu int32,
+	tunAddress string,
+	stackMode string,
+	callback PlatformCallback,
+) error {
+	e.SetCallback(callback)
+
+	// Serialize Start/Stop so concurrent callers cannot interleave teardown.
+	e.lifecycleMu.Lock()
+	defer e.lifecycleMu.Unlock()
+
+	_ = e.stopLocked()
+
+	if strings.TrimSpace(configJson) == "" {
+		return errors.New("velatun: config json is empty")
+	}
+	if tunFd < 0 {
+		return fmt.Errorf("velatun: invalid tun fd %d", tunFd)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+
+	// Claim activeEngine right before StartInstance so dialer controller protects startup sockets.
+	activeEngine.Store(e)
+
+	instance, err := core.StartInstance("json", []byte(configJson))
+	if err != nil {
+		cancel()
+		activeEngine.CompareAndSwap(e, nil)
+		return fmt.Errorf("velatun: start xray instance: %w", err)
+	}
+
+	e.mu.Lock()
+	e.instance = instance
+	e.uplink.Store(0)
+	e.downlink.Store(0)
+	e.mu.Unlock()
+
+	stack, native, err := openTunAndStack(ctx, tunFd, mtu, tunAddress, stackMode, &tunHandler{engine: e})
+	if err != nil {
+		e.mu.Lock()
+		e.instance = nil
+		e.mu.Unlock()
+		_ = instance.Close()
+		cancel()
+		activeEngine.CompareAndSwap(e, nil)
+		return err
+	}
+
+	e.mu.Lock()
+	e.nativeTun = native
+	e.tunStack = stack
+	e.cancel = cancel
+	e.running = true
+	e.mu.Unlock()
+
+	return nil
+}
+
+// Stop closes the TUN stack, native descriptor, and Xray instance idempotently.
+func (e *VelaEngine) Stop() error {
+	e.lifecycleMu.Lock()
+	defer e.lifecycleMu.Unlock()
+	return e.stopLocked()
+}
+
+// stopLocked performs teardown. Caller must hold lifecycleMu.
+func (e *VelaEngine) stopLocked() error {
+	e.mu.Lock()
+	if e.instance == nil && e.tunStack == nil && e.nativeTun == nil && !e.running {
+		e.mu.Unlock()
+		activeEngine.CompareAndSwap(e, nil)
+		return nil
+	}
+	cancel := e.cancel
+	stack := e.tunStack
+	native := e.nativeTun
+	inst := e.instance
+	e.cancel = nil
+	e.tunStack = nil
+	e.nativeTun = nil
+	e.instance = nil
+	e.running = false
+	e.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+
+	var errs []error
+	if stack != nil {
+		if err := stack.Close(); err != nil {
+			errs = append(errs, fmt.Errorf("close tun stack: %w", err))
+		}
+	}
+	if native != nil {
+		if err := native.Close(); err != nil {
+			errs = append(errs, fmt.Errorf("close native tun: %w", err))
+		}
+	}
+	if inst != nil {
+		if err := inst.Close(); err != nil {
+			errs = append(errs, fmt.Errorf("close xray instance: %w", err))
+		}
+	}
+
+	// A stopped engine must not stay the active one for global controllers.
+	activeEngine.CompareAndSwap(e, nil)
+
+	runtime.GC()
+	debug.FreeOSMemory()
+
+	return errors.Join(errs...)
+}
+
+func (e *VelaEngine) getInstance() *core.Instance {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.instance
+}
+
+// GetUplinkBytes returns uploaded byte count since Start.
+func (e *VelaEngine) GetUplinkBytes() int64 { return int64(e.uplink.Load()) }
+
+// GetDownlinkBytes returns downloaded byte count since Start.
+func (e *VelaEngine) GetDownlinkBytes() int64 { return int64(e.downlink.Load()) }
+
+// MeasureDelay probes testUrl through a throwaway Xray outbound without opening TUN.
+func (e *VelaEngine) MeasureDelay(configJson string, testUrl string, timeoutMs int32) int32 {
+	return measureDelayWithConfig(configJson, testUrl, timeoutMs)
+}
+
+// GetVersion returns the embedded Xray-core and VelaTUN version tag.
+func (e *VelaEngine) GetVersion() string {
+	return "Xray-core " + core.Version() + " + VelaTUN"
+}

@@ -1,0 +1,22 @@
+[package]
+name = "happ_core"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "happ_core"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+url = { version = "2", default-features = false, features = ["std"] }
+jni = "0.21"
+regex = "1"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = "symbols"

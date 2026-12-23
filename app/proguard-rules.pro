@@ -1,0 +1,65 @@
+# Core native engines
+-keep class io.nekohasekai.libbox.** { *; }
+-dontwarn io.nekohasekai.libbox.**
+
+-keep class libv2ray.** { *; }
+-dontwarn libv2ray.**
+
+-keep class velatun.** { *; }
+-dontwarn velatun.**
+
+-keep class go.** { *; }
+-dontwarn go.**
+
+# hev-socks5-tunnel JNI host (libhev-socks5-tunnel.so binds to com/v2ray/ang/service/TProxyService)
+-keep class com.v2ray.ang.service.TProxyService { *; }
+-keepclassmembers,includedescriptorclasses class com.v2ray.ang.service.TProxyService {
+    native <methods>;
+}
+
+# Rust JNI bridge (libhapp_core.so)
+-keep class com.happvpn.client.core.nativebridge.RustCoreBridge { *; }
+-keep class com.happvpn.client.core.nativebridge.RustCoreBridge$** { *; }
+-keepclassmembers,includedescriptorclasses class com.happvpn.client.core.nativebridge.RustCoreBridge {
+    native <methods>;
+}
+
+# Core VPN, Subscription, Backup, Connections & Native Bridge packages
+-keep class com.happvpn.client.core.** { *; }
+
+# Room entities, DAOs, database & encrypted prefs
+-keep class com.happvpn.client.data.db.** { *; }
+-keep class com.happvpn.client.data.prefs.** { *; }
+-keep @androidx.room.Entity class * { *; }
+-keep @androidx.room.Dao interface * { *; }
+-keep class * extends androidx.room.RoomDatabase { *; }
+
+# Keep attributes required by Kotlinx Serialization, Room & Reflection
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod,RuntimeVisibleAnnotations,RuntimeInvisibleAnnotations
+
+# Strictly preserve Kotlinx Serialization models, Companions and $$serializer under R8 fullMode
+-keep,includedescriptorclasses class com.happvpn.client.**$$serializer { *; }
+-keep,includedescriptorclasses class com.happvpn.client.**$Companion {
+    kotlinx.serialization.KSerializer serializer(...);
+    *;
+}
+-keep @kotlinx.serialization.Serializable class com.happvpn.client.** { *; }
+-keepclassmembers class * {
+    @kotlinx.serialization.Serializable <fields>;
+    @kotlinx.serialization.SerialName <fields>;
+}
+
+# OkHttp / Okio / optional Gson compatibility
+-dontwarn okio.**
+-dontwarn org.conscrypt.**
+-dontwarn org.openjsse.**
+-dontwarn org.bouncycastle.**
+-dontwarn com.google.gson.**
+-keepclassmembers class okhttp3.** { *; }
+-keepattributes Signature
+
+# ErrorProne annotations referenced transitively by Tink / AndroidX Security
+-dontwarn com.google.errorprone.annotations.CanIgnoreReturnValue
+-dontwarn com.google.errorprone.annotations.CheckReturnValue
+-dontwarn com.google.errorprone.annotations.Immutable
+-dontwarn com.google.errorprone.annotations.RestrictedApi

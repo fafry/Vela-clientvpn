@@ -1,0 +1,258 @@
+package com.happvpn.client.core.vpn
+
+import android.content.Context
+import android.net.TrafficStats
+import android.net.VpnService
+import android.os.Process
+import com.happvpn.client.data.prefs.CoreType
+import com.happvpn.client.data.prefs.SplitTunnelMode
+import io.nekohasekai.libbox.CommandServer
+import io.nekohasekai.libbox.CommandServerHandler
+import io.nekohasekai.libbox.Libbox
+import io.nekohasekai.libbox.OverrideOptions
+import io.nekohasekai.libbox.SetupOptions
+import io.nekohasekai.libbox.SystemProxyStatus
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.jsonPrimitive
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+
+class SingBoxCoreEngine(
+    private val vpnService: VpnService,
+    private val context: Context,
+    private val splitMode: SplitTunnelMode,
+    private val splitPackages: Set<String>,
+) : VpnCoreEngine {
+
+    override val coreType: CoreType = CoreType.SING_BOX
+
+    @Volatile
+    private var engineScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val _statsFlow = MutableStateFlow(CoreTrafficStats())
+
+    private fun ensureScope(): CoroutineScope {
+        val current = engineScope
+        return if (current.isActive) {
+            current
+        } else {
+            CoroutineScope(SupervisorJob() + Dispatchers.IO).also { engineScope = it }
+        }
+    }
+    override val statsFlow: Flow<CoreTrafficStats> = _statsFlow.asStateFlow()
+
+    private val _logsFlow = MutableSharedFlow<String>(extraBufferCapacity = 64)
+    override val logsFlow: Flow<String> = _logsFlow.asSharedFlow()
+
+    @Volatile private var commandServer: CommandServer? = null
+    @Volatile private var platformInterface: PlatformInterfaceWrapper? = null
+    private var statsJob: Job? = null
+    @Volatile private var initialized = false
+
+    private fun ensureSetup() {
+        if (initialized) return
+        val baseDir = File(context.filesDir, "singbox").apply { mkdirs() }
+        val workDir = File(baseDir, "work").apply { mkdirs() }
+        val tempDir = File(context.cacheDir, "singbox_tmp").apply { mkdirs() }
+        runCatching {
+            System.loadLibrary("box")
+        }.onFailure { err ->
+            emitLog("System.loadLibrary(\"box\") warning: ${err::class.java.simpleName}: ${err.message}")
+        }
+        runCatching {
+            Libbox.setup(
+                SetupOptions().apply {
+                    basePath = baseDir.absolutePath
+                    workingPath = workDir.absolutePath
+                    tempPath = tempDir.absolutePath
+                    fixAndroidStack = true
+                }
+            )
+            initialized = true
+        }.onFailure { err ->
+            emitLog("Libbox.setup warning: ${err::class.java.simpleName}: ${err.message}")
+        }
+    }
+
+    override suspend fun start(
+        tunFd: Int,
+        configJson: String,
+        callbacks: CoreCallbacks,
+    ) = withContext(Dispatchers.IO) {
+        stop()
+        ensureSetup()
+
+        try {
+            Libbox.checkConfig(configJson)
+            val wrapper = PlatformInterfaceWrapper(
+                vpnService = vpnService,
+                context = context,
+                splitMode = splitMode,
+                splitPackages = splitPackages,
+            )
+            platformInterface = wrapper
+
+            val handler = object : CommandServerHandler {
+                override fun getSystemProxyStatus(): SystemProxyStatus {
+                    return SystemProxyStatus().apply {
+                        available = false
+                        enabled = false
+                    }
+                }
+
+                override fun serviceReload() {
+                    emitLog("serviceReload requested")
+                }
+
+                override fun serviceStop() {
+                    callbacks.onStopped("Stopped by sing-box core")
+                }
+
+                override fun setSystemProxyEnabled(enabled: Boolean) = Unit
+
+                override fun writeDebugMessage(message: String) {
+                    emitLog(message)
+                }
+            }
+
+            val server = Libbox.newCommandServer(handler, wrapper)
+            server.start()
+            server.startOrReloadService(configJson, OverrideOptions())
+            commandServer = server
+
+            startTrafficPolling()
+            val ver = runCatching { Libbox.version() }.getOrDefault("1.12")
+            emitLog("Started sing-box $ver")
+            callbacks.onStarted("sing-box $ver")
+        } catch (t: Throwable) {
+            emitLog("Start error: ${t.message}")
+            stop()
+            callbacks.onError(t.message ?: "sing-box start failed")
+        }
+    }
+
+    override suspend fun stop() = withContext(Dispatchers.IO) {
+        statsJob?.cancel()
+        statsJob = null
+        runCatching { commandServer?.closeService() }
+        runCatching { commandServer?.close() }
+        commandServer = null
+        platformInterface?.closeTunDescriptor()
+        platformInterface = null
+        _statsFlow.value = CoreTrafficStats()
+        engineScope.cancel()
+    }
+
+    override suspend fun measureDelay(configJson: String, testUrl: String): Long = withContext(Dispatchers.IO) {
+        val start = System.nanoTime()
+        runCatching {
+            val proxy = java.net.Proxy(
+                java.net.Proxy.Type.SOCKS,
+                java.net.InetSocketAddress("127.0.0.1", 10808),
+            )
+            val conn = (URL(testUrl).openConnection(proxy) as HttpURLConnection).apply {
+                connectTimeout = 3000
+                readTimeout = 3000
+                requestMethod = "GET"
+                instanceFollowRedirects = false
+            }
+            try {
+                val code = conn.responseCode
+                if (code in 200..399) {
+                    ((System.nanoTime() - start) / 1_000_000L).coerceAtLeast(1L)
+                } else {
+                    -1L
+                }
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrDefault(-1L)
+    }
+
+    override fun onNetworkChanged() {
+        emitLog("Network changed, resetting sing-box sockets")
+        runCatching { commandServer?.resetNetwork() }
+    }
+
+    private fun queryClashApiTotals(): Pair<Long, Long>? = runCatching {
+        val conn = (URL("http://127.0.0.1:9090/connections").openConnection() as HttpURLConnection).apply {
+            connectTimeout = 800
+            readTimeout = 800
+            requestMethod = "GET"
+            VpnRuntimeState.clashApiSecret?.takeIf { it.isNotBlank() }?.let {
+                setRequestProperty("Authorization", "Bearer $it")
+            }
+        }
+        try {
+            if (conn.responseCode !in 200..299) return@runCatching null
+            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            val obj = Json.parseToJsonElement(body).jsonObject
+            val up = obj["uploadTotal"]?.jsonPrimitive?.longOrNull ?: return@runCatching null
+            val down = obj["downloadTotal"]?.jsonPrimitive?.longOrNull ?: return@runCatching null
+            up.coerceAtLeast(0L) to down.coerceAtLeast(0L)
+        } finally {
+            conn.disconnect()
+        }
+    }.getOrNull()
+
+    private fun startTrafficPolling() {
+        statsJob?.cancel()
+        statsJob = ensureScope().launch {
+            val uid = Process.myUid()
+            var baseUp = TrafficStats.getUidTxBytes(uid).coerceAtLeast(0L)
+            var baseDown = TrafficStats.getUidRxBytes(uid).coerceAtLeast(0L)
+            var prevUp = 0L
+            var prevDown = 0L
+            var clashActive = false
+            while (isActive && commandServer != null) {
+                delay(1000L)
+                val clash = queryClashApiTotals()
+                val totalUp: Long
+                val totalDown: Long
+                if (clash != null) {
+                    clashActive = true
+                    totalUp = clash.first
+                    totalDown = clash.second
+                } else if (!clashActive) {
+                    val nowTx = TrafficStats.getUidTxBytes(uid).coerceAtLeast(0L)
+                    val nowRx = TrafficStats.getUidRxBytes(uid).coerceAtLeast(0L)
+                    totalUp = (nowTx - baseUp).coerceAtLeast(0L)
+                    totalDown = (nowRx - baseDown).coerceAtLeast(0L)
+                } else {
+                    totalUp = prevUp
+                    totalDown = prevDown
+                }
+                val stats = CoreTrafficStats(
+                    uplinkBytes = totalUp,
+                    downlinkBytes = totalDown,
+                    uplinkBps = (totalUp - prevUp).coerceAtLeast(0L),
+                    downlinkBps = (totalDown - prevDown).coerceAtLeast(0L),
+                )
+                prevUp = totalUp
+                prevDown = totalDown
+                _statsFlow.value = stats
+            }
+        }
+    }
+
+    private fun emitLog(msg: String) {
+        VpnRuntimeState.appendLog(msg, LogSource.SING_BOX)
+        _logsFlow.tryEmit("${LogSource.SING_BOX.tag} $msg")
+    }
+}

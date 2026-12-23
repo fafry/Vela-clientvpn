@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="vela_bg">#090C0B</color>
+    <color name="vela_surface">#121816</color>
+    <color name="vela_emerald">#4ADE80</color>
+    <color name="ic_launcher_background">#090C0B</color>
+</resources>

@@ -1,0 +1,78 @@
+package com.happvpn.client.di
+
+import android.content.Context
+import androidx.room.Room
+import com.happvpn.client.BuildConfig
+import com.happvpn.client.data.db.AppDatabase
+import com.happvpn.client.data.db.ProxyChainDao
+import com.happvpn.client.data.db.RoutingRuleDao
+import com.happvpn.client.data.db.ServerNodeDao
+import com.happvpn.client.data.db.SubscriptionDao
+import dagger.Module
+import dagger.Provides
+import dagger.hilt.InstallIn
+import dagger.hilt.android.qualifiers.ApplicationContext
+import dagger.hilt.components.SingletonComponent
+import kotlinx.serialization.json.Json
+import okhttp3.OkHttpClient
+import okhttp3.logging.HttpLoggingInterceptor
+import java.util.concurrent.TimeUnit
+import javax.inject.Singleton
+
+@Module
+@InstallIn(SingletonComponent::class)
+object AppModule {
+
+    @Provides
+    @Singleton
+    fun provideJson(): Json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+        isLenient = true
+        prettyPrint = true
+    }
+
+    @Provides
+    @Singleton
+    fun provideDatabase(@ApplicationContext context: Context): AppDatabase {
+        val builder = Room.databaseBuilder(
+            context,
+            AppDatabase::class.java,
+            "happ_vpn.db",
+        ).addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
+        if (BuildConfig.DEBUG) {
+            builder.fallbackToDestructiveMigration()
+        }
+        return builder.build()
+    }
+
+    @Provides
+    fun provideSubscriptionDao(db: AppDatabase): SubscriptionDao = db.subscriptionDao()
+
+    @Provides
+    fun provideServerNodeDao(db: AppDatabase): ServerNodeDao = db.serverNodeDao()
+
+    @Provides
+    fun provideRoutingRuleDao(db: AppDatabase): RoutingRuleDao = db.routingRuleDao()
+
+    @Provides
+    fun provideProxyChainDao(db: AppDatabase): ProxyChainDao = db.proxyChainDao()
+
+    @Provides
+    @Singleton
+    fun provideOkHttpClient(): OkHttpClient {
+        val logging = HttpLoggingInterceptor().apply {
+            level = if (BuildConfig.DEBUG) {
+                HttpLoggingInterceptor.Level.BASIC
+            } else {
+                HttpLoggingInterceptor.Level.NONE
+            }
+        }
+        return OkHttpClient.Builder()
+            .addInterceptor(logging)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(25, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .build()
+    }
+}

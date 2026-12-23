@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">Vela</string>
+    <string name="tile_label">Vela</string>
+    <string name="widget_description">Быстрое подключение и статус активного VPN-туннеля Vela (2x1)</string>
+    <string name="widget_no_server">🌐 Сервер не выбран</string>
+    <string name="widget_status_disconnected">Отключено</string>
+    <string name="widget_toggle_cd">Переключить VPN Vela</string>
+</resources>
