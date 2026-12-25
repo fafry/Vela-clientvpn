@@ -69,6 +69,15 @@ jobs:
   android:
     name: Android (unit tests, lint, debug APKs)
     runs-on: ubuntu-latest
+    env:
+      LIBBOX_VERSION: "2.1.6"
+      LIBBOX_URL: "https://repo1.maven.org/maven2/net/clever-vpn/libbox-android/2.1.6/libbox-android-2.1.6.aar"
+      LIBBOX_SHA256: "fd9fa989910637df97d1eae1d6048236c179ede3f2cfd2a404f842d615e50dad"
+      LIBV2RAY_VERSION: "v26.12.2"
+      LIBV2RAY_URL: "https://github.com/2dust/AndroidLibXrayLite/releases/download/v26.12.2/libv2ray.aar"
+      LIBV2RAY_SHA256: "dbee918663f4f84d647de39858a0432af0d0f06de8df52145fe4c60e5fd2d9c2"
+      # Pinned golang.org/x/mobile version matching scripts/build_vela_tun.ps1
+      GOMOBILE_VERSION: "v0.0.0-20261202152028-1141fba19917"
     steps:
       - uses: actions/checkout@v4
 
@@ -78,6 +87,241 @@ jobs:
           java-version: "17"
 
       - uses: gradle/actions/setup-gradle@v4
+
+      - name: Cache upstream AARs (libbox.aar, libv2ray.aar)
+        id: cache-upstream-aars
+        uses: actions/cache@v4
+        with:
+          path: |
+            app/libs/libbox.aar
+            app/libs/libv2ray.aar
+          key: upstream-aars-libbox-${{ env.LIBBOX_VERSION }}-${{ env.LIBBOX_SHA256 }}-libv2ray-${{ env.LIBV2RAY_VERSION }}-${{ env.LIBV2RAY_SHA256 }}
+
+      - name: Download, verify SHA-256, and strip go/* classes from libbox.aar & libv2ray.aar
+        if: steps.cache-upstream-aars.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p app/libs
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TMP_DIR"' EXIT
+
+          fetch_verify_strip() {
+            local name="$1"
+            local url="$2"
+            local expected_sha256="$3"
+            local out_path="$4"
+            local tmp_aar="${TMP_DIR}/${name}.aar"
+
+            echo "=== Downloading ${name}.aar ==="
+            curl -fSL --retry 3 --retry-delay 2 -o "$tmp_aar" "$url"
+
+            echo "=== Verifying SHA-256 for ${name}.aar ==="
+            echo "${expected_sha256}  ${tmp_aar}" | sha256sum -c -
+
+            echo "=== Stripping duplicate go/* runtime classes from ${name}.aar ==="
+            python3 - "$tmp_aar" "$out_path" <<'PYEOF'
+          import io, sys, zipfile
+
+          src_path, dst_path = sys.argv[1], sys.argv[2]
+          stripped_count = 0
+          with zipfile.ZipFile(src_path, "r") as zin, zipfile.ZipFile(
+              dst_path, "w", compression=zipfile.ZIP_DEFLATED
+          ) as zout:
+              for info in zin.infolist():
+                  data = zin.read(info.filename)
+                  if info.filename == "classes.jar":
+                      buf_out = io.BytesIO()
+                      with zipfile.ZipFile(io.BytesIO(data), "r") as jin, zipfile.ZipFile(
+                          buf_out, "w", compression=zipfile.ZIP_DEFLATED
+                      ) as jout:
+                          for jinfo in jin.infolist():
+                              if jinfo.filename.startswith("go/"):
+                                  stripped_count += 1
+                                  continue
+                              jout.writestr(jinfo, jin.read(jinfo.filename))
+                      zout.writestr(info.filename, buf_out.getvalue())
+                  else:
+                      zout.writestr(info, data)
+          print(f"Wrote {dst_path} (stripped {stripped_count} go/* entries from classes.jar)")
+          PYEOF
+          }
+
+          fetch_verify_strip "libbox" "$LIBBOX_URL" "$LIBBOX_SHA256" "app/libs/libbox.aar"
+          fetch_verify_strip "libv2ray" "$LIBV2RAY_URL" "$LIBV2RAY_SHA256" "app/libs/libv2ray.aar"
+          ls -lh app/libs/libbox.aar app/libs/libv2ray.aar
+
+      - name: Cache vela-tun.aar
+        id: cache-vela-tun-aar
+        uses: actions/cache@v4
+        with:
+          path: app/libs/vela-tun.aar
+          key: vela-tun-aar-${{ runner.os }}-v1-${{ env.GOMOBILE_VERSION }}-${{ hashFiles('vela-tun-core/go.mod', 'vela-tun-core/go.sum', 'vela-tun-core/*.go', 'scripts/build_vela_tun.ps1') }}
+
+      - name: Setup Go for vela-tun.aar
+        if: steps.cache-vela-tun-aar.outputs.cache-hit != 'true'
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: vela-tun-core/go.mod
+          cache-dependency-path: vela-tun-core/go.sum
+
+      - name: Build isolated vela-tun.aar (arm64-v8a, armeabi-v7a)
+        if: steps.cache-vela-tun-aar.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [[ -z "$SDK_ROOT" || ! -d "$SDK_ROOT" ]]; then
+            echo "ERROR: ANDROID_HOME is not set or missing" >&2
+            exit 1
+          fi
+
+          NDK_HOME="${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-}}"
+          if [[ -z "$NDK_HOME" || ! -d "$NDK_HOME" ]]; then
+            NDK_HOME="$(find "$SDK_ROOT/ndk" -maxdepth 1 -mindepth 1 -type d 2>/dev/null | sort -V | tail -n 1 || true)"
+          fi
+          if [[ -z "$NDK_HOME" || ! -d "$NDK_HOME" ]]; then
+            echo "ERROR: Android NDK not found under $SDK_ROOT/ndk" >&2
+            exit 1
+          fi
+
+          ANDROID_JAR="$(find "$SDK_ROOT/platforms" -name android.jar 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [[ -z "$ANDROID_JAR" || ! -f "$ANDROID_JAR" ]]; then
+            echo "ERROR: android.jar not found under $SDK_ROOT/platforms" >&2
+            exit 1
+          fi
+
+          LLVM_BIN="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          if [[ ! -d "$LLVM_BIN" ]]; then
+            LLVM_BIN="$(find "$NDK_HOME/toolchains/llvm/prebuilt" -maxdepth 2 -type d -name bin | head -n 1 || true)"
+          fi
+
+          echo "SDK=$SDK_ROOT"
+          echo "NDK=$NDK_HOME"
+          echo "ANDROID_JAR=$ANDROID_JAR"
+          echo "LLVM_BIN=$LLVM_BIN"
+          go version
+
+          go install "golang.org/x/mobile/cmd/gomobile@${GOMOBILE_VERSION}"
+          go install "golang.org/x/mobile/cmd/gobind@${GOMOBILE_VERSION}"
+          export PATH="$(go env GOPATH)/bin:$PATH"
+
+          REPO_ROOT="$(pwd)"
+          GOMOD_DIR="${REPO_ROOT}/vela-tun-core"
+          OUT_AAR="${REPO_ROOT}/app/libs/vela-tun.aar"
+          BUILD_WORK="$(mktemp -d)"
+          trap 'rm -rf "$BUILD_WORK"' EXIT
+          mkdir -p "${REPO_ROOT}/app/libs"
+
+          # Mirror scripts/build_vela_tun.ps1: isolate go.* -> velatun.seq.* and gojni -> velatunjni
+          # so vela-tun.aar never collides with libv2ray.aar's libgojni.so or go.Seq.
+          (
+            cd "$GOMOD_DIR"
+            GOOS=android CGO_ENABLED=1 gobind -lang=go,java -tags=with_gvisor -outdir="$BUILD_WORK" .
+          )
+
+          JAVA_ROOT="$BUILD_WORK/java"
+          mkdir -p "$JAVA_ROOT/velatun/seq"
+          mv "$JAVA_ROOT/go/"*.java "$JAVA_ROOT/velatun/seq/"
+          rmdir "$JAVA_ROOT/go"
+
+          python3 - "$BUILD_WORK" "$GOMOD_DIR" <<'PYEOF'
+          import os, re, sys
+
+          build_work, gomod_dir = sys.argv[1], sys.argv[2]
+          java_root = os.path.join(build_work, "java")
+          for dirpath, _, filenames in os.walk(java_root):
+              for fn in filenames:
+                  if not fn.endswith(".java"):
+                      continue
+                  p = os.path.join(dirpath, fn)
+                  with open(p, "r", encoding="utf-8") as f:
+                      text = f.read()
+                  text = text.replace("package go;", "package velatun.seq;")
+                  text = text.replace("import go.Seq;", "import velatun.seq.Seq;")
+                  text = text.replace("import go.Universe;", "import velatun.seq.Universe;")
+                  text = text.replace('System.loadLibrary("gojni");', 'System.loadLibrary("velatunjni");')
+                  with open(p, "w", encoding="utf-8") as f:
+                      f.write(text)
+
+          gobind_dir = os.path.join(build_work, "src", "gobind")
+          for dirpath, _, filenames in os.walk(gobind_dir):
+              for fn in filenames:
+                  if not (fn.endswith(".c") or fn.endswith(".h")):
+                      continue
+                  p = os.path.join(dirpath, fn)
+                  with open(p, "r", encoding="utf-8") as f:
+                      text = f.read()
+                  text = text.replace("Java_go_", "Java_velatun_seq_")
+                  text = text.replace("Lgo/", "Lvelatun/seq/")
+                  text = text.replace('"go/Seq', '"velatun/seq/Seq')
+                  text = text.replace('"go/Universe', '"velatun/seq/Universe')
+                  with open(p, "w", encoding="utf-8") as f:
+                      f.write(text)
+
+          with open(os.path.join(gomod_dir, "go.mod"), "r", encoding="utf-8") as f:
+              parent_mod = f.read()
+          patched_mod = re.sub(r"(?m)^module\s+\S+", "module vela_tun_bind_host", parent_mod)
+          patched_mod += f"\n\nrequire vela-tun-core v0.0.0\n\nreplace vela-tun-core => {gomod_dir}\n"
+          with open(os.path.join(build_work, "src", "go.mod"), "w", encoding="utf-8") as f:
+              f.write(patched_mod)
+          PYEOF
+          cp "$GOMOD_DIR/go.sum" "$BUILD_WORK/src/go.sum"
+
+          CLASSES_DIR="$BUILD_WORK/classes"
+          mkdir -p "$CLASSES_DIR"
+          find "$JAVA_ROOT" -name "*.java" > "$BUILD_WORK/java_sources.txt"
+          javac -d "$CLASSES_DIR" -source 1.8 -target 1.8 -bootclasspath "$ANDROID_JAR" @"$BUILD_WORK/java_sources.txt"
+
+          JNI_OUT="$BUILD_WORK/jni"
+          mkdir -p "$JNI_OUT/arm64-v8a" "$JNI_OUT/armeabi-v7a"
+          (
+            cd "$BUILD_WORK/src"
+            echo "=== Building arm64-v8a/libvelatunjni.so ==="
+            GOOS=android GOARCH=arm64 CGO_ENABLED=1 CC="$LLVM_BIN/aarch64-linux-android24-clang" \
+              go build -tags with_gvisor -trimpath "-ldflags=-s -w -buildid= -checklinkname=0" \
+              -buildmode=c-shared -o "$JNI_OUT/arm64-v8a/libvelatunjni.so" ./gobind
+
+            echo "=== Building armeabi-v7a/libvelatunjni.so ==="
+            GOOS=android GOARCH=arm GOARM=7 CGO_ENABLED=1 CC="$LLVM_BIN/armv7a-linux-androideabi24-clang" \
+              go build -tags with_gvisor -trimpath "-ldflags=-s -w -buildid= -checklinkname=0" \
+              -buildmode=c-shared -o "$JNI_OUT/armeabi-v7a/libvelatunjni.so" ./gobind
+          )
+
+          python3 - "$BUILD_WORK" "$OUT_AAR" <<'PYEOF'
+          import os, sys, zipfile
+
+          build_work, out_aar = sys.argv[1], sys.argv[2]
+          classes_dir = os.path.join(build_work, "classes")
+          classes_jar = os.path.join(build_work, "classes.jar")
+          with zipfile.ZipFile(classes_jar, "w", compression=zipfile.ZIP_DEFLATED) as jz:
+              jz.writestr("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\r\nCreated-By: VelaTUN Build\r\n\r\n")
+              for dirpath, _, filenames in os.walk(classes_dir):
+                  for fn in sorted(filenames):
+                      full = os.path.join(dirpath, fn)
+                      rel = os.path.relpath(full, classes_dir).replace(os.sep, "/")
+                      jz.write(full, rel)
+
+          with zipfile.ZipFile(out_aar, "w", compression=zipfile.ZIP_DEFLATED) as az:
+              az.writestr(
+                  "AndroidManifest.xml",
+                  '<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="velatun.aar"><uses-sdk android:minSdkVersion="24"/></manifest>',
+              )
+              az.writestr("proguard.txt", "-keep class velatun.** { *; }\n")
+              az.writestr("R.txt", "")
+              az.writestr("res/", "")
+              az.write(classes_jar, "classes.jar")
+              jni_dir = os.path.join(build_work, "jni")
+              for dirpath, _, filenames in os.walk(jni_dir):
+                  for fn in sorted(filenames):
+                      if not fn.endswith(".so"):
+                          continue
+                      full = os.path.join(dirpath, fn)
+                      rel = "jni/" + os.path.relpath(full, jni_dir).replace(os.sep, "/")
+                      az.write(full, rel)
+          print(f"Packaged {out_aar} ({os.path.getsize(out_aar)} bytes)")
+          PYEOF
+          ls -lh app/libs/vela-tun.aar
 
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
