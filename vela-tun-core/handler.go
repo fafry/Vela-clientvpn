@@ -538,40 +538,47 @@ func measureDelayWithConfig(configJson string, testUrl string, timeoutMs int32) 
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
+	startInstanceMu.Lock()
 	inst, err := core.StartInstance("json", normalized)
+	if err == nil && inst != nil {
+		commonlog.RegisterHandler(&xrayLogHandler{})
+	}
+	startInstanceMu.Unlock()
 	if err != nil || inst == nil {
 		return -1
 	}
 	defer inst.Close()
-	commonlog.RegisterHandler(&xrayLogHandler{})
 
 	u, err := url.Parse(testUrl)
 	if err != nil || u.Hostname() == "" {
 		return -1
 	}
 
-	client := &http.Client{
-		Timeout: timeout,
-		Transport: &http.Transport{
-			DialContext: func(dialCtx context.Context, network, addr string) (net.Conn, error) {
-				host, portStr, splitErr := net.SplitHostPort(addr)
-				if splitErr != nil {
-					host = u.Hostname()
-					if u.Scheme == "https" {
-						portStr = "443"
-					} else {
-						portStr = "80"
-					}
+	transport := &http.Transport{
+		DisableKeepAlives: true,
+		DialContext: func(dialCtx context.Context, network, addr string) (net.Conn, error) {
+			host, portStr, splitErr := net.SplitHostPort(addr)
+			if splitErr != nil {
+				host = u.Hostname()
+				if u.Scheme == "https" {
+					portStr = "443"
+				} else {
+					portStr = "80"
 				}
-				port, convErr := strconv.Atoi(portStr)
-				if convErr != nil || port <= 0 {
-					return nil, fmt.Errorf("invalid port %q", portStr)
-				}
-				dest := xnet.TCPDestination(xnet.ParseAddress(host), xnet.Port(port))
-				return core.Dial(dialCtx, inst, dest)
-			},
+			}
+			port, convErr := strconv.Atoi(portStr)
+			if convErr != nil || port <= 0 {
+				return nil, fmt.Errorf("invalid port %q", portStr)
+			}
+			dest := xnet.TCPDestination(xnet.ParseAddress(host), xnet.Port(port))
+			return core.Dial(dialCtx, inst, dest)
 		},
 	}
+	client := &http.Client{
+		Timeout:   timeout,
+		Transport: transport,
+	}
+	defer client.CloseIdleConnections()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, testUrl, nil)
 	if err != nil {

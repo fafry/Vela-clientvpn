@@ -2,6 +2,7 @@ package com.velavpn.client.core.backup
 
 import com.velavpn.client.data.db.RoutingRuleEntity
 import com.velavpn.client.data.db.ServerNodeEntity
+import com.velavpn.client.data.prefs.XrayTunEngine
 import java.net.URI
 import java.security.GeneralSecurityException
 import java.security.SecureRandom
@@ -305,12 +306,20 @@ object BackupCodec {
                 ),
             )
         }
-        val dto: VelaBackupDto = try {
+        val rawDto: VelaBackupDto = try {
             json.decodeFromString(VelaBackupDto.serializer(), rawJson)
         } catch (e: SerializationException) {
             return Result.failure(e)
         } catch (e: IllegalArgumentException) {
             return Result.failure(e)
+        }
+        val normalizedEngine = XrayTunEngine.normalize(rawDto.tunnelSettings.xrayTunEngine).name
+        val dto = if (rawDto.tunnelSettings.xrayTunEngine == normalizedEngine) {
+            rawDto
+        } else {
+            rawDto.copy(
+                tunnelSettings = rawDto.tunnelSettings.copy(xrayTunEngine = normalizedEngine),
+            )
         }
         return Result.success(dto)
     }

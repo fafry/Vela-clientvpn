@@ -5,7 +5,7 @@ Android VPN-клиент (Android 8.0+, API 26+) с тёмной OLED-палит
 ## Возможности (v1.1.0)
 
 - **Два VPN-ядра + прямой Vela TUN:**
-  - `Xray-core` (`vela-tun.aar` с прямым Go/sing-tun gVisor TUN по умолчанию, реальным определением `outbound` и домена в Live Connections и динамическим лимитом памяти Go runtime; резервный режим `libv2ray.aar` + `hev-socks5-tunnel`) — `VLESS` (`Reality`, `Vision`, `XHTTP`/`SplitHTTP`, `WebSocket`, `gRPC`, `HTTPUpgrade`, TLS Fragment), `VMess`, `Trojan`, `Shadowsocks` и `RAW_XRAY` JSON.
+  - `Xray-core` (`vela-tun.aar` с прямым Go/sing-tun gVisor TUN, поддержкой режима `PROXY_ONLY`, реальным определением `outbound` и домена в Live Connections и динамическим лимитом памяти Go runtime) — `VLESS` (`Reality`, `Vision`, `XHTTP`/`SplitHTTP`, `WebSocket`, `gRPC`, `HTTPUpgrade`, TLS Fragment), `VMess`, `Trojan`, `Shadowsocks` и `RAW_XRAY` JSON.
   - `sing-box` (`libbox.aar`) — `Hysteria 2` (`obfs=salamander`, `up_mbps`/`down_mbps`, port hopping), `RAW_SINGBOX` JSON и резервный режим.
 - **Нативное Rust-ядро (`rust-core/` → `libvela_core.so`):** парсинг подписок и URI, нормализация JSON, сборка конфигов и цепочек с защитой от паник на границе JNI.
 - **Цепочки прокси (Proxy Chaining):** многоходовые маршруты через `dialerProxy` (Xray) и `detour` (sing-box).
@@ -26,7 +26,7 @@ Android VPN-клиент (Android 8.0+, API 26+) с тёмной OLED-палит
 
 - **Android / UI:** Kotlin, Jetpack Compose (Material 3), `kotlinx-collections-immutable`
 - **DI / Данные / Фон:** Hilt, Room (с явными миграциями), `EncryptedSharedPreferences`, `kotlinx.serialization`, OkHttp, WorkManager, CameraX + ZXing
-- **Ядра и нативный слой:** Rust (`rust-core`, JNI), Go (`vela-tun-core`, `gomobile`), `Xray-core`, `sing-box`, `hev-socks5-tunnel`
+- **Ядра и нативный слой:** Rust (`rust-core`, JNI), Go (`vela-tun-core`, `gomobile`), `Xray-core`, `sing-box` (`Libbox`)
 
 ## Подготовка и сборка
 
@@ -71,6 +71,6 @@ Pop-Location
 ### Автосборка подписанных релизов (GitHub Actions)
 
 Workflow [`.github/workflows/release.yml`](.github/workflows/release.yml) запускается при push тега `v*.*.*` или вручную (`workflow_dispatch` с параметрами `tag_name` и `dry_run`, по умолчанию `dry_run=true`).
-Пайплайн проверяет совпадение тега с `versionName`, прогоняет проверки и сборку `rust-core` и `vela-tun-core`, скачивает `libbox.aar`/`libv2ray.aar` с проверкой SHA-256, подписывает release APK из секретов репозитория (`VELA_KEYSTORE_BASE64`, `VELA_KEYSTORE_PASSWORD`, `VELA_KEY_ALIAS`, `VELA_KEY_PASSWORD`), очищает временный ключ (`if: always()`), проверяет подпись (`apksigner verify --print-certs`) и состав нативных `.so`, формирует `SHA256SUMS.txt` и загружает артефакты (dry-run) либо создаёт **Draft Release**.
+Пайплайн проверяет совпадение тега с `versionName`, прогоняет проверки и сборку `rust-core` и `vela-tun-core`, скачивает `libbox.aar` с проверкой SHA-256, подписывает release APK из секретов репозитория (`VELA_KEYSTORE_BASE64`, `VELA_KEYSTORE_PASSWORD`, `VELA_KEY_ALIAS`, `VELA_KEY_PASSWORD`), очищает временный ключ (`if: always()`), проверяет подпись (`apksigner verify --print-certs`) и состав нативных `.so`, формирует `SHA256SUMS.txt` и загружает артефакты (dry-run) либо создаёт **Draft Release**.
 
 Репозиторий: https://github.com/fafry/Vela-clientvpn

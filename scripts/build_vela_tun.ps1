@@ -80,7 +80,7 @@ if (-not (Test-Path (Join-Path $userGoBin "gomobile.exe")) -or -not (Test-Path (
     if ($LASTEXITCODE -ne 0) { throw "go install gobind failed" }
 }
 
-# 5. Generate isolated JNI + Java bindings via gobind so we NEVER collide with libv2ray.aar's libgojni.so or go.Seq
+# 5. Generate isolated JNI + Java bindings via gobind so we NEVER collide with libbox.aar's go.Seq or libbox.so
 $buildWork = Join-Path $GoModDir "build\bind_work"
 if (Test-Path $buildWork) {
     Remove-Item -Path $buildWork -Recurse -Force

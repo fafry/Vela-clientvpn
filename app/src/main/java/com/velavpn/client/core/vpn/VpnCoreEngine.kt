@@ -44,7 +44,7 @@ interface VpnCoreEngine {
 
 /**
  * Context passed to engines that establish TUN via PlatformInterface (sing-box)
- * vs pre-opened tunFd (Xray + hev-socks5-tunnel).
+ * vs pre-opened tunFd (Xray / Vela TUN).
  */
 interface TunServiceHost {
     val vpnService: VpnService

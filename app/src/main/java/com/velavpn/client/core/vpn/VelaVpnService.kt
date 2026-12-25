@@ -70,7 +70,7 @@ import java.util.concurrent.atomic.AtomicLong
  * Single system-registered [VpnService] running in the isolated `:vpn` process.
  *
  * Delegates all Go proxy execution to isolated bound worker services:
- * - [XrayWorkerService] (`:xray`) — Xray-core (`libvelatunjni.so` / `libgojni.so` + `libhev-socks5-tunnel.so`)
+ * - [XrayWorkerService] (`:xray`) — Xray-core (`libvelatunjni.so`)
  * - [SingBoxWorkerService] (`:singbox`) — sing-box (`libbox.so`)
  *
  * This service NEVER loads either Go runtime into `:vpn`, preventing symbol/runtime collisions
@@ -265,11 +265,7 @@ class VelaVpnService : VpnService() {
         val preservedCooldowns = VpnIpcPayloadStore.decodeCooldowns(
             intent.getStringExtra(EXTRA_FAILOVER_COOLDOWNS),
         )
-        val xrayTunEngine = runCatching {
-            XrayTunEngine.valueOf(
-                intent.getStringExtra(EXTRA_XRAY_TUN_ENGINE) ?: XrayTunEngine.VELA_TUN.name,
-            )
-        }.getOrDefault(XrayTunEngine.VELA_TUN)
+        val xrayTunEngine = XrayTunEngine.normalize(intent.getStringExtra(EXTRA_XRAY_TUN_ENGINE))
         val velaTunStack = runCatching {
             VelaTunStackMode.valueOf(
                 intent.getStringExtra(EXTRA_VELA_TUN_STACK) ?: VelaTunStackMode.GVISOR.name,
@@ -656,7 +652,6 @@ class VelaVpnService : VpnService() {
                 VpnRuntimeState.updateStatus(VpnStatus.CONNECTING, nodeId, nodeName, coreType)
 
                 val proxyOnly = tunnelMode == TunnelMode.PROXY_ONLY
-                val useVelaTun = coreType == CoreType.XRAY && !proxyOnly && xrayTunEngine == XrayTunEngine.VELA_TUN
 
                 val effectiveConfigJson = if (coreType == CoreType.XRAY) {
                     val proxyHost = XrayConfigBuilder.extractProxyHost(configJson)
@@ -729,20 +724,12 @@ class VelaVpnService : VpnService() {
                     return@launch
                 }
 
-                val engineKind = when {
-                    coreType == CoreType.SING_BOX -> AlwaysOnVpnPolicy.ENGINE_KIND_SING_BOX
-                    useVelaTun -> AlwaysOnVpnPolicy.ENGINE_KIND_VELA_TUN
-                    else -> AlwaysOnVpnPolicy.ENGINE_KIND_XRAY_HEV
+                val engineKind = when (coreType) {
+                    CoreType.SING_BOX -> AlwaysOnVpnPolicy.ENGINE_KIND_SING_BOX
+                    CoreType.XRAY -> AlwaysOnVpnPolicy.ENGINE_KIND_VELA_TUN
                 }
 
-                val effectiveProxyCfg = if (coreType == CoreType.XRAY && !useVelaTun && !localProxyConfig.hasSocks) {
-                    LocalProxySession.ensureSocksForFallback(localProxyConfig).also {
-                        activeLocalProxyConfig = it
-                        VpnRuntimeState.localProxyConfig = it
-                    }
-                } else {
-                    localProxyConfig
-                }
+                val effectiveProxyCfg = localProxyConfig
 
                 val options = buildWorkerOptions(
                     coreType = coreType,
@@ -1137,7 +1124,6 @@ class VelaVpnService : VpnService() {
 
     private suspend fun runActiveTunnelProbe(): Boolean {
         return if (activeCoreType == CoreType.XRAY &&
-            activeXrayTunEngine == XrayTunEngine.VELA_TUN &&
             !activeHasLocalProxy &&
             !lastConfigJson.isNullOrBlank()
         ) {
@@ -1549,11 +1535,7 @@ class VelaVpnService : VpnService() {
                 lastNodeId = candidate.id
                 lastNodeName = displayName
 
-                val engineKind = if (activeXrayTunEngine == XrayTunEngine.VELA_TUN) {
-                    AlwaysOnVpnPolicy.ENGINE_KIND_VELA_TUN
-                } else {
-                    AlwaysOnVpnPolicy.ENGINE_KIND_XRAY_HEV
-                }
+                val engineKind = AlwaysOnVpnPolicy.ENGINE_KIND_VELA_TUN
                 val options = buildWorkerOptions(
                     coreType = CoreType.XRAY,
                     splitMode = activeSplitMode,

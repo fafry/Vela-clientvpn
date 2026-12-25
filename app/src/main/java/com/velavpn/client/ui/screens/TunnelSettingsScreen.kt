@@ -288,24 +288,19 @@ fun TunnelSettingsScreen(
             // ── 2. TUN engine ─────────────────────────────────────────────────
             SettingsSectionCard(title = "TUN-движок") {
                 Text(
-                    text = "Движок туннеля для Xray (VLESS / VMess / Trojan / SS)",
+                    text = "Xray использует нативный Vela TUN, sing-box — Libbox",
                     style = MaterialTheme.typography.bodyMedium,
                     color = VelaMuted,
                 )
                 Spacer(Modifier.height(12.dp))
 
-                XrayTunEngine.entries.forEach { engine ->
-                    TunEngineOptionCard(
-                        engine = engine,
-                        selected = engine == draft.xrayTunEngine,
-                        onSelect = { draft = draft.copy(xrayTunEngine = engine) },
-                    )
-                    if (engine != XrayTunEngine.entries.last()) {
-                        Spacer(Modifier.height(10.dp))
-                    }
-                }
+                TunEngineOptionCard(
+                    engine = XrayTunEngine.VELA_TUN,
+                    selected = true,
+                    onSelect = { draft = draft.copy(xrayTunEngine = XrayTunEngine.VELA_TUN) },
+                )
 
-                AnimatedVisibility(visible = draft.xrayTunEngine == XrayTunEngine.VELA_TUN) {
+                AnimatedVisibility(visible = true) {
                     Column(modifier = Modifier.padding(top = 12.dp)) {
                         VelaDivider()
                         Spacer(Modifier.height(12.dp))
@@ -842,14 +837,8 @@ private fun TunEngineOptionCard(
         )
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
-            val engineTitle = when (engine) {
-                XrayTunEngine.VELA_TUN -> "Vela TUN"
-                XrayTunEngine.HEV_SOCKS5 -> "hev-socks5-tunnel"
-            }
-            val engineSubtitle = when (engine) {
-                XrayTunEngine.VELA_TUN -> "Прямой движок Go/gVisor · быстрее на UDP/QUIC"
-                XrayTunEngine.HEV_SOCKS5 -> "Классический движок · минимальный расход RAM"
-            }
+            val engineTitle = "Vela TUN · Libbox"
+            val engineSubtitle = "Xray: прямой Go/gVisor (Vela TUN) · sing-box: Libbox"
             Text(
                 text = engineTitle,
                 style = MaterialTheme.typography.bodyLarge.copy(

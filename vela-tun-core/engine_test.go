@@ -4,6 +4,8 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"strings"
 	"sync"
@@ -721,5 +723,93 @@ func TestXrayLogHandlerFiltersDebug(t *testing.T) {
 	}
 	if !strings.HasPrefix(cb.logs[0], "info:") || !strings.HasPrefix(cb.logs[1], "warning:") {
 		t.Fatalf("unexpected log levels: %v", cb.logs)
+	}
+}
+
+func TestStartProxyOnlyAndConcurrentMeasureDelay(t *testing.T) {
+	t.Cleanup(func() { activeEngine.Store(nil) })
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+
+	freedomCfg := `{"outbounds":[{"protocol":"freedom","tag":"direct","settings":{}}]}`
+
+	// 1. Inactive engine: nil-safe and concurrent MeasureDelay calls succeed without blocking or claiming activeEngine.
+	var nilEngine *VelaEngine
+	if got := nilEngine.MeasureDelay(freedomCfg, srv.URL, 1000); got != -1 {
+		t.Fatalf("nil MeasureDelay = %d, want -1", got)
+	}
+
+	probeEngine := NewVelaEngine()
+	var wg sync.WaitGroup
+	errs := make(chan string, 16)
+	for i := 0; i < 6; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			probeEngine.InitEnvForDelay("", 128)
+			d := probeEngine.MeasureDelay(freedomCfg, srv.URL, 3000)
+			if d <= 0 {
+				errs <- "inactive concurrent MeasureDelay returned <= 0"
+			}
+			if idx == 0 {
+				if bad := probeEngine.MeasureDelay("not-json", srv.URL, 500); bad != -1 {
+					errs <- "invalid config should return -1"
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for msg := range errs {
+		t.Fatal(msg)
+	}
+	if got := activeEngine.Load(); got != nil {
+		t.Fatalf("MeasureDelay with inactive engine must leave activeEngine nil, got %p", got)
+	}
+
+	// 2. Active proxy-only engine: StartProxyOnly works without TUN fd, and concurrent MeasureDelay never disturbs it.
+	active := NewVelaEngine()
+	if err := active.StartProxyOnly("", nil); err == nil {
+		t.Fatal("StartProxyOnly with empty config must fail")
+	}
+	if err := active.StartProxyOnly(freedomCfg, stubCallback{}); err != nil {
+		t.Fatalf("StartProxyOnly failed: %v", err)
+	}
+	if activeEngine.Load() != active {
+		t.Fatal("StartProxyOnly must claim activeEngine")
+	}
+
+	var activeWg sync.WaitGroup
+	activeErrs := make(chan string, 12)
+	for i := 0; i < 6; i++ {
+		activeWg.Add(1)
+		go func() {
+			defer activeWg.Done()
+			probeEngine.InitEnvForDelay("", 96)
+			if d := probeEngine.MeasureDelay(freedomCfg, srv.URL, 3000); d <= 0 {
+				activeErrs <- "active concurrent MeasureDelay returned <= 0"
+			}
+		}()
+	}
+	activeWg.Wait()
+	close(activeErrs)
+	for msg := range activeErrs {
+		t.Fatal(msg)
+	}
+	if activeEngine.Load() != active || !active.isRunning() {
+		t.Fatal("concurrent MeasureDelay must not stop or replace active proxy-only engine")
+	}
+
+	if err := active.Stop(); err != nil {
+		t.Fatalf("Stop proxy-only failed: %v", err)
+	}
+	if err := active.Stop(); err != nil {
+		t.Fatalf("idempotent second Stop failed: %v", err)
+	}
+	if activeEngine.Load() != nil {
+		t.Fatal("Stop must clear activeEngine")
 	}
 }

@@ -2,20 +2,11 @@
 -keep class io.nekohasekai.libbox.** { *; }
 -dontwarn io.nekohasekai.libbox.**
 
--keep class libv2ray.** { *; }
--dontwarn libv2ray.**
-
 -keep class velatun.** { *; }
 -dontwarn velatun.**
 
 -keep class go.** { *; }
 -dontwarn go.**
-
-# hev-socks5-tunnel JNI host (libhev-socks5-tunnel.so binds to com/v2ray/ang/service/TProxyService)
--keep class com.v2ray.ang.service.TProxyService { *; }
--keepclassmembers,includedescriptorclasses class com.v2ray.ang.service.TProxyService {
-    native <methods>;
-}
 
 # Rust JNI bridge (libvela_core.so)
 -keep class com.velavpn.client.core.nativebridge.RustCoreBridge { *; }

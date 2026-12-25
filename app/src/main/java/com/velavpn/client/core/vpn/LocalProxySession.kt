@@ -101,7 +101,7 @@ object LocalProxySession {
 
     /**
      * Ensures a valid [LocalProxyConfig] with SOCKS5 credentials exists when
-     * falling back from Vela TUN to `hev-socks5-tunnel`.
+     * Ensures a loopback SOCKS5 proxy config exists when needed for local proxy fallback.
      */
     fun ensureSocksForFallback(current: LocalProxyConfig?): LocalProxyConfig {
         if (current != null && current.hasSocks) return current

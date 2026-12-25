@@ -86,12 +86,16 @@ enum class CoreStrategy(val label: String) {
 enum class XrayTunEngine(val label: String, val subtitle: String) {
     VELA_TUN(
         label = "Vela TUN (Прямой, Go/gVisor)",
-        subtitle = "Быстрее на UDP/QUIC и высоких скоростях, без SOCKS5-прослойки",
-    ),
-    HEV_SOCKS5(
-        label = "hev-socks5-tunnel (Классический, C)",
-        subtitle = "Минимальный расход RAM, проверенный фолбэк",
-    ),
+        subtitle = "Нативный движок Xray-core + sing-tun/gVisor без SOCKS5-прослойки",
+    );
+
+    companion object {
+        /**
+         * Normalizes any persisted or legacy engine identifier (e.g. `HEV_SOCKS5`,
+         * `hev-socks5-tunnel`, `libv2ray`, `XRAY_HEV`) to [VELA_TUN].
+         */
+        fun normalize(raw: String?): XrayTunEngine = VELA_TUN
+    }
 }
 
 enum class VelaTunStackMode(val label: String, val stackValue: String) {
@@ -539,10 +543,8 @@ class AppPrefsStore @Inject constructor(
         set(value) = prefs.edit().putBoolean(KEY_AUTO_FAILOVER, value).apply()
 
     var xrayTunEngine: XrayTunEngine
-        get() = runCatching {
-            XrayTunEngine.valueOf(prefs.getString(KEY_XRAY_TUN_ENGINE, XrayTunEngine.VELA_TUN.name)!!)
-        }.getOrDefault(XrayTunEngine.VELA_TUN)
-        set(value) = prefs.edit().putString(KEY_XRAY_TUN_ENGINE, value.name).apply()
+        get() = XrayTunEngine.normalize(prefs.getString(KEY_XRAY_TUN_ENGINE, XrayTunEngine.VELA_TUN.name))
+        set(value) = prefs.edit().putString(KEY_XRAY_TUN_ENGINE, XrayTunEngine.VELA_TUN.name).apply()
 
     var velaTunStackMode: VelaTunStackMode
         get() = runCatching {

@@ -1224,7 +1224,7 @@ internal fun AboutSubscreen(
                 subtitle = if (velaTunVersion != null) {
                     "Активен: $velaTunVersion (sing-tun / gVisor)"
                 } else {
-                    "Фолбэк на hev-socks5-tunnel (текущий ABI без libvelatunjni.so)"
+                    "Недоступен на текущем ABI (нет libvelatunjni.so)"
                 },
             )
             VelaDivider()
@@ -1232,7 +1232,7 @@ internal fun AboutSubscreen(
                 icon = Icons.Rounded.Dns,
                 iconTint = VelaBlue,
                 title = "Сетевые ядра",
-                subtitle = "Vela TUN (Go/gVisor) · Xray-core (libv2ray) · sing-box (libbox) · hev-socks5-tunnel",
+                subtitle = "Vela TUN (Go/gVisor) · Xray-core · sing-box (Libbox)",
             )
         }
     }

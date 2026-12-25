@@ -27,9 +27,6 @@ jobs:
       LIBBOX_VERSION: "2.1.6"
       LIBBOX_URL: "https://repo1.maven.org/maven2/net/clever-vpn/libbox-android/2.1.6/libbox-android-2.1.6.aar"
       LIBBOX_SHA256: "fd9fa989910637df97d1eae1d6048236c179ede3f2cfd2a404f842d615e50dad"
-      LIBV2RAY_VERSION: "v26.12.2"
-      LIBV2RAY_URL: "https://github.com/2dust/AndroidLibXrayLite/releases/download/v26.12.2/libv2ray.aar"
-      LIBV2RAY_SHA256: "dbee918663f4f84d647de39858a0432af0d0f06de8df52145fe4c60e5fd2d9c2"
       # Pinned golang.org/x/mobile version matching scripts/build_vela_tun.ps1
       GOMOBILE_VERSION: "v0.0.0-20261202152028-1141fba19917"
     steps:
@@ -191,16 +188,14 @@ jobs:
         working-directory: vela-tun-core
         run: go test -race -v -count=1 ./...
 
-      - name: Cache upstream AARs (libbox.aar, libv2ray.aar)
+      - name: Cache upstream AAR (libbox.aar)
         id: cache-upstream-aars
         uses: actions/cache@v4
         with:
-          path: |
-            app/libs/libbox.aar
-            app/libs/libv2ray.aar
-          key: upstream-aars-libbox-${{ env.LIBBOX_VERSION }}-${{ env.LIBBOX_SHA256 }}-libv2ray-${{ env.LIBV2RAY_VERSION }}-${{ env.LIBV2RAY_SHA256 }}
+          path: app/libs/libbox.aar
+          key: upstream-aars-libbox-${{ env.LIBBOX_VERSION }}-${{ env.LIBBOX_SHA256 }}
 
-      - name: Download, verify SHA-256, and strip go/* classes from libbox.aar & libv2ray.aar
+      - name: Download, verify SHA-256, and strip go/* classes from libbox.aar
         if: steps.cache-upstream-aars.outputs.cache-hit != 'true'
         shell: bash
         run: |
@@ -251,8 +246,7 @@ jobs:
           }
 
           fetch_verify_strip "libbox" "$LIBBOX_URL" "$LIBBOX_SHA256" "app/libs/libbox.aar"
-          fetch_verify_strip "libv2ray" "$LIBV2RAY_URL" "$LIBV2RAY_SHA256" "app/libs/libv2ray.aar"
-          ls -lh app/libs/libbox.aar app/libs/libv2ray.aar
+          ls -lh app/libs/libbox.aar
 
       - name: Cache vela-tun.aar
         id: cache-vela-tun-aar
@@ -534,16 +528,18 @@ jobs:
             echo "=== Verifying native libraries in $apk ==="
             listing="$(unzip -l "$apk")"
             echo "$listing" | grep "lib/${abi}/" || true
-            for required in libvela_core.so libvelatunjni.so libhev-socks5-tunnel.so libbox.so libgojni.so; do
+            for required in libvela_core.so libvelatunjni.so libbox.so; do
               if ! grep -q "lib/${abi}/${required}$" <<< "$listing"; then
                 echo "ERROR: missing lib/${abi}/${required} in $apk" >&2
                 exit 1
               fi
             done
-            if grep -q "libhapp_core\.so" <<< "$listing"; then
-              echo "ERROR: forbidden legacy libhapp_core.so found in $apk" >&2
-              exit 1
-            fi
+            for forbidden in libgojni.so libhev-socks5-tunnel.so libhapp_core.so; do
+              if grep -q "lib/${abi}/${forbidden}$" <<< "$listing"; then
+                echo "ERROR: forbidden legacy lib/${abi}/${forbidden} found in $apk" >&2
+                exit 1
+              fi
+            done
           done
 
           echo "cert_sha256=${CERT_SHA256}" >> "$GITHUB_OUTPUT"

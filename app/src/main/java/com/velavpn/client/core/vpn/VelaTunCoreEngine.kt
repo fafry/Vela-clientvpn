@@ -28,8 +28,7 @@ import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
 /**
- * In-process direct TUN engine backed by `vela-tun.aar` (Xray-core + sing-tun/gVisor),
- * bypassing the 127.0.0.1:10808 SOCKS5 hop used by hev-socks5-tunnel.
+ * In-process direct TUN engine backed by `vela-tun.aar` (Xray-core + sing-tun/gVisor).
  */
 class VelaTunCoreEngine(
     private val context: Context,
@@ -38,6 +37,7 @@ class VelaTunCoreEngine(
     private val mtu: Int = 1400,
     private val tunAddress: String = "10.0.0.1/30,fdfe:dcba:9876::1/126",
     private val blockIpv6: Boolean = false,
+    private val proxyOnly: Boolean = false,
     private val vpnService: VpnService? = null,
     private val hostBridge: IVpnHostBridge? = null,
     private val onConnectionEventRelay: ((network: String, host: String, port: Int, outbound: String) -> Unit)? = null,
@@ -130,7 +130,7 @@ class VelaTunCoreEngine(
         callbacksForProtect = callbacks
         stopInternal()
 
-        if (tunFd < 0) {
+        if (!proxyOnly && tunFd < 0) {
             callbacks.onError("Invalid TUN fd for Vela TUN")
             return@withContext
         }
@@ -149,12 +149,17 @@ class VelaTunCoreEngine(
             core.initRuntime(assetDir.absolutePath, memLimitMb)
             core.setCallback(platformCallback)
             core.setBlockIpv6(blockIpv6)
-            core.start(configJson, tunFd, mtu, tunAddress, stackMode, platformCallback)
+            if (proxyOnly) {
+                core.startProxyOnly(configJson, platformCallback)
+            } else {
+                core.start(configJson, tunFd, mtu, tunAddress, stackMode, platformCallback)
+            }
 
             startStatsPolling(core)
 
             val version = runCatching { core.version }.getOrDefault("VelaTUN")
-            emitLog("Started $version (stack=$stackMode)")
+            val modeLabel = if (proxyOnly) "proxy-only" else "stack=$stackMode"
+            emitLog("Started $version ($modeLabel)")
             callbacks.onStarted(version)
         } catch (t: Throwable) {
             val reason = "${t::class.java.simpleName}: ${t.message ?: "VelaTUN start failed"}"

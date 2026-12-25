@@ -18,7 +18,6 @@ import com.velavpn.client.data.prefs.IpType
 import com.velavpn.client.data.prefs.RoutingPreset
 import com.velavpn.client.ui.screens.copyYPlaneTightly
 import com.velavpn.client.widget.WidgetVpnTrampolineActivity
-import com.v2ray.ang.service.TProxyService
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.int
@@ -133,23 +132,6 @@ class ReleaseReadinessFixesTest {
 
         assertTrue(selectorB.isInCooldown(1L, now))
         assertEquals(2L, selectorB.pickBestInitial(candidates, now)?.id)
-    }
-
-    @Test
-    fun hevTunnelYamlSupportsIpv4Ipv6AndDualStack() {
-        val dualStack = TProxyService.buildHevTunnelYaml(
-            ipv4 = "10.0.0.2",
-            ipv6 = "fdfe:dcba:9876::1",
-        )
-        assertTrue(dualStack.contains("ipv4: 10.0.0.2"))
-        assertTrue(dualStack.contains("ipv6: 'fdfe:dcba:9876::1'"))
-
-        val v6Only = TProxyService.buildHevTunnelYaml(
-            ipv4 = null,
-            ipv6 = "fdfe:dcba:9876::1",
-        )
-        assertFalse(v6Only.contains("ipv4:"))
-        assertTrue(v6Only.contains("ipv6: 'fdfe:dcba:9876::1'"))
     }
 
     @Test

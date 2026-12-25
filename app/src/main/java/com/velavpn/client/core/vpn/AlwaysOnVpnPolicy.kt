@@ -35,7 +35,6 @@ object AlwaysOnVpnPolicy {
     const val OPT_SOCKS_PASSWORD = "opt_socks_password"
 
     const val ENGINE_KIND_VELA_TUN = "VELA_TUN"
-    const val ENGINE_KIND_XRAY_HEV = "XRAY_HEV"
     const val ENGINE_KIND_SING_BOX = "SING_BOX"
 
     const val MAX_INLINE_CONFIG_BYTES = 256 * 1024

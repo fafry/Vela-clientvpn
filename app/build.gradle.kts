@@ -95,7 +95,6 @@ android {
         }
         jniLibs {
             useLegacyPackaging = true
-            pickFirsts += setOf("**/libgojni.so")
         }
     }
 

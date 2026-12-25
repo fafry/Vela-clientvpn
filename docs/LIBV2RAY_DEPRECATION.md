@@ -3,7 +3,9 @@
 Дата аудита: 2026-12-25 (ветка `feat/v1.2.0`).  
 Цель: оценить фактическую экономию размера APK, карту зависимостей, главные блокеры и риски перед возможным удалением legacy-стека (`libv2ray.aar` / `libgojni.so` + `libhev-socks5-tunnel.so`) в релизе **v1.3.0**.
 
-> **Важно:** В v1.2.0 `libv2ray.aar` и `libhev-socks5-tunnel.so` **НЕ удаляются** — документ фиксирует результаты аудита и пошаговый план миграции.
+> **Статус (v1.3.0, Этап 1):** Удаление выполнено. `libv2ray.aar` (`libgojni.so`), `libhev-socks5-tunnel.so`, `XrayCoreEngine` и `TProxyService` полностью удалены; `ServerPingTester` переведён на `:xray` AIDL (`VelaEngine.measureDelay`), `PROXY_ONLY` поддержан напрямую в `VelaEngine.StartProxyOnly`. Исторический аудит ниже сохранён для справки.
+>
+> **Важно (архив v1.2.0):** В v1.2.0 `libv2ray.aar` и `libhev-socks5-tunnel.so` ещё не удалялись.
 
 ---
 

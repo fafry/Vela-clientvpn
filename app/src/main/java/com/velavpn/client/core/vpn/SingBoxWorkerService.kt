@@ -5,7 +5,7 @@ import com.velavpn.client.data.prefs.SplitTunnelMode
 
 /**
  * Isolated `:singbox` worker process hosting sing-box (`libbox.so`).
- * NEVER loads `libvelatunjni.so` or `libgojni.so`.
+ * NEVER loads `libvelatunjni.so`.
  */
 class SingBoxWorkerService : BaseVpnWorkerService() {
 

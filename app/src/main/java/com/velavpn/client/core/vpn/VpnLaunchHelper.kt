@@ -142,8 +142,7 @@ object VpnLaunchHelper {
         val proxyCfg = LocalProxySession.createForSession(
             shareEnabled = prefsStore.localProxyShareEnabled,
             needsSocks = prefsStore.localProxyShareEnabled ||
-                (selection.core == CoreType.XRAY &&
-                    (tunnelMode == TunnelMode.PROXY_ONLY || prefsStore.xrayTunEngine == XrayTunEngine.HEV_SOCKS5)),
+                (selection.core == CoreType.XRAY && tunnelMode == TunnelMode.PROXY_ONLY),
             needsHttp = prefsStore.localProxyShareEnabled ||
                 (tunnelMode != TunnelMode.TUN_ONLY && prefsStore.updateViaVpnEnabled) ||
                 (selection.core == CoreType.SING_BOX && prefsStore.updateViaVpnEnabled),
@@ -297,8 +296,7 @@ object VpnLaunchHelper {
         val chainProxyCfg = LocalProxySession.createForSession(
             shareEnabled = prefsStore.localProxyShareEnabled,
             needsSocks = prefsStore.localProxyShareEnabled ||
-                (selection.core == CoreType.XRAY &&
-                    (tunnelMode == TunnelMode.PROXY_ONLY || prefsStore.xrayTunEngine == XrayTunEngine.HEV_SOCKS5)),
+                (selection.core == CoreType.XRAY && tunnelMode == TunnelMode.PROXY_ONLY),
             needsHttp = prefsStore.localProxyShareEnabled ||
                 (tunnelMode != TunnelMode.TUN_ONLY && prefsStore.updateViaVpnEnabled) ||
                 (selection.core == CoreType.SING_BOX && prefsStore.updateViaVpnEnabled),

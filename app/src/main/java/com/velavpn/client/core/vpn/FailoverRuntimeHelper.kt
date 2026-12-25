@@ -10,7 +10,6 @@ import com.velavpn.client.data.prefs.IpType
 import com.velavpn.client.data.prefs.RoutingPreset
 import com.velavpn.client.data.prefs.TunnelMode
 import com.velavpn.client.data.prefs.VelaTunStackMode
-import com.velavpn.client.data.prefs.XrayTunEngine
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
@@ -162,9 +161,7 @@ object FailoverRuntimeHelper {
 
         val proxyCfg = localProxyConfig ?: LocalProxySession.createForSession(
             shareEnabled = ctx.localProxyShareEnabled,
-            needsSocks = selection.core == CoreType.XRAY &&
-                (tunnelMode == TunnelMode.PROXY_ONLY ||
-                    runCatching { XrayTunEngine.valueOf(ctx.xrayTunEngine) }.getOrDefault(XrayTunEngine.VELA_TUN) == XrayTunEngine.HEV_SOCKS5) ||
+            needsSocks = (selection.core == CoreType.XRAY && tunnelMode == TunnelMode.PROXY_ONLY) ||
                 ctx.localProxyShareEnabled,
             needsHttp = (tunnelMode != TunnelMode.TUN_ONLY && ctx.updateViaVpnEnabled) ||
                 ctx.localProxyShareEnabled ||

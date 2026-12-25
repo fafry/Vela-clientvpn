@@ -1780,9 +1780,7 @@ class MainViewModel @Inject constructor(
             runCatching { DnsPreset.valueOf(ts.dnsPreset) }.getOrNull()?.let { prefsStore.dnsPreset = it }
             prefsStore.fakeIpEnabled = ts.fakeIpEnabled
             prefsStore.autoFailoverEnabled = ts.autoFailoverEnabled
-            runCatching { com.velavpn.client.data.prefs.XrayTunEngine.valueOf(ts.xrayTunEngine) }.getOrNull()?.let {
-                prefsStore.xrayTunEngine = it
-            }
+            prefsStore.xrayTunEngine = com.velavpn.client.data.prefs.XrayTunEngine.normalize(ts.xrayTunEngine)
             runCatching { com.velavpn.client.data.prefs.VelaTunStackMode.valueOf(ts.velaTunStackMode) }.getOrNull()?.let {
                 prefsStore.velaTunStackMode = it
             }

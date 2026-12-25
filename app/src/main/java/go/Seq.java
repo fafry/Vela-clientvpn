@@ -21,7 +21,7 @@ import java.util.logging.Logger;
 
 // Seq is a sequence of machine-dependent encoded values.
 // Used by automatically generated language bindings to talk to Go.
-// Process-aware loader: :singbox loads libbox.so; :xray / main process loads libgojni.so.
+// Process-aware loader: libbox.so (go.Seq) must ONLY be loaded inside the :singbox process.
 public class Seq {
 	private static Logger log = Logger.getLogger("GoSeq");
 
@@ -36,11 +36,10 @@ public class Seq {
 
 	static {
 		String procName = resolveProcessName();
-		if (procName.endsWith(":singbox")) {
-			System.loadLibrary("box");
-		} else {
-			System.loadLibrary("gojni");
+		if (!procName.endsWith(":singbox")) {
+			throw new UnsatisfiedLinkError("libbox.so must only be loaded in the :singbox process (current=" + procName + ")");
 		}
+		System.loadLibrary("box");
 		init();
 		Universe.touch();
 	}

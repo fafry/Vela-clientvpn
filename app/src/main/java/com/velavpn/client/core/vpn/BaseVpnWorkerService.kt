@@ -71,6 +71,11 @@ abstract class BaseVpnWorkerService : Service() {
         engine.start(tunFd = tunFd, configJson = configJson, callbacks = callbacks)
     }
 
+    protected open suspend fun measureDelayStateless(
+        configJson: String,
+        testUrl: String,
+    ): Long = -1L
+
     private val binder = object : IVpnEngineWorker.Stub() {
         override fun startEngine(
             configJson: String?,
@@ -165,11 +170,21 @@ abstract class BaseVpnWorkerService : Service() {
         override fun measureDelay(configJson: String?, testUrl: String?): Long {
             val cfg = configJson?.takeIf { it.isNotBlank() } ?: return -1L
             val url = testUrl?.takeIf { it.isNotBlank() } ?: "https://www.gstatic.com/generate_204"
-            val engine = activeEngine ?: return -1L
+            val engine = activeEngine
             return runBlocking {
                 withTimeoutOrNull(6_000L) {
                     withContext(Dispatchers.IO) {
-                        runCatching { engine.measureDelay(cfg, url) }.getOrDefault(-1L)
+                        try {
+                            if (engine != null) {
+                                engine.measureDelay(cfg, url)
+                            } else {
+                                measureDelayStateless(cfg, url)
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            -1L
+                        }
                     }
                 } ?: -1L
             }

@@ -391,24 +391,6 @@ class MultiCoreTest {
     }
 
     @Test
-    fun hevTunnelYamlIncludesUdpRelayAndMatchesIpv4MtuWithoutMappedDns() {
-        val yaml = com.v2ray.ang.service.TProxyService.buildHevTunnelYaml(
-            socksHost = "127.0.0.1",
-            socksPort = 10808,
-            mtu = 1500,
-            ipv4 = "10.0.0.2",
-        )
-
-        assertTrue("hev tunnel must relay udp", yaml.contains("udp: 'udp'"))
-        assertTrue("mtu must match", yaml.contains("mtu: 1500"))
-        assertTrue("ipv4 must match", yaml.contains("ipv4: 10.0.0.2"))
-        assertTrue("socks port must match", yaml.contains("port: 10808"))
-        assertTrue("socks address must match", yaml.contains("address: 127.0.0.1"))
-        assertFalse("mapped-dns must not be present", yaml.contains("mapped-dns"))
-        assertFalse("ipv6 must not be present", yaml.contains("ipv6"))
-    }
-
-    @Test
     fun xrayNormalizerConfiguresSocksInDnsOutRule53UseIpv4NoLocalhostAndPreResolvedHosts() {
         val raw = """
             {

@@ -32,6 +32,10 @@ type callbackBox struct {
 
 var (
 	globalControllersOnce sync.Once
+	globalEnvMu           sync.Mutex
+	lastAssetDir          string
+	delayMemoryApplied    bool
+	startInstanceMu       sync.Mutex
 	activeEngine          atomic.Pointer[VelaEngine]
 )
 
@@ -154,19 +158,35 @@ func clampGoMemoryLimitMB(memoryLimitMB int32) int32 {
 }
 
 // InitEnvForDelay configures xray.location.asset, Go GC/memory limits, and global
-// socket protection controllers WITHOUT claiming activeEngine.
+// socket protection controllers WITHOUT claiming activeEngine or clobbering a
+// running tunnel's memory limit / asset directory.
 //
 // NOTE: debug.SetMemoryLimit is process-global and governs the entire Go runtime
 // in the :xray process (Xray-core + gVisor + sing-tun), not just this engine.
 func (e *VelaEngine) InitEnvForDelay(assetDir string, memoryLimitMB int32) {
-	if dir := strings.TrimSpace(assetDir); dir != "" {
+	e.initEnv(assetDir, memoryLimitMB, false)
+}
+
+func (e *VelaEngine) initEnv(assetDir string, memoryLimitMB int32, force bool) {
+	runningOther := func() bool {
+		prev := activeEngine.Load()
+		return prev != nil && prev.isRunning() && prev != e
+	}()
+
+	globalEnvMu.Lock()
+	if dir := strings.TrimSpace(assetDir); dir != "" && dir != lastAssetDir && (force || !runningOther) {
 		_ = os.Setenv("xray.location.asset", dir)
 		_ = os.Setenv("xray.location.cert", dir)
+		lastAssetDir = dir
 	}
 
-	memMB := clampGoMemoryLimitMB(memoryLimitMB)
-	debug.SetMemoryLimit(int64(memMB) * 1024 * 1024)
-	debug.SetGCPercent(50)
+	if force || (!delayMemoryApplied && !runningOther) {
+		memMB := clampGoMemoryLimitMB(memoryLimitMB)
+		debug.SetMemoryLimit(int64(memMB) * 1024 * 1024)
+		debug.SetGCPercent(50)
+		delayMemoryApplied = true
+	}
+	globalEnvMu.Unlock()
 
 	globalControllersOnce.Do(func() {
 		_ = internet.RegisterDialerController(func(network, address string, conn syscall.RawConn) error {
@@ -204,10 +224,11 @@ func protectSocketController(role, network, address string, conn syscall.RawConn
 // InitRuntime configures xray.location.asset, Go GC/memory limits, socket protection, and log forwarding.
 // It claims activeEngine only if no other engine is currently running.
 func (e *VelaEngine) InitRuntime(assetDir string, memoryLimitMB int32) {
-	e.InitEnvForDelay(assetDir, memoryLimitMB)
-
 	prev := activeEngine.Load()
-	if prev == nil || prev == e || !prev.isRunning() {
+	force := prev == nil || prev == e || !prev.isRunning()
+	e.initEnv(assetDir, memoryLimitMB, force)
+
+	if force {
 		activeEngine.Store(e)
 	}
 }
@@ -287,14 +308,18 @@ func (e *VelaEngine) Start(
 	// Claim activeEngine right before StartInstance so dialer controller protects startup sockets.
 	activeEngine.Store(e)
 
+	startInstanceMu.Lock()
 	instance, err := core.StartInstance("json", []byte(configJson))
+	if err == nil {
+		// core.StartInstance replaces the global Xray log handler; re-register ours right after.
+		commonlog.RegisterHandler(&xrayLogHandler{})
+	}
+	startInstanceMu.Unlock()
 	if err != nil {
 		cancel()
 		activeEngine.CompareAndSwap(e, nil)
 		return fmt.Errorf("velatun: start xray instance: %w", err)
 	}
-	// core.StartInstance replaces the global Xray log handler; re-register ours right after.
-	commonlog.RegisterHandler(&xrayLogHandler{})
 
 	e.mu.Lock()
 	e.instance = instance
@@ -317,6 +342,55 @@ func (e *VelaEngine) Start(
 	e.nativeTun = native
 	e.tunStack = stack
 	e.cancel = cancel
+	e.running = true
+	e.mu.Unlock()
+
+	return nil
+}
+
+// StartProxyOnly boots Xray-core from configJson without opening a TUN interface.
+// Used for TunnelMode.PROXY_ONLY where only local SOCKS5/HTTP inbounds are active.
+func (e *VelaEngine) StartProxyOnly(
+	configJson string,
+	callback PlatformCallback,
+) error {
+	e.SetCallback(callback)
+
+	e.lifecycleMu.Lock()
+	defer e.lifecycleMu.Unlock()
+
+	if err := e.stopLocked(); err != nil {
+		teardownErr := fmt.Errorf("velatun: teardown before proxy-only start failed: %w", err)
+		if cb := e.getCallback(); cb != nil {
+			cb.OnLog("error", teardownErr.Error())
+		}
+		return teardownErr
+	}
+
+	if strings.TrimSpace(configJson) == "" {
+		return errors.New("velatun: config json is empty")
+	}
+
+	activeEngine.Store(e)
+
+	startInstanceMu.Lock()
+	instance, err := core.StartInstance("json", []byte(configJson))
+	if err == nil {
+		commonlog.RegisterHandler(&xrayLogHandler{})
+	}
+	startInstanceMu.Unlock()
+	if err != nil {
+		activeEngine.CompareAndSwap(e, nil)
+		return fmt.Errorf("velatun: start proxy-only xray instance: %w", err)
+	}
+
+	e.mu.Lock()
+	e.instance = instance
+	e.nativeTun = nil
+	e.tunStack = nil
+	e.cancel = nil
+	e.uplink.Store(0)
+	e.downlink.Store(0)
 	e.running = true
 	e.mu.Unlock()
 
@@ -406,6 +480,9 @@ func (e *VelaEngine) GetDownlinkBytes() int64 { return int64(e.downlink.Load()) 
 
 // MeasureDelay probes testUrl through a throwaway Xray outbound without opening TUN.
 func (e *VelaEngine) MeasureDelay(configJson string, testUrl string, timeoutMs int32) int32 {
+	if e == nil {
+		return -1
+	}
 	return measureDelayWithConfig(configJson, testUrl, timeoutMs)
 }
 

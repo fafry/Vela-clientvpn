@@ -1,6 +1,5 @@
 package com.velavpn.client
 
-import com.v2ray.ang.service.TProxyService
 import com.velavpn.client.core.backup.BackupChainDto
 import com.velavpn.client.core.backup.BackupCodec
 import com.velavpn.client.core.backup.BackupManualNodeDto
@@ -157,15 +156,6 @@ class V110Stage2Tests {
         val sbHttp = sbCfg["inbounds"]!!.jsonArray.first { it.jsonObject["tag"]?.jsonPrimitive?.content == "http-in" }.jsonObject
         assertEquals(cfg.httpPort, sbHttp["listen_port"]!!.jsonPrimitive.int)
         assertEquals(cfg.username, sbHttp["users"]!!.jsonArray[0].jsonObject["username"]!!.jsonPrimitive.content)
-
-        val hevYaml = TProxyService.buildHevTunnelYaml(
-            socksPort = cfg.socksPort,
-            username = cfg.username,
-            password = cfg.password,
-        )
-        assertTrue(hevYaml.contains("port: ${cfg.socksPort}"))
-        assertTrue(hevYaml.contains("username: '${cfg.username}'"))
-        assertTrue(hevYaml.contains("password: '${cfg.password}'"))
 
         val clients = VpnProxyClientFactory.selectClients(
             baseClient = OkHttpClient(),

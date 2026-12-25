@@ -1,15 +1,33 @@
 package com.velavpn.client.core.vpn
 
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
+import android.os.DeadObjectException
+import android.os.IBinder
+import android.os.RemoteException
 import com.velavpn.client.core.subscription.ProxyOutboundSpec
 import com.velavpn.client.core.subscription.ProxyProtocol
 import com.velavpn.client.data.db.ServerNodeEntity
 import com.velavpn.client.data.prefs.PingMode
 import com.velavpn.client.data.prefs.ServerSortMode
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import libv2ray.Libv2ray
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
@@ -60,10 +78,279 @@ object ServerNodeListFilter {
     }
 }
 
+/**
+ * Abstraction for measuring Xray outbound delay without loading Go runtimes in the UI process.
+ */
+interface XrayDelayClient {
+    suspend fun measureDelay(configJson: String, testUrl: String, timeoutMs: Int): Long
+}
+
+internal object NoopXrayDelayClient : XrayDelayClient {
+    override suspend fun measureDelay(configJson: String, testUrl: String, timeoutMs: Int): Long = -1L
+}
+
+/**
+ * Reusable binding session contract for [BoundXrayDelayClient] so batch reuse,
+ * timeouts, error recovery, and idle unbinding are unit-testable without Android Framework.
+ */
+internal interface XrayWorkerBindingHandle {
+    val isAlive: Boolean
+    fun measureDelayBlocking(configJson: String, testUrl: String): Long
+    fun unbind()
+}
+
+internal interface XrayWorkerConnector {
+    suspend fun bind(timeoutMs: Long): XrayWorkerBindingHandle?
+}
+
+/**
+ * Reusable AIDL client that binds once to [XrayWorkerService] (`:xray`) for a batch of
+ * pings, limits concurrent Binder calls, retries once on [DeadObjectException], and
+ * unbinds automatically after an idle period once all in-flight calls complete.
+ */
+internal class BoundXrayDelayClient(
+    private val connector: XrayWorkerConnector,
+    private val bindTimeoutMs: Long = DEFAULT_BIND_TIMEOUT_MS,
+    private val idleUnbindDelayMs: Long = DEFAULT_IDLE_UNBIND_DELAY_MS,
+    maxConcurrency: Int = DEFAULT_MAX_CONCURRENCY,
+    private val idleScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+) : XrayDelayClient {
+
+    constructor(
+        context: Context,
+        bindTimeoutMs: Long = DEFAULT_BIND_TIMEOUT_MS,
+        idleUnbindDelayMs: Long = DEFAULT_IDLE_UNBIND_DELAY_MS,
+    ) : this(
+        connector = AndroidXrayWorkerConnector(context.applicationContext),
+        bindTimeoutMs = bindTimeoutMs,
+        idleUnbindDelayMs = idleUnbindDelayMs,
+    )
+
+    private val stateMutex = Mutex()
+    private val callSemaphore = Semaphore(maxConcurrency.coerceAtLeast(1))
+    private var activeCalls: Int = 0
+    private var cachedHandle: XrayWorkerBindingHandle? = null
+    private var idleUnbindJob: Job? = null
+
+    override suspend fun measureDelay(configJson: String, testUrl: String, timeoutMs: Int): Long {
+        if (configJson.isBlank()) return -1L
+        val safeTimeoutMs = timeoutMs.coerceAtLeast(250).toLong()
+
+        stateMutex.withLock {
+            idleUnbindJob?.cancel()
+            idleUnbindJob = null
+            activeCalls += 1
+        }
+
+        try {
+            return callSemaphore.withPermit {
+                withTimeoutOrNull(safeTimeoutMs + bindTimeoutMs) {
+                    executeWithSingleReconnect(configJson, testUrl, safeTimeoutMs)
+                } ?: -1L
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } finally {
+            stateMutex.withLock {
+                activeCalls = (activeCalls - 1).coerceAtLeast(0)
+                if (activeCalls == 0 && cachedHandle != null) {
+                    idleUnbindJob?.cancel()
+                    idleUnbindJob = idleScope.launch {
+                        delay(idleUnbindDelayMs)
+                        unbindIfIdle()
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun executeWithSingleReconnect(
+        configJson: String,
+        testUrl: String,
+        timeoutMs: Long,
+    ): Long {
+        var attempt = 0
+        while (attempt < 2) {
+            attempt += 1
+            val handle = acquireHandle() ?: return -1L
+            try {
+                return withTimeoutOrNull(timeoutMs) {
+                    withContext(Dispatchers.IO) {
+                        handle.measureDelayBlocking(configJson, testUrl)
+                    }
+                } ?: -1L
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: DeadObjectException) {
+                invalidateHandle(handle)
+                VpnRuntimeState.appendLog(
+                    "Xray ping worker died (attempt $attempt): ${e.message}",
+                    LogSource.XRAY,
+                )
+                if (attempt >= 2) return -1L
+            } catch (e: RemoteException) {
+                VpnRuntimeState.appendLog(
+                    "Xray ping AIDL error: ${e::class.java.simpleName}: ${e.message}",
+                    LogSource.XRAY,
+                )
+                return -1L
+            } catch (e: Exception) {
+                VpnRuntimeState.appendLog(
+                    "Xray ping failed: ${e::class.java.simpleName}: ${e.message}",
+                    LogSource.XRAY,
+                )
+                return -1L
+            }
+        }
+        return -1L
+    }
+
+    private suspend fun acquireHandle(): XrayWorkerBindingHandle? = stateMutex.withLock {
+        val current = cachedHandle
+        if (current != null && current.isAlive) {
+            return@withLock current
+        }
+        if (current != null) {
+            runCatching { current.unbind() }
+            cachedHandle = null
+        }
+        val bound = connector.bind(bindTimeoutMs) ?: return@withLock null
+        cachedHandle = bound
+        bound
+    }
+
+    private suspend fun invalidateHandle(expected: XrayWorkerBindingHandle) = stateMutex.withLock {
+        if (cachedHandle === expected) {
+            cachedHandle = null
+        }
+        runCatching { expected.unbind() }
+    }
+
+    suspend fun unbindIfIdle() = stateMutex.withLock {
+        if (activeCalls == 0) {
+            val handle = cachedHandle
+            cachedHandle = null
+            idleUnbindJob?.cancel()
+            idleUnbindJob = null
+            if (handle != null) {
+                runCatching { handle.unbind() }
+            }
+        }
+    }
+
+    companion object {
+        const val DEFAULT_BIND_TIMEOUT_MS = 5_000L
+        const val DEFAULT_IDLE_UNBIND_DELAY_MS = 10_000L
+        const val DEFAULT_MAX_CONCURRENCY = 4
+    }
+}
+
+private class AndroidXrayWorkerConnector(
+    private val appContext: Context,
+) : XrayWorkerConnector {
+
+    override suspend fun bind(timeoutMs: Long): XrayWorkerBindingHandle? {
+        val deferred = CompletableDeferred<IVpnEngineWorker>()
+        val unbindOnce = AtomicBoolean(false)
+        val conn = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+                val worker = IVpnEngineWorker.Stub.asInterface(service)
+                if (worker != null) {
+                    if (!deferred.isCompleted) deferred.complete(worker)
+                } else if (!deferred.isCompleted) {
+                    deferred.completeExceptionally(IllegalStateException("Null XrayWorkerService binder"))
+                }
+            }
+
+            override fun onServiceDisconnected(name: ComponentName?) {
+                if (!deferred.isCompleted) {
+                    deferred.completeExceptionally(IllegalStateException("XrayWorkerService disconnected during bind"))
+                }
+            }
+
+            override fun onBindingDied(name: ComponentName?) {
+                onServiceDisconnected(name)
+            }
+        }
+
+        val intent = Intent(appContext, XrayWorkerService::class.java)
+        val bound = try {
+            appContext.bindService(intent, conn, Context.BIND_AUTO_CREATE)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            VpnRuntimeState.appendLog(
+                "Failed to bind XrayWorkerService for ping: ${e::class.java.simpleName}: ${e.message}",
+                LogSource.XRAY,
+            )
+            false
+        }
+        if (!bound) {
+            if (unbindOnce.compareAndSet(false, true)) {
+                runCatching { appContext.unbindService(conn) }
+            }
+            return null
+        }
+
+        val worker = try {
+            withTimeoutOrNull(timeoutMs) {
+                deferred.await()
+            }
+        } catch (e: CancellationException) {
+            if (unbindOnce.compareAndSet(false, true)) {
+                runCatching { appContext.unbindService(conn) }
+            }
+            throw e
+        } catch (e: Exception) {
+            VpnRuntimeState.appendLog(
+                "XrayWorkerService bind error: ${e::class.java.simpleName}: ${e.message}",
+                LogSource.XRAY,
+            )
+            null
+        }
+
+        if (worker == null) {
+            if (unbindOnce.compareAndSet(false, true)) {
+                runCatching { appContext.unbindService(conn) }
+            }
+            return null
+        }
+
+        return object : XrayWorkerBindingHandle {
+            override val isAlive: Boolean
+                get() = runCatching { worker.asBinder().isBinderAlive }.getOrDefault(false)
+
+            override fun measureDelayBlocking(configJson: String, testUrl: String): Long =
+                worker.measureDelay(configJson, testUrl)
+
+            override fun unbind() {
+                if (unbindOnce.compareAndSet(false, true)) {
+                    runCatching { appContext.unbindService(conn) }
+                }
+            }
+        }
+    }
+}
+
 @Singleton
-class ServerPingTester @Inject constructor(
+class ServerPingTester internal constructor(
     private val xrayAssetManager: XrayAssetManager,
+    private val delayClient: XrayDelayClient,
 ) {
+    @Inject
+    constructor(
+        @ApplicationContext context: Context,
+        xrayAssetManager: XrayAssetManager,
+    ) : this(
+        xrayAssetManager = xrayAssetManager,
+        delayClient = BoundXrayDelayClient(context),
+    )
+
+    internal constructor(xrayAssetManager: XrayAssetManager) : this(
+        xrayAssetManager = xrayAssetManager,
+        delayClient = NoopXrayDelayClient,
+    )
+
     suspend fun measureNodeDelayMs(
         spec: ProxyOutboundSpec,
         mode: PingMode,
@@ -115,7 +402,7 @@ class ServerPingTester @Inject constructor(
         timeoutMs: Int,
     ): Int? {
         val hasGeo = runCatching { xrayAssetManager.hasGeoAssets() }.getOrDefault(false)
-        val configJson = runCatching {
+        val configJson = try {
             XrayConfigBuilder.buildXrayConfigJson(
                 spec = spec,
                 options = XrayBuildOptions(
@@ -123,35 +410,24 @@ class ServerPingTester @Inject constructor(
                     geoFilesAvailable = hasGeo,
                 ),
             )
-        }.getOrNull() ?: return null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return null
+        }
 
-        val safeTimeoutMs = timeoutMs.coerceAtLeast(250).toLong()
-        return withTimeoutOrNull(safeTimeoutMs) {
-            suspendCancellableCoroutine { cont ->
-                val done = AtomicBoolean(false)
-                val future = nativeProbeExecutor.submit {
-                    val delayResult: Int? = try {
-                        System.loadLibrary("gojni")
-                        val assetDir = xrayAssetManager.ensureGeoAssetsCopied()
-                        Libv2ray.initCoreEnv(assetDir.absolutePath, "")
-                        val delayMs = Libv2ray.measureOutboundDelay(configJson, testUrl)
-                        if (delayMs > 0L) delayMs.toInt() else null
-                    } catch (t: Throwable) {
-                        VpnRuntimeState.appendLog(
-                            "Real-Delay failed for ${spec.name}: ${t::class.java.simpleName}: ${t.message}",
-                            LogSource.XRAY,
-                        )
-                        null
-                    }
-                    if (done.compareAndSet(false, true) && cont.isActive) {
-                        cont.resume(delayResult)
-                    }
-                }
-                cont.invokeOnCancellation {
-                    done.set(true)
-                    future.cancel(true)
-                }
-            }
+        val safeTimeoutMs = timeoutMs.coerceAtLeast(250)
+        return try {
+            val delayMs = delayClient.measureDelay(configJson, testUrl, safeTimeoutMs)
+            if (delayMs > 0L) delayMs.toInt() else null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            VpnRuntimeState.appendLog(
+                "Real-Delay failed for ${spec.name}: ${e::class.java.simpleName}: ${e.message}",
+                LogSource.XRAY,
+            )
+            null
         }
     }
 
@@ -171,7 +447,7 @@ class ServerPingTester @Inject constructor(
                         val startNs = System.nanoTime()
                         socket.connect(InetSocketAddress(host, port), safeTimeoutMs)
                         ((System.nanoTime() - startNs) / 1_000_000L).toInt().coerceAtLeast(1)
-                    } catch (_: Throwable) {
+                    } catch (_: Exception) {
                         null
                     } finally {
                         runCatching { socket.close() }
@@ -244,7 +520,7 @@ class ServerPingTester @Inject constructor(
                         } else {
                             null
                         }
-                    } catch (_: Throwable) {
+                    } catch (_: Exception) {
                         null
                     } finally {
                         runCatching { socket.close() }
@@ -281,7 +557,6 @@ class ServerPingTester @Inject constructor(
         }
 
         private val socketProbeExecutor: ExecutorService = daemonExecutor("vela-ping-sock", 8)
-        private val nativeProbeExecutor: ExecutorService = daemonExecutor("vela-ping-xray", 4)
 
         fun isStatelessPingSupported(spec: ProxyOutboundSpec): Boolean = true
 
