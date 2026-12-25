@@ -147,6 +147,7 @@ class MultiCoreTest {
             XrayBuildOptions(
                 socksPort = 10808,
                 httpPort = 10809,
+                enableSocksInbound = true,
                 enableHttpInbound = true,
                 preset = RoutingPreset.BYPASS_LOCAL_AND_COUNTRY,
                 bypassCountryCode = "ru",
@@ -197,7 +198,12 @@ class MultiCoreTest {
             uuidOrPassword = "",
             rawFullConfigJson = """{"outbounds":[{"protocol":"vmess","tag":"proxy"}]}""",
         )
-        val rawBuilt = json.parseToJsonElement(XrayConfigBuilder.buildXrayConfigJson(rawSpec)).jsonObject
+        val rawBuilt = json.parseToJsonElement(
+            XrayConfigBuilder.buildXrayConfigJson(
+                rawSpec,
+                XrayBuildOptions(socksPort = 10808, enableSocksInbound = true),
+            ),
+        ).jsonObject
         assertTrue(rawBuilt["inbounds"]!!.jsonArray.any {
             it.jsonObject["protocol"]!!.jsonPrimitive.content == "socks" &&
                 it.jsonObject["port"]!!.jsonPrimitive.int == 10808
@@ -322,7 +328,7 @@ class MultiCoreTest {
 
         val noGeoJson = XrayConfigBuilder.normalizeRawXrayConfig(
             raw = rawLiberty,
-            options = XrayBuildOptions(socksPort = 10808, geoFilesAvailable = false),
+            options = XrayBuildOptions(socksPort = 10808, enableSocksInbound = true, geoFilesAvailable = false),
         )
         val noGeoRoot = json.parseToJsonElement(noGeoJson).jsonObject
 
@@ -378,7 +384,7 @@ class MultiCoreTest {
         // With geoFilesAvailable = true, geo rules remain intact
         val withGeoJson = XrayConfigBuilder.normalizeRawXrayConfig(
             raw = rawLiberty,
-            options = XrayBuildOptions(socksPort = 10808, geoFilesAvailable = true),
+            options = XrayBuildOptions(socksPort = 10808, enableSocksInbound = true, geoFilesAvailable = true),
         )
         assertTrue(withGeoJson.contains("geosite:category-ads-all"))
         assertTrue(withGeoJson.contains("geoip:private"))
@@ -424,6 +430,7 @@ class MultiCoreTest {
             raw = raw,
             options = XrayBuildOptions(
                 socksPort = 10808,
+                enableSocksInbound = true,
                 preResolvedHosts = mapOf("de1.liberty-nodes.online" to "185.10.20.30"),
             ),
         )

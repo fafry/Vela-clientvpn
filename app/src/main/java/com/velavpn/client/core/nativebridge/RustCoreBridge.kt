@@ -173,10 +173,14 @@ object RustCoreBridge {
 
     @Serializable
     private data class NativeXrayBuildOptionsDto(
-        val socksPort: Int = 10808,
-        val httpPort: Int = 10809,
-        val enableSocksInbound: Boolean = true,
-        val enableHttpInbound: Boolean = true,
+        val socksPort: Int = 0,
+        val httpPort: Int = 0,
+        val enableSocksInbound: Boolean = false,
+        val enableHttpInbound: Boolean = false,
+        val socksUsername: String? = null,
+        val socksPassword: String? = null,
+        val httpUsername: String? = null,
+        val httpPassword: String? = null,
         val preset: String = "ALL_VPN",
         val bypassCountryCode: String = "ru",
         val dnsMode: String = "DOH",
@@ -198,6 +202,12 @@ object RustCoreBridge {
 
     @Serializable
     private data class NativeSingBoxBuildOptionsDto(
+        val socksPort: Int = 0,
+        val httpPort: Int = 0,
+        val enableSocksInbound: Boolean = false,
+        val enableHttpInbound: Boolean = false,
+        val localProxyUsername: String? = null,
+        val localProxyPassword: String? = null,
         val preset: String = "ALL_VPN",
         val bypassCountryCode: String = "ru",
         val dnsMode: String = "DOH",
@@ -310,6 +320,10 @@ object RustCoreBridge {
         httpPort = httpPort,
         enableSocksInbound = enableSocksInbound,
         enableHttpInbound = enableHttpInbound,
+        socksUsername = socksUsername,
+        socksPassword = socksPassword,
+        httpUsername = httpUsername,
+        httpPassword = httpPassword,
         preset = preset.name,
         bypassCountryCode = bypassCountryCode,
         dnsMode = dnsMode.name,
@@ -330,6 +344,12 @@ object RustCoreBridge {
     )
 
     private fun BuildConfigOptions.toDto(): NativeSingBoxBuildOptionsDto = NativeSingBoxBuildOptionsDto(
+        socksPort = socksPort,
+        httpPort = httpPort,
+        enableSocksInbound = enableSocksInbound,
+        enableHttpInbound = enableHttpInbound,
+        localProxyUsername = localProxyUsername,
+        localProxyPassword = localProxyPassword,
         preset = preset.name,
         bypassCountryCode = bypassCountryCode,
         dnsMode = dnsMode.name,

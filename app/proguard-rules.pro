@@ -28,8 +28,11 @@
 -keep class com.velavpn.client.core.** { *; }
 -keep class com.velavpn.client.core.backup.BackupManualNodeDto { *; }
 -keep class com.velavpn.client.core.backup.VelaBackupDto { *; }
+-keep class com.velavpn.client.core.backup.VelaEncryptedBackupDto { *; }
 -keep class com.velavpn.client.core.backup.BackupRestoreMode { *; }
 -keep class com.velavpn.client.core.backup.BackupRestoreSummary { *; }
+-keep class com.velavpn.client.core.vpn.LocalProxyConfig { *; }
+-keep class com.velavpn.client.core.vpn.RuleSetMetadata { *; }
 -keep class com.velavpn.client.core.connections.ConnectionEvent { *; }
 -keepclassmembers enum com.velavpn.client.** {
     public static **[] values();

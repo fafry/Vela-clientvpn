@@ -39,7 +39,11 @@ object AppModule {
             context,
             AppDatabase::class.java,
             "vela_vpn.db",
-        ).addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
+        ).addMigrations(
+            AppDatabase.MIGRATION_1_2,
+            AppDatabase.MIGRATION_2_3,
+            AppDatabase.MIGRATION_3_4,
+        )
         if (BuildConfig.DEBUG) {
             builder.fallbackToDestructiveMigration()
         }

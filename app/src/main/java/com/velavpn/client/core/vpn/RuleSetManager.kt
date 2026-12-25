@@ -59,6 +59,7 @@ class RuleSetManager @Inject constructor(
         isVpnConnected = VpnRuntimeState.status.value == VpnStatus.CONNECTED,
         updateViaVpnEnabled = prefsStore.updateViaVpnEnabled,
         tunnelMode = prefsStore.tunnelMode,
+        localProxyConfig = VpnRuntimeState.localProxyConfig,
     ).newBuilder()
         .connectTimeout(3_000, TimeUnit.MILLISECONDS)
         .readTimeout(3_500, TimeUnit.MILLISECONDS)

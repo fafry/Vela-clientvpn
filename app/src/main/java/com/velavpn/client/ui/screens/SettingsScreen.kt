@@ -120,7 +120,7 @@ fun SettingsScreen(
     onUpdateCustomGeoUrls: (String, String) -> Unit,
     onUpdateGeoAssets: () -> Unit,
     onImportLocalGeoFile: () -> Unit,
-    onExportBackup: (includeSubscriptionUrls: Boolean) -> Unit,
+    onExportBackup: (includeSubscriptionUrls: Boolean, encryptionPassword: String?) -> Unit,
     onPickRestoreBackupFile: () -> Unit,
     onClearLogs: () -> Unit,
     onClearLastCrash: () -> Unit,

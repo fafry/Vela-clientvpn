@@ -43,7 +43,7 @@ object VpnWidgetFormatter {
         val visualState = when (status) {
             VpnStatus.CONNECTED -> WidgetVisualState.CONNECTED
             VpnStatus.CONNECTING, VpnStatus.DISCONNECTING -> WidgetVisualState.CONNECTING
-            VpnStatus.ERROR -> WidgetVisualState.ERROR
+            VpnStatus.RECONNECTING_BLOCKED, VpnStatus.ERROR -> WidgetVisualState.ERROR
             VpnStatus.PAUSED, VpnStatus.DISCONNECTED -> WidgetVisualState.IDLE
         }
 
@@ -53,6 +53,7 @@ object VpnWidgetFormatter {
             VpnStatus.PAUSED -> "На паузе"
             VpnStatus.CONNECTING -> "Подключение..."
             VpnStatus.DISCONNECTING -> "Отключение..."
+            VpnStatus.RECONNECTING_BLOCKED -> "Kill Switch: заблокировано"
             VpnStatus.ERROR ->
                 if (!lastError.isNullOrBlank()) "Ошибка: ${lastError.take(ERROR_MAX)}" else "Ошибка"
             VpnStatus.DISCONNECTED -> "Отключено"

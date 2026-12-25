@@ -42,6 +42,8 @@ object TProxyService {
         mtu: Int = DEFAULT_TUN_MTU,
         ipv4: String? = DEFAULT_TUN_IPV4,
         ipv6: String? = null,
+        username: String? = null,
+        password: String? = null,
     ): String = buildString {
         appendLine("tunnel:")
         appendLine("  mtu: $mtu")
@@ -55,11 +57,18 @@ object TProxyService {
         appendLine("  port: $socksPort")
         appendLine("  address: $socksHost")
         appendLine("  udp: 'udp'")
+        if (!username.isNullOrBlank() && !password.isNullOrBlank()) {
+            appendLine("  username: '${escapeYamlSingleQuoted(username)}'")
+            appendLine("  password: '${escapeYamlSingleQuoted(password)}'")
+        }
         appendLine("misc:")
         appendLine("  tcp-read-write-timeout: 300000")
         appendLine("  udp-read-write-timeout: 60000")
         appendLine("  log-level: warn")
     }
+
+    private fun escapeYamlSingleQuoted(value: String): String =
+        value.replace("'", "''")
 
     @Synchronized
     private fun ensureLoaded(): Boolean {
@@ -81,6 +90,8 @@ object TProxyService {
         mtu: Int = DEFAULT_TUN_MTU,
         ipv4: String? = DEFAULT_TUN_IPV4,
         ipv6: String? = null,
+        username: String? = null,
+        password: String? = null,
     ): Boolean {
         if (!ensureLoaded()) return false
         val yaml = buildHevTunnelYaml(
@@ -89,12 +100,15 @@ object TProxyService {
             mtu = mtu,
             ipv4 = ipv4,
             ipv6 = ipv6,
+            username = username,
+            password = password,
         )
         val cfgFile = File(context.filesDir, "hev-socks5-tunnel.yaml").apply {
             writeText(yaml, Charsets.UTF_8)
         }
+        val authLabel = if (!username.isNullOrBlank() && !password.isNullOrBlank()) "auth=on" else "auth=off"
         VpnRuntimeState.appendLog(
-            "Starting hev-socks5-tunnel (fd=$tunFd, ipv4=${ipv4 ?: "none"}, ipv6=${ipv6 ?: "none"}, mtu=$mtu -> $socksHost:$socksPort)",
+            "Starting hev-socks5-tunnel (fd=$tunFd, ipv4=${ipv4 ?: "none"}, ipv6=${ipv6 ?: "none"}, mtu=$mtu -> $socksHost:$socksPort, $authLabel)",
             LogSource.TUN2SOCKS,
         )
         return runCatching {

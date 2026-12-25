@@ -29,6 +29,8 @@ class XrayCoreEngine(
     private val mtu: Int = TProxyService.DEFAULT_TUN_MTU,
     private val proxyOnly: Boolean = false,
     private val ipType: IpType = IpType.IPV4,
+    private val socksUsername: String? = null,
+    private val socksPassword: String? = null,
 ) : VpnCoreEngine {
 
     override val coreType: CoreType = CoreType.XRAY
@@ -113,6 +115,8 @@ class XrayCoreEngine(
                     mtu = mtu,
                     ipv4 = ipv4,
                     ipv6 = ipv6,
+                    username = socksUsername,
+                    password = socksPassword,
                 )
                 if (!tunStarted) {
                     throw IllegalStateException("Failed to start hev-socks5-tunnel (check libhev-socks5-tunnel.so)")

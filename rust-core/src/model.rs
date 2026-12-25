@@ -241,6 +241,10 @@ pub struct XrayBuildOptionsDto {
     pub http_port: i32,
     pub enable_socks_inbound: bool,
     pub enable_http_inbound: bool,
+    pub socks_username: Option<String>,
+    pub socks_password: Option<String>,
+    pub http_username: Option<String>,
+    pub http_password: Option<String>,
     pub preset: String,
     pub bypass_country_code: String,
     pub dns_mode: String,
@@ -263,10 +267,14 @@ pub struct XrayBuildOptionsDto {
 impl Default for XrayBuildOptionsDto {
     fn default() -> Self {
         Self {
-            socks_port: 10808,
-            http_port: 10809,
-            enable_socks_inbound: true,
-            enable_http_inbound: true,
+            socks_port: 0,
+            http_port: 0,
+            enable_socks_inbound: false,
+            enable_http_inbound: false,
+            socks_username: None,
+            socks_password: None,
+            http_username: None,
+            http_password: None,
             preset: "ALL_VPN".to_string(),
             bypass_country_code: "ru".to_string(),
             dns_mode: "DOH".to_string(),
@@ -292,6 +300,12 @@ impl Default for XrayBuildOptionsDto {
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SingBoxBuildOptionsDto {
+    pub socks_port: i32,
+    pub http_port: i32,
+    pub enable_socks_inbound: bool,
+    pub enable_http_inbound: bool,
+    pub local_proxy_username: Option<String>,
+    pub local_proxy_password: Option<String>,
     pub preset: String,
     pub bypass_country_code: String,
     pub dns_mode: String,
@@ -312,6 +326,12 @@ pub struct SingBoxBuildOptionsDto {
 impl Default for SingBoxBuildOptionsDto {
     fn default() -> Self {
         Self {
+            socks_port: 0,
+            http_port: 0,
+            enable_socks_inbound: false,
+            enable_http_inbound: false,
+            local_proxy_username: None,
+            local_proxy_password: None,
             preset: "ALL_VPN".to_string(),
             bypass_country_code: "ru".to_string(),
             dns_mode: "DOH".to_string(),

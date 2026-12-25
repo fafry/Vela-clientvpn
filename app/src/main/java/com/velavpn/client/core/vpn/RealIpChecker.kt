@@ -224,14 +224,17 @@ class RealIpChecker @Inject constructor(
                 isVpnConnected = true,
                 updateViaVpnEnabled = true,
                 tunnelMode = tunnelMode,
+                localProxyConfig = VpnRuntimeState.localProxyConfig,
             )
         } else {
             listOf(Proxy.NO_PROXY)
         }
+        val activeProxyCfg = if (viaVpn) VpnRuntimeState.localProxyConfig else null
         return checkPublicIpWithTargets(
             viaVpn = viaVpn,
             endpoints = endpoints,
             proxyCandidates = proxyCandidates,
+            proxyAuth = activeProxyCfg?.takeIf { it.hasAuth }?.let { it.username!! to it.password!! },
         )
     }
 
@@ -239,6 +242,7 @@ class RealIpChecker @Inject constructor(
         viaVpn: Boolean,
         endpoints: List<IpCheckEndpoint>,
         proxyCandidates: List<Proxy>,
+        proxyAuth: Pair<String, String>? = null,
     ): Result<RealIpInfo> = withContext(Dispatchers.IO) {
         val effectiveProxies = if (viaVpn) {
             proxyCandidates.ifEmpty {
@@ -254,7 +258,7 @@ class RealIpChecker @Inject constructor(
             for (endpoint in endpoints) {
                 try {
                     val started = System.currentTimeMillis()
-                    val body = execute(endpoint.url, proxy)
+                    val body = execute(endpoint.url, proxy, proxyAuth)
                     val elapsed = (System.currentTimeMillis() - started).coerceAtLeast(1L)
                     val info = endpoint.parser(body, elapsed, viaVpn)
                     if (info != null) {
@@ -285,12 +289,23 @@ class RealIpChecker @Inject constructor(
         runCatching { VpnRuntimeState.appendLog("[RealIpChecker] $message", LogSource.APP) }
     }
 
-    private suspend fun execute(url: String, proxy: Proxy): String = suspendCancellableCoroutine { cont ->
+    private suspend fun execute(
+        url: String,
+        proxy: Proxy,
+        proxyAuth: Pair<String, String>? = null,
+    ): String = suspendCancellableCoroutine { cont ->
         val client = okHttpClient.newBuilder()
             .connectTimeout(6_000, TimeUnit.MILLISECONDS)
             .readTimeout(6_000, TimeUnit.MILLISECONDS)
             .callTimeout(8_000, TimeUnit.MILLISECONDS)
             .proxy(proxy)
+            .apply {
+                if (proxyAuth != null && proxy.type() == Proxy.Type.HTTP) {
+                    proxyAuthenticator(
+                        VpnProxyClientFactory.buildProxyAuthenticator(proxyAuth.first, proxyAuth.second),
+                    )
+                }
+            }
             .build()
 
         val request = Request.Builder()

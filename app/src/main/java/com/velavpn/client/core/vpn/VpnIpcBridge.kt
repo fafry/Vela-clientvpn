@@ -73,6 +73,8 @@ object VpnIpcBridge {
     private const val EXTRA_CORE_TYPE = "core_type"
     private const val EXTRA_ERROR = "error"
     private const val EXTRA_CLASH_SECRET = "clash_api_secret"
+    private const val EXTRA_LOCAL_PROXY_JSON = "local_proxy_json"
+    private const val EXTRA_KILL_SWITCH_BLOCKING = "kill_switch_blocking"
 
     private const val EXTRA_UP_BYTES = "up_bytes"
     private const val EXTRA_DOWN_BYTES = "down_bytes"
@@ -96,6 +98,8 @@ object VpnIpcBridge {
         val coreType: String? = null,
         val error: String? = null,
         val clashApiSecret: String? = null,
+        val localProxyConfig: LocalProxyConfig? = null,
+        val isKillSwitchBlocking: Boolean = false,
         val updatedAtMs: Long = 0L,
     )
 
@@ -116,6 +120,7 @@ object VpnIpcBridge {
         coreType: CoreType?,
         error: String?,
         clashApiSecret: String?,
+        localProxyConfig: LocalProxyConfig? = VpnRuntimeState.localProxyConfig,
     ) {
         runCatching {
             val target = stateFile(context)
@@ -127,6 +132,8 @@ object VpnIpcBridge {
                 coreType = coreType?.name,
                 error = error,
                 clashApiSecret = clashApiSecret,
+                localProxyConfig = localProxyConfig,
+                isKillSwitchBlocking = status == VpnStatus.RECONNECTING_BLOCKED,
                 updatedAtMs = System.currentTimeMillis(),
             )
             tmp.writeText(stateJson.encodeToString(payload), StandardCharsets.UTF_8)
@@ -150,10 +157,16 @@ object VpnIpcBridge {
         if (!persisted.clashApiSecret.isNullOrBlank()) {
             VpnRuntimeState.clashApiSecret = persisted.clashApiSecret
         }
+        if (persisted.localProxyConfig != null) {
+            VpnRuntimeState.localProxyConfig = persisted.localProxyConfig
+        }
         val current = VpnRuntimeState.status.value
         // Only hydrate when main process is still in initial DISCONNECTED state.
         if (current == VpnStatus.DISCONNECTED &&
-            (status == VpnStatus.CONNECTED || status == VpnStatus.CONNECTING || status == VpnStatus.PAUSED)
+            (status == VpnStatus.CONNECTED ||
+                status == VpnStatus.CONNECTING ||
+                status == VpnStatus.PAUSED ||
+                status == VpnStatus.RECONNECTING_BLOCKED)
         ) {
             VpnRuntimeState.updateStatus(status, persisted.nodeId, persisted.nodeName, coreType, persisted.error)
         }
@@ -206,7 +219,8 @@ object VpnIpcBridge {
         val ctx = appContext.applicationContext
         val broadcastStatus: (VpnStatus, Long?, String?, CoreType?, String?) -> Unit =
             { status, nodeId, nodeName, coreType, error ->
-                persistState(ctx, status, nodeId, nodeName, coreType, error, VpnRuntimeState.clashApiSecret)
+                val proxyCfg = VpnRuntimeState.localProxyConfig
+                persistState(ctx, status, nodeId, nodeName, coreType, error, VpnRuntimeState.clashApiSecret, proxyCfg)
                 runCatching {
                     val intent = Intent(ACTION_IPC_STATUS).apply {
                         setPackage(ctx.packageName)
@@ -215,7 +229,11 @@ object VpnIpcBridge {
                         if (nodeName != null) putExtra(EXTRA_NODE_NAME, nodeName)
                         if (coreType != null) putExtra(EXTRA_CORE_TYPE, coreType.name)
                         if (error != null) putExtra(EXTRA_ERROR, error)
+                        putExtra(EXTRA_KILL_SWITCH_BLOCKING, status == VpnStatus.RECONNECTING_BLOCKED)
                         VpnRuntimeState.clashApiSecret?.let { putExtra(EXTRA_CLASH_SECRET, it) }
+                        if (proxyCfg != null) {
+                            putExtra(EXTRA_LOCAL_PROXY_JSON, stateJson.encodeToString(proxyCfg))
+                        }
                     }
                     ctx.sendBroadcast(intent)
                 }
@@ -302,6 +320,15 @@ object VpnIpcBridge {
                         if (intent.hasExtra(EXTRA_CLASH_SECRET)) {
                             VpnRuntimeState.clashApiSecret = intent.getStringExtra(EXTRA_CLASH_SECRET)
                         }
+                        if (intent.hasExtra(EXTRA_LOCAL_PROXY_JSON)) {
+                            VpnRuntimeState.localProxyConfig = runCatching {
+                                intent.getStringExtra(EXTRA_LOCAL_PROXY_JSON)?.let {
+                                    stateJson.decodeFromString<LocalProxyConfig>(it)
+                                }
+                            }.getOrNull()
+                        } else if (status == VpnStatus.DISCONNECTED || status == VpnStatus.ERROR || status == VpnStatus.RECONNECTING_BLOCKED) {
+                            VpnRuntimeState.localProxyConfig = null
+                        }
                         if (shouldIgnoreStaleStatus(
                                 incomingStatus = status,
                                 incomingCore = coreType,
@@ -382,7 +409,8 @@ object VpnIpcBridge {
         if (incomingStatus != VpnStatus.DISCONNECTED && incomingStatus != VpnStatus.ERROR) return false
         val currentActive = currentStatus == VpnStatus.CONNECTING ||
             currentStatus == VpnStatus.CONNECTED ||
-            currentStatus == VpnStatus.PAUSED
+            currentStatus == VpnStatus.PAUSED ||
+            currentStatus == VpnStatus.RECONNECTING_BLOCKED
         val fromOtherCore = incomingCore != null && activeCore != null && incomingCore != activeCore
         return currentActive && fromOtherCore
     }

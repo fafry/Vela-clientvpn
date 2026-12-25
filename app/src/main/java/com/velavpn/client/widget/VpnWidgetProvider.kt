@@ -83,7 +83,7 @@ class VpnWidgetProvider : AppWidgetProvider() {
             VpnIpcBridge.requestStateSync(context)
         }
         val current = VpnRuntimeState.status.value
-        if (current == VpnStatus.CONNECTED || current == VpnStatus.CONNECTING) {
+        if (current == VpnStatus.CONNECTED || current == VpnStatus.CONNECTING || current == VpnStatus.RECONNECTING_BLOCKED) {
             AppVpnService.stopAllServices(context)
             return
         }

@@ -67,7 +67,13 @@ fn index_of(cfg: &Value, tag: &str) -> usize {
 }
 
 fn xray_opts() -> XrayBuildOptionsDto {
-    XrayBuildOptionsDto::default()
+    XrayBuildOptionsDto {
+        socks_port: 10808,
+        http_port: 10809,
+        enable_socks_inbound: true,
+        enable_http_inbound: true,
+        ..Default::default()
+    }
 }
 
 fn singbox_opts() -> SingBoxBuildOptionsDto {

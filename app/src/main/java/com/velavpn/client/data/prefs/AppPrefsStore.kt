@@ -438,6 +438,46 @@ class AppPrefsStore @Inject constructor(
         get() = prefs.getBoolean(KEY_BLOCK_QUIC_ENABLED, false)
         set(value) = prefs.edit().putBoolean(KEY_BLOCK_QUIC_ENABLED, value).apply()
 
+    var localProxyShareEnabled: Boolean
+        get() = prefs.getBoolean(KEY_LOCAL_PROXY_SHARE_ENABLED, false)
+        set(value) = prefs.edit().putBoolean(KEY_LOCAL_PROXY_SHARE_ENABLED, value).apply()
+
+    var killSwitchEnabled: Boolean
+        get() = prefs.getBoolean(KEY_KILL_SWITCH_ENABLED, false)
+        set(value) = prefs.edit().putBoolean(KEY_KILL_SWITCH_ENABLED, value).apply()
+
+    fun saveSubscriptionDecryptionKey(subscriptionId: Long, key: String?) {
+        if (subscriptionId <= 0L) return
+        val clean = key?.trim().orEmpty()
+        val k = "$KEY_SUB_DEC_KEY_PREFIX$subscriptionId"
+        if (clean.isEmpty()) {
+            prefs.edit().remove(k).apply()
+        } else {
+            prefs.edit().putString(k, clean).apply()
+        }
+    }
+
+    fun getSubscriptionDecryptionKey(subscriptionId: Long): String? {
+        if (subscriptionId <= 0L) return null
+        return prefs.getString("$KEY_SUB_DEC_KEY_PREFIX$subscriptionId", null)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+    }
+
+    fun removeSubscriptionDecryptionKey(subscriptionId: Long) {
+        if (subscriptionId <= 0L) return
+        prefs.edit().remove("$KEY_SUB_DEC_KEY_PREFIX$subscriptionId").apply()
+    }
+
+    fun removeSubscriptionDecryptionKeys(subscriptionIds: Collection<Long>) {
+        if (subscriptionIds.isEmpty()) return
+        val editor = prefs.edit()
+        subscriptionIds.forEach { id ->
+            if (id > 0L) editor.remove("$KEY_SUB_DEC_KEY_PREFIX$id")
+        }
+        editor.apply()
+    }
+
     private companion object {
         const val PREFS_FILE_NAME = "vela_vpn_secure_prefs"
         const val KEY_HWID = "device_hwid_sha256"
@@ -484,5 +524,8 @@ class AppPrefsStore @Inject constructor(
         const val KEY_XRAY_TUN_ENGINE = "xray_tun_engine"
         const val KEY_VELA_TUN_STACK_MODE = "vela_tun_stack_mode"
         const val KEY_BLOCK_QUIC_ENABLED = "block_quic_enabled"
+        const val KEY_LOCAL_PROXY_SHARE_ENABLED = "local_proxy_share_enabled"
+        const val KEY_KILL_SWITCH_ENABLED = "kill_switch_enabled"
+        const val KEY_SUB_DEC_KEY_PREFIX = "sub_dec_key_"
     }
 }

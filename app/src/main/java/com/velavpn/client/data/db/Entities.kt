@@ -23,6 +23,8 @@ data class SubscriptionEntity(
     val lastUpdatedMs: Long = System.currentTimeMillis(),
     val isEncrypted: Boolean = false,
     val isManualGroup: Boolean = false,
+    /** Per-subscription HWID/device header override: null = inherit global setting. */
+    val sendHwid: Boolean? = null,
 )
 
 @Immutable

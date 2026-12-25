@@ -56,6 +56,10 @@ class VpnTileService : TileService() {
                         tile.state = Tile.STATE_UNAVAILABLE
                         tile.label = "Vela..."
                     }
+                    VpnStatus.RECONNECTING_BLOCKED -> {
+                        tile.state = Tile.STATE_ACTIVE
+                        tile.label = "Kill Switch"
+                    }
                     VpnStatus.DISCONNECTED, VpnStatus.ERROR -> {
                         tile.state = Tile.STATE_INACTIVE
                         tile.label = getString(com.velavpn.client.R.string.tile_label)
@@ -79,7 +83,7 @@ class VpnTileService : TileService() {
             VpnIpcBridge.requestStateSync(this)
         }
         val current = VpnRuntimeState.status.value
-        if (current == VpnStatus.CONNECTED || current == VpnStatus.CONNECTING) {
+        if (current == VpnStatus.CONNECTED || current == VpnStatus.CONNECTING || current == VpnStatus.RECONNECTING_BLOCKED) {
             AppVpnService.stopAllServices(this)
             return
         }

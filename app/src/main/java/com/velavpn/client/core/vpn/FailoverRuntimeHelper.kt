@@ -61,6 +61,8 @@ data class FailoverContextPayload(
     val velaTunStackMode: String = "GVISOR",
     val blockQuicEnabled: Boolean = false,
     val updateViaVpnEnabled: Boolean = true,
+    val localProxyShareEnabled: Boolean = false,
+    val killSwitchEnabled: Boolean = false,
     val customRules: List<FailoverRuleDto> = emptyList(),
     val candidates: List<FailoverCandidatePayload> = emptyList(),
 )
@@ -124,6 +126,7 @@ object FailoverRuntimeHelper {
         ctx: FailoverContextPayload,
         xrayAssetManager: XrayAssetManager,
         ruleSetManager: RuleSetManager,
+        localProxyConfig: LocalProxyConfig? = null,
     ): Pair<CoreType, String> {
         val spec = json.decodeFromString<ProxyOutboundSpec>(candidate.outboundSpecJson)
             .copy(rawFullConfigJson = candidate.rawFullConfigJson)
@@ -149,14 +152,30 @@ object FailoverRuntimeHelper {
             )
         }
 
+        val proxyCfg = localProxyConfig ?: LocalProxySession.createForSession(
+            shareEnabled = ctx.localProxyShareEnabled,
+            needsSocks = selection.core == CoreType.XRAY &&
+                (tunnelMode == TunnelMode.PROXY_ONLY ||
+                    runCatching { XrayTunEngine.valueOf(ctx.xrayTunEngine) }.getOrDefault(XrayTunEngine.VELA_TUN) == XrayTunEngine.HEV_SOCKS5) ||
+                ctx.localProxyShareEnabled,
+            needsHttp = (tunnelMode != TunnelMode.TUN_ONLY && ctx.updateViaVpnEnabled) ||
+                ctx.localProxyShareEnabled ||
+                (selection.core == CoreType.SING_BOX && ctx.updateViaVpnEnabled),
+        )
         val configJson = when (selection.core) {
             CoreType.XRAY -> {
                 val hasGeo = runCatching { xrayAssetManager.hasGeoAssets() }.getOrDefault(false)
                 XrayConfigBuilder.buildXrayConfigJson(
                     spec = spec,
                     options = XrayBuildOptions(
-                        enableSocksInbound = true,
-                        enableHttpInbound = true,
+                        socksPort = proxyCfg.socksPort,
+                        httpPort = proxyCfg.httpPort,
+                        enableSocksInbound = proxyCfg.hasSocks,
+                        enableHttpInbound = proxyCfg.hasHttp,
+                        socksUsername = proxyCfg.username,
+                        socksPassword = proxyCfg.password,
+                        httpUsername = proxyCfg.username,
+                        httpPassword = proxyCfg.password,
                         preset = preset,
                         bypassCountryCode = country,
                         dnsMode = dnsMode,
@@ -202,6 +221,12 @@ object FailoverRuntimeHelper {
                         customDnsEnabled = ctx.customDnsEnabled,
                         customDnsUrl = ctx.customDnsUrl,
                         blockQuicEnabled = ctx.blockQuicEnabled,
+                        socksPort = proxyCfg.socksPort,
+                        httpPort = proxyCfg.httpPort,
+                        enableSocksInbound = proxyCfg.hasSocks,
+                        enableHttpInbound = proxyCfg.hasHttp,
+                        localProxyUsername = proxyCfg.username,
+                        localProxyPassword = proxyCfg.password,
                     ),
                 )
             }
@@ -214,17 +239,27 @@ object FailoverRuntimeHelper {
         tunnelMode: TunnelMode,
         url: String = "https://www.gstatic.com/generate_204",
         timeoutMs: Int = 4000,
+        localProxyConfig: LocalProxyConfig? = VpnRuntimeState.localProxyConfig,
     ): Boolean {
         val candidates = VpnProxyClientFactory.resolveProxyCandidates(
             isVpnConnected = true,
             updateViaVpnEnabled = true,
             tunnelMode = tunnelMode,
+            localProxyConfig = localProxyConfig,
         )
         if (candidates.isEmpty()) return false
+        val auth = localProxyConfig?.takeIf { it.hasAuth }?.let {
+            VpnProxyClientFactory.buildProxyAuthenticator(it.username!!, it.password!!)
+        }
         for (proxy in candidates) {
             val ok = runCatching {
                 val client = probeBaseClient.newBuilder()
                     .proxy(proxy)
+                    .apply {
+                        if (auth != null && proxy.type() == java.net.Proxy.Type.HTTP) {
+                            proxyAuthenticator(auth)
+                        }
+                    }
                     .connectTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
                     .readTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
                     .callTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)

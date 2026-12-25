@@ -22,10 +22,14 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 
 data class XrayBuildOptions(
-    val socksPort: Int = 10808,
-    val httpPort: Int = 10809,
-    val enableSocksInbound: Boolean = true,
-    val enableHttpInbound: Boolean = true,
+    val socksPort: Int = 0,
+    val httpPort: Int = 0,
+    val enableSocksInbound: Boolean = false,
+    val enableHttpInbound: Boolean = false,
+    val socksUsername: String? = null,
+    val socksPassword: String? = null,
+    val httpUsername: String? = null,
+    val httpPassword: String? = null,
     val preset: RoutingPreset = RoutingPreset.ALL_VPN,
     val bypassCountryCode: String = "ru",
     val dnsMode: DnsMode = DnsMode.DOH,
@@ -248,6 +252,8 @@ object XrayConfigBuilder {
     fun ensureSocksInboundForFallback(
         configJson: String,
         socksPort: Int = 10808,
+        socksUsername: String? = null,
+        socksPassword: String? = null,
     ): String = runCatching {
         val root = json.parseToJsonElement(configJson).jsonObject.toMutableMap()
         val inbounds = (root["inbounds"] as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
@@ -256,7 +262,16 @@ object XrayConfigBuilder {
             tagOf(obj) == "socks-in" || port == socksPort
         }
         if (hasSocksTagOrPort) return configJson
-        val updated = listOf(socksInbound(XrayBuildOptions(socksPort = socksPort))) + inbounds
+        val updated = listOf(
+            socksInbound(
+                XrayBuildOptions(
+                    socksPort = socksPort,
+                    enableSocksInbound = true,
+                    socksUsername = socksUsername,
+                    socksPassword = socksPassword,
+                ),
+            ),
+        ) + inbounds
         root["inbounds"] = JsonArray(updated)
         json.encodeToString(JsonObject(root))
     }.getOrDefault(configJson)
@@ -677,14 +692,32 @@ object XrayConfigBuilder {
         }
 
     private fun socksInbound(options: XrayBuildOptions): JsonObject = buildJsonObject {
+        val port = if (options.socksPort > 0) options.socksPort else 10808
+        val user = options.socksUsername?.trim()?.takeIf { it.isNotEmpty() }
+        val pass = options.socksPassword?.trim()?.takeIf { it.isNotEmpty() }
         put("tag", "socks-in")
         put("listen", "127.0.0.1")
-        put("port", options.socksPort)
+        put("port", port)
         put("protocol", "socks")
         put(
             "settings",
             buildJsonObject {
-                put("auth", "noauth")
+                if (user != null && pass != null) {
+                    put("auth", "password")
+                    put(
+                        "accounts",
+                        buildJsonArray {
+                            add(
+                                buildJsonObject {
+                                    put("user", user)
+                                    put("pass", pass)
+                                },
+                            )
+                        },
+                    )
+                } else {
+                    put("auth", "noauth")
+                }
                 put("udp", true)
             },
         )
@@ -692,10 +725,31 @@ object XrayConfigBuilder {
     }
 
     private fun httpInbound(options: XrayBuildOptions): JsonObject = buildJsonObject {
+        val port = if (options.httpPort > 0) options.httpPort else 10809
+        val user = options.httpUsername?.trim()?.takeIf { it.isNotEmpty() }
+        val pass = options.httpPassword?.trim()?.takeIf { it.isNotEmpty() }
         put("tag", "http-in")
         put("listen", "127.0.0.1")
-        put("port", options.httpPort)
+        put("port", port)
         put("protocol", "http")
+        if (user != null && pass != null) {
+            put(
+                "settings",
+                buildJsonObject {
+                    put(
+                        "accounts",
+                        buildJsonArray {
+                            add(
+                                buildJsonObject {
+                                    put("user", user)
+                                    put("pass", pass)
+                                },
+                            )
+                        },
+                    )
+                },
+            )
+        }
         put("sniffing", sniffing())
     }
 

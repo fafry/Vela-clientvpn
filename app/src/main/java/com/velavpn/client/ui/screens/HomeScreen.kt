@@ -456,14 +456,14 @@ private fun HeroZone(
         VpnStatus.CONNECTED -> VelaEmerald
         VpnStatus.CONNECTING, VpnStatus.DISCONNECTING -> VelaAmber
         VpnStatus.PAUSED -> pausedAmberGrey
-        VpnStatus.ERROR -> VelaRed
+        VpnStatus.RECONNECTING_BLOCKED, VpnStatus.ERROR -> VelaRed
         VpnStatus.DISCONNECTED -> disconnectedRing
     }
     val iconTarget: Color = when (status) {
         VpnStatus.CONNECTED -> VelaEmerald
         VpnStatus.CONNECTING, VpnStatus.DISCONNECTING -> VelaAmber
         VpnStatus.PAUSED -> pausedAmberGrey
-        VpnStatus.ERROR -> VelaRed
+        VpnStatus.RECONNECTING_BLOCKED, VpnStatus.ERROR -> VelaRed
         VpnStatus.DISCONNECTED -> VelaMuted
     }
     val ring by animateColorAsState(ringTarget, tween(340), label = "heroRing")
@@ -486,7 +486,7 @@ private fun HeroZone(
             VpnStatus.CONNECTED -> 0.30f
             VpnStatus.CONNECTING, VpnStatus.DISCONNECTING -> 0.16f + 0.28f * pulseFactorState.value
             VpnStatus.PAUSED -> 0.12f
-            VpnStatus.ERROR -> 0.22f
+            VpnStatus.RECONNECTING_BLOCKED, VpnStatus.ERROR -> 0.22f
             VpnStatus.DISCONNECTED -> 0.08f
         },
         animationSpec = tween(220),
@@ -571,7 +571,7 @@ private fun HeroZone(
                         imageVector = Icons.Rounded.PowerSettingsNew,
                         contentDescription = when (status) {
                             VpnStatus.PAUSED -> "Возобновить VPN"
-                            VpnStatus.CONNECTED, VpnStatus.CONNECTING -> "Отключить VPN"
+                            VpnStatus.CONNECTED, VpnStatus.CONNECTING, VpnStatus.RECONNECTING_BLOCKED -> "Отключить VPN"
                             else -> "Подключить VPN"
                         },
                         tint = iconTint,
@@ -589,6 +589,7 @@ private fun HeroZone(
             VpnStatus.CONNECTED -> "Подключено"
             VpnStatus.PAUSED -> "На паузе"
             VpnStatus.DISCONNECTING -> "Отключение..."
+            VpnStatus.RECONNECTING_BLOCKED -> "Kill Switch: трафик заблокирован"
             VpnStatus.ERROR -> "Ошибка"
         }
         Text(
@@ -596,7 +597,7 @@ private fun HeroZone(
             color = when (status) {
                 VpnStatus.CONNECTED -> VelaEmerald
                 VpnStatus.PAUSED -> pausedAmberGrey
-                VpnStatus.ERROR -> VelaRed
+                VpnStatus.RECONNECTING_BLOCKED, VpnStatus.ERROR -> VelaRed
                 else -> VelaText
             },
             fontSize = 18.sp,
@@ -606,7 +607,7 @@ private fun HeroZone(
         HeroLiveMetrics(status = status)
 
         val errText = state.lastError.orEmpty().trim()
-        AnimatedVisibility(visible = status == VpnStatus.ERROR && errText.isNotEmpty()) {
+        AnimatedVisibility(visible = (status == VpnStatus.ERROR || status == VpnStatus.RECONNECTING_BLOCKED) && errText.isNotEmpty()) {
             Surface(
                 modifier = Modifier.padding(top = 8.dp),
                 shape = RoundedCornerShape(12.dp),
@@ -643,6 +644,23 @@ private fun HeroZone(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                 )
+            }
+
+            if (status == VpnStatus.RECONNECTING_BLOCKED) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = VelaRed.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, VelaRed.copy(alpha = 0.45f)),
+                    modifier = Modifier.bounceClick(onClick = onToggleConnect),
+                ) {
+                    Text(
+                        text = "Отключить",
+                        color = VelaRed,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    )
+                }
             }
 
             if (status == VpnStatus.CONNECTED) {

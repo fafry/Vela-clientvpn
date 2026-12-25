@@ -162,7 +162,15 @@ class ReleaseReadinessFixesTest {
             uuidOrPassword = "",
             rawFullConfigJson = """{"outbounds":[{"type":"trojan","tag":"p","server":"1.2.3.4","server_port":443,"password":"pw"}]}""",
         )
-        val built = ConfigBuilder.buildSingBoxConfigJson(spec)
+        val built = ConfigBuilder.buildSingBoxConfigJson(
+            spec,
+            BuildConfigOptions(
+                socksPort = 10808,
+                httpPort = 10809,
+                enableSocksInbound = true,
+                enableHttpInbound = true,
+            ),
+        )
         val root = json.parseToJsonElement(built).jsonObject
         val inbounds = root["inbounds"]!!.jsonArray
         val tags = inbounds.map { it.jsonObject["tag"]!!.jsonPrimitive.content }

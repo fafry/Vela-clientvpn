@@ -51,6 +51,8 @@ object VpnLaunchHelper {
             velaTunStackMode = prefsStore.velaTunStackMode.name,
             blockQuicEnabled = prefsStore.blockQuicEnabled,
             updateViaVpnEnabled = prefsStore.updateViaVpnEnabled,
+            localProxyShareEnabled = prefsStore.localProxyShareEnabled,
+            killSwitchEnabled = prefsStore.killSwitchEnabled,
             customRules = enabledRules.map {
                 FailoverRuleDto(
                     id = it.id,
@@ -113,6 +115,16 @@ object VpnLaunchHelper {
             }
         }
 
+        val proxyCfg = LocalProxySession.createForSession(
+            shareEnabled = prefsStore.localProxyShareEnabled,
+            needsSocks = prefsStore.localProxyShareEnabled ||
+                (selection.core == CoreType.XRAY &&
+                    (tunnelMode == TunnelMode.PROXY_ONLY || prefsStore.xrayTunEngine == com.velavpn.client.data.prefs.XrayTunEngine.HEV_SOCKS5)),
+            needsHttp = prefsStore.localProxyShareEnabled ||
+                (tunnelMode != TunnelMode.TUN_ONLY && prefsStore.updateViaVpnEnabled) ||
+                (selection.core == CoreType.SING_BOX && prefsStore.updateViaVpnEnabled),
+        )
+
         val cfgJson = when (selection.core) {
             CoreType.XRAY -> {
                 val hasGeo = xrayAssetManager.hasGeoAssets()
@@ -122,12 +134,17 @@ object VpnLaunchHelper {
                         LogSource.XRAY,
                     )
                 }
-                val keepHttpInbound = true
                 XrayConfigBuilder.buildXrayConfigJson(
                     spec = spec,
                     options = XrayBuildOptions(
-                        enableSocksInbound = true,
-                        enableHttpInbound = keepHttpInbound,
+                        socksPort = proxyCfg.socksPort,
+                        httpPort = proxyCfg.httpPort,
+                        enableSocksInbound = proxyCfg.hasSocks,
+                        enableHttpInbound = proxyCfg.hasHttp,
+                        socksUsername = proxyCfg.username,
+                        socksPassword = proxyCfg.password,
+                        httpUsername = proxyCfg.username,
+                        httpPassword = proxyCfg.password,
                         preset = preset,
                         bypassCountryCode = country,
                         dnsMode = prefsStore.dnsMode,
@@ -173,6 +190,12 @@ object VpnLaunchHelper {
                         customDnsEnabled = customDnsEnabled,
                         customDnsUrl = customDnsUrl,
                         blockQuicEnabled = prefsStore.blockQuicEnabled,
+                        socksPort = proxyCfg.socksPort,
+                        httpPort = proxyCfg.httpPort,
+                        enableSocksInbound = proxyCfg.hasSocks,
+                        enableHttpInbound = proxyCfg.hasHttp,
+                        localProxyUsername = proxyCfg.username,
+                        localProxyPassword = proxyCfg.password,
                     ),
                 )
             }
@@ -211,6 +234,8 @@ object VpnLaunchHelper {
             failoverContextJson = ctxJson,
             xrayTunEngine = prefsStore.xrayTunEngine,
             velaTunStackMode = prefsStore.velaTunStackMode,
+            localProxyConfig = proxyCfg,
+            killSwitchEnabled = prefsStore.killSwitchEnabled,
         )
         return selection
     }
@@ -248,16 +273,31 @@ object VpnLaunchHelper {
         val customDnsEnabled = prefsStore.customDnsEnabled
         val customDnsUrl = prefsStore.customDnsUrl
 
+        val chainProxyCfg = LocalProxySession.createForSession(
+            shareEnabled = prefsStore.localProxyShareEnabled,
+            needsSocks = prefsStore.localProxyShareEnabled ||
+                (selection.core == CoreType.XRAY &&
+                    (tunnelMode == TunnelMode.PROXY_ONLY || prefsStore.xrayTunEngine == com.velavpn.client.data.prefs.XrayTunEngine.HEV_SOCKS5)),
+            needsHttp = prefsStore.localProxyShareEnabled ||
+                (tunnelMode != TunnelMode.TUN_ONLY && prefsStore.updateViaVpnEnabled) ||
+                (selection.core == CoreType.SING_BOX && prefsStore.updateViaVpnEnabled),
+        )
+
         val cfgJson = when (selection.core) {
             CoreType.XRAY -> {
                 val hasGeo = xrayAssetManager.hasGeoAssets()
-                val keepHttpInbound = true
                 XrayConfigBuilder.buildXrayChainConfigJson(
                     entrySpec = entrySpec,
                     exitSpec = exitSpec,
                     options = XrayBuildOptions(
-                        enableSocksInbound = true,
-                        enableHttpInbound = keepHttpInbound,
+                        socksPort = chainProxyCfg.socksPort,
+                        httpPort = chainProxyCfg.httpPort,
+                        enableSocksInbound = chainProxyCfg.hasSocks,
+                        enableHttpInbound = chainProxyCfg.hasHttp,
+                        socksUsername = chainProxyCfg.username,
+                        socksPassword = chainProxyCfg.password,
+                        httpUsername = chainProxyCfg.username,
+                        httpPassword = chainProxyCfg.password,
                         preset = preset,
                         bypassCountryCode = country,
                         dnsMode = prefsStore.dnsMode,
@@ -304,6 +344,12 @@ object VpnLaunchHelper {
                         customDnsEnabled = customDnsEnabled,
                         customDnsUrl = customDnsUrl,
                         blockQuicEnabled = prefsStore.blockQuicEnabled,
+                        socksPort = chainProxyCfg.socksPort,
+                        httpPort = chainProxyCfg.httpPort,
+                        enableSocksInbound = chainProxyCfg.hasSocks,
+                        enableHttpInbound = chainProxyCfg.hasHttp,
+                        localProxyUsername = chainProxyCfg.username,
+                        localProxyPassword = chainProxyCfg.password,
                     ),
                 )
             }
@@ -327,6 +373,8 @@ object VpnLaunchHelper {
             failoverContextJson = null,
             xrayTunEngine = prefsStore.xrayTunEngine,
             velaTunStackMode = prefsStore.velaTunStackMode,
+            localProxyConfig = chainProxyCfg,
+            killSwitchEnabled = prefsStore.killSwitchEnabled,
         )
         return selection
     }

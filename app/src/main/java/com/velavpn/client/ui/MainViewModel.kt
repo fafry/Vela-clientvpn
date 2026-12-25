@@ -107,6 +107,8 @@ data class MainUiState(
     val xrayTunEngine: com.velavpn.client.data.prefs.XrayTunEngine = com.velavpn.client.data.prefs.XrayTunEngine.VELA_TUN,
     val velaTunStackMode: com.velavpn.client.data.prefs.VelaTunStackMode = com.velavpn.client.data.prefs.VelaTunStackMode.GVISOR,
     val blockQuicEnabled: Boolean = false,
+    val localProxyShareEnabled: Boolean = false,
+    val killSwitchEnabled: Boolean = false,
     val routingRules: ImmutableList<RoutingRuleEntity> = persistentListOf(),
     val routingPreset: RoutingPreset = RoutingPreset.ALL_VPN,
     val bypassCountryCode: String = "ru",
@@ -186,6 +188,8 @@ private data class LocalPrefsUiState(
     val xrayTunEngine: com.velavpn.client.data.prefs.XrayTunEngine = com.velavpn.client.data.prefs.XrayTunEngine.VELA_TUN,
     val velaTunStackMode: com.velavpn.client.data.prefs.VelaTunStackMode = com.velavpn.client.data.prefs.VelaTunStackMode.GVISOR,
     val blockQuicEnabled: Boolean = false,
+    val localProxyShareEnabled: Boolean = false,
+    val killSwitchEnabled: Boolean = false,
     val routingPreset: RoutingPreset = RoutingPreset.ALL_VPN,
     val bypassCountryCode: String = "ru",
     val splitTunnelMode: SplitTunnelMode = SplitTunnelMode.EXCLUDE_SELECTED,
@@ -294,6 +298,8 @@ class MainViewModel @Inject constructor(
             xrayTunEngine = prefsStore.xrayTunEngine,
             velaTunStackMode = prefsStore.velaTunStackMode,
             blockQuicEnabled = prefsStore.blockQuicEnabled,
+            localProxyShareEnabled = prefsStore.localProxyShareEnabled,
+            killSwitchEnabled = prefsStore.killSwitchEnabled,
             geoAssetsUpdatedAtMs = prefsStore.geoAssetsUpdatedAtMs,
             geoSource = prefsStore.geoSource,
             customGeoIpUrl = prefsStore.customGeoIpUrl,
@@ -344,6 +350,8 @@ class MainViewModel @Inject constructor(
             xrayTunEngine = local.xrayTunEngine,
             velaTunStackMode = local.velaTunStackMode,
             blockQuicEnabled = local.blockQuicEnabled,
+            localProxyShareEnabled = local.localProxyShareEnabled,
+            killSwitchEnabled = local.killSwitchEnabled,
             routingRules = rules.toImmutableList(),
             routingPreset = local.routingPreset,
             bypassCountryCode = local.bypassCountryCode,
@@ -431,10 +439,10 @@ class MainViewModel @Inject constructor(
         localPrefs.update { it.copy(statusMessage = null) }
     }
 
-    fun importInput(raw: String, decryptionKey: String? = null) {
+    fun importInput(raw: String, decryptionKey: String? = null, sendHwid: Boolean? = null) {
         viewModelScope.launch {
             localPrefs.update { it.copy(statusMessage = "Импорт...") }
-            val result = repo.importFromUserInput(raw, decryptionKey)
+            val result = repo.importFromUserInput(raw, decryptionKey, sendHwid)
             result.fold(
                 onSuccess = { msg ->
                     val all = repo.getAllNodes()
@@ -962,6 +970,12 @@ class MainViewModel @Inject constructor(
         localPrefs.update { it.copy(splitPackages = next) }
     }
 
+    fun setSubscriptionSendHwid(subscriptionId: Long, sendHwid: Boolean?) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.setSubscriptionSendHwid(subscriptionId, sendHwid)
+        }
+    }
+
     fun applyTunnelSettings(draft: TunnelSettingsDraft) {
         val prev = localPrefs.value
         val changed = prev.tunnelMode != draft.tunnelMode ||
@@ -979,7 +993,9 @@ class MainViewModel @Inject constructor(
             prev.autoFailoverEnabled != draft.autoFailoverEnabled ||
             prev.xrayTunEngine != draft.xrayTunEngine ||
             prev.velaTunStackMode != draft.velaTunStackMode ||
-            prev.blockQuicEnabled != draft.blockQuicEnabled
+            prev.blockQuicEnabled != draft.blockQuicEnabled ||
+            prev.localProxyShareEnabled != draft.localProxyShareEnabled ||
+            prev.killSwitchEnabled != draft.killSwitchEnabled
 
         prefsStore.tunnelMode = draft.tunnelMode
         prefsStore.routingProfilesEnabled = draft.routingProfilesEnabled
@@ -997,6 +1013,8 @@ class MainViewModel @Inject constructor(
         prefsStore.xrayTunEngine = draft.xrayTunEngine
         prefsStore.velaTunStackMode = draft.velaTunStackMode
         prefsStore.blockQuicEnabled = draft.blockQuicEnabled
+        prefsStore.localProxyShareEnabled = draft.localProxyShareEnabled
+        prefsStore.killSwitchEnabled = draft.killSwitchEnabled
 
         localPrefs.update {
             it.copy(
@@ -1016,6 +1034,8 @@ class MainViewModel @Inject constructor(
                 xrayTunEngine = draft.xrayTunEngine,
                 velaTunStackMode = draft.velaTunStackMode,
                 blockQuicEnabled = draft.blockQuicEnabled,
+                localProxyShareEnabled = draft.localProxyShareEnabled,
+                killSwitchEnabled = draft.killSwitchEnabled,
             )
         }
 
@@ -1224,11 +1244,15 @@ class MainViewModel @Inject constructor(
         }
     }
 
-    suspend fun buildBackupJson(includeSubscriptionUrls: Boolean): String = withContext(Dispatchers.IO) {
+    suspend fun buildBackupJson(
+        includeSubscriptionUrls: Boolean,
+        encryptionPassword: String? = null,
+    ): String = withContext(Dispatchers.IO) {
         val subsWithNodes = uiState.value.subscriptions
         val allNodes = subsWithNodes.flatMap { it.nodes }
         val rules = repo.getAllRoutingRulesOnce()
         val chains = repo.getAllProxyChainsOnce()
+        val includeKeys = includeSubscriptionUrls && !encryptionPassword.isNullOrEmpty()
 
         val subDtos = if (includeSubscriptionUrls) {
             subsWithNodes
@@ -1240,6 +1264,12 @@ class MainViewModel @Inject constructor(
                         updateIntervalHours = it.subscription.updateIntervalHours,
                         isEncrypted = it.subscription.isEncrypted,
                         isManualGroup = it.subscription.isManualGroup,
+                        encryptionKey = if (includeKeys) {
+                            prefsStore.getSubscriptionDecryptionKey(it.subscription.id)
+                        } else {
+                            null
+                        },
+                        sendHwid = it.subscription.sendHwid,
                     )
                 }
         } else emptyList()
@@ -1313,6 +1343,8 @@ class MainViewModel @Inject constructor(
                 xrayTunEngine = prefsStore.xrayTunEngine.name,
                 velaTunStackMode = prefsStore.velaTunStackMode.name,
                 blockQuicEnabled = prefsStore.blockQuicEnabled,
+                localProxyShareEnabled = prefsStore.localProxyShareEnabled,
+                killSwitchEnabled = prefsStore.killSwitchEnabled,
             ),
             chains = chainDtos,
             favoriteNodeKeys = favKeys,
@@ -1321,13 +1353,33 @@ class MainViewModel @Inject constructor(
             geoSource = prefsStore.geoSource.name,
             updateViaVpnEnabled = prefsStore.updateViaVpnEnabled,
         )
-        BackupCodec.encodeBackup(dto, json)
+        val plain = BackupCodec.encodeBackup(dto, json)
+        if (!encryptionPassword.isNullOrEmpty()) {
+            BackupCodec.encryptBackup(plain, encryptionPassword, json)
+        } else {
+            plain
+        }
     }
 
-    fun importBackupJson(rawJson: String, mode: BackupRestoreMode) {
+    fun isEncryptedBackupJson(rawJson: String): Boolean = BackupCodec.isEncryptedBackup(rawJson, json)
+
+    fun importBackupJson(
+        rawJson: String,
+        mode: BackupRestoreMode,
+        decryptionPassword: String? = null,
+    ) {
         viewModelScope.launch {
             localPrefs.update { it.copy(statusMessage = "Восстановление резервной копии...") }
-            val decoded = BackupCodec.decodeBackup(rawJson, json)
+            val plainJson = if (BackupCodec.isEncryptedBackup(rawJson, json)) {
+                val decrypted = BackupCodec.decryptBackup(rawJson, decryptionPassword.orEmpty(), json)
+                decrypted.getOrElse { err ->
+                    localPrefs.update { it.copy(statusMessage = "Ошибка расшифровки: ${err.message}") }
+                    return@launch
+                }
+            } else {
+                rawJson
+            }
+            val decoded = BackupCodec.decodeBackup(plainJson, json)
             val dto = decoded.getOrElse { err ->
                 localPrefs.update { it.copy(statusMessage = "Неверный файл резервной копии: ${err.message}") }
                 return@launch
@@ -1367,6 +1419,8 @@ class MainViewModel @Inject constructor(
                 prefsStore.velaTunStackMode = it
             }
             prefsStore.blockQuicEnabled = ts.blockQuicEnabled
+            prefsStore.localProxyShareEnabled = ts.localProxyShareEnabled
+            prefsStore.killSwitchEnabled = ts.killSwitchEnabled
             runCatching { RoutingPreset.valueOf(dto.routingPreset) }.getOrNull()?.let { prefsStore.routingPreset = it }
             prefsStore.bypassCountryCode = dto.bypassCountryCode
             runCatching { GeoSource.valueOf(dto.geoSource) }.getOrNull()?.let { prefsStore.geoSource = it }
@@ -1394,6 +1448,8 @@ class MainViewModel @Inject constructor(
                     xrayTunEngine = prefsStore.xrayTunEngine,
                     velaTunStackMode = prefsStore.velaTunStackMode,
                     blockQuicEnabled = prefsStore.blockQuicEnabled,
+                    localProxyShareEnabled = prefsStore.localProxyShareEnabled,
+                    killSwitchEnabled = prefsStore.killSwitchEnabled,
                     routingPreset = prefsStore.routingPreset,
                     bypassCountryCode = prefsStore.bypassCountryCode,
                     geoSource = prefsStore.geoSource,
@@ -1455,7 +1511,7 @@ class MainViewModel @Inject constructor(
     }
     companion object {
         fun resolveToggleAction(status: VpnStatus): VpnToggleAction = when (status) {
-            VpnStatus.CONNECTED, VpnStatus.CONNECTING -> VpnToggleAction.STOP
+            VpnStatus.CONNECTED, VpnStatus.CONNECTING, VpnStatus.RECONNECTING_BLOCKED -> VpnToggleAction.STOP
             VpnStatus.PAUSED -> VpnToggleAction.RESUME
             VpnStatus.DISCONNECTED, VpnStatus.ERROR -> VpnToggleAction.START
             VpnStatus.DISCONNECTING -> VpnToggleAction.NONE

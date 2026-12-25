@@ -46,6 +46,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -265,12 +266,17 @@ private fun GeoStatusLine(label: String, value: String, accent: Color) {
 
 @Composable
 fun BackupRestoreSectionCard(
-    onExportBackup: (includeSubscriptionUrls: Boolean) -> Unit,
+    onExportBackup: (includeSubscriptionUrls: Boolean, encryptionPassword: String?) -> Unit,
     onPickRestoreBackupFile: () -> Unit,
 ) {
     val haptics = LocalHapticFeedback.current
     var includeSubs by remember { mutableStateOf(true) }
+    var encryptBackup by remember { mutableStateOf(true) }
+    var showEncryptDialog by remember { mutableStateOf(false) }
     var showUnencryptedBackupWarning by remember { mutableStateOf(false) }
+    var password by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
+    var passwordError by remember { mutableStateOf<String?>(null) }
 
     SettingsSectionCard(title = "Данные и резервная копия") {
         SettingsSwitchRow(
@@ -282,6 +288,21 @@ fun BackupRestoreSectionCard(
             onCheckedChange = {
                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 includeSubs = it
+                if (it) encryptBackup = true
+            }
+        )
+
+        VelaDivider()
+
+        SettingsSwitchRow(
+            icon = Icons.Rounded.CloudUpload,
+            iconTint = if (encryptBackup) VelaEmerald else VelaAmber,
+            title = "Зашифровать резервную копию паролем",
+            subtitle = "AES-256-GCM + PBKDF2 (150 000 итераций); ключи зашифрованных подписок включаются только в шифрованный бэкап",
+            checked = encryptBackup,
+            onCheckedChange = {
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                encryptBackup = it
             }
         )
 
@@ -294,10 +315,15 @@ fun BackupRestoreSectionCard(
             subtitle = "Подписки, правила, Split Tunneling, цепочки и избранное",
             onClick = {
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                if (includeSubs) {
-                    showUnencryptedBackupWarning = true
-                } else {
-                    onExportBackup(false)
+                when {
+                    encryptBackup -> {
+                        password = ""
+                        confirmPassword = ""
+                        passwordError = null
+                        showEncryptDialog = true
+                    }
+                    includeSubs -> showUnencryptedBackupWarning = true
+                    else -> onExportBackup(false, null)
                 }
             }
         )
@@ -308,11 +334,74 @@ fun BackupRestoreSectionCard(
             icon = Icons.Rounded.Restore,
             iconTint = VelaLime,
             title = "Восстановить из файла",
-            subtitle = "Открыть vela-backup-*.json через SAF",
+            subtitle = "Открыть vela-backup-*.json через SAF (обычный или шифрованный)",
             onClick = {
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                 onPickRestoreBackupFile()
             }
+        )
+    }
+
+    if (showEncryptDialog) {
+        AlertDialog(
+            onDismissRequest = { showEncryptDialog = false },
+            containerColor = VelaSurface,
+            titleContentColor = VelaText,
+            textContentColor = VelaText,
+            shape = RoundedCornerShape(18.dp),
+            title = { Text("Пароль для шифрования", fontSize = 17.sp, fontWeight = FontWeight.SemiBold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Файл будет зашифрован AES-256-GCM. Без пароля восстановить данные невозможно.",
+                        color = VelaMuted,
+                        fontSize = 12.sp,
+                    )
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it; passwordError = null },
+                        label = { Text("Пароль") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Next),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = confirmPassword,
+                        onValueChange = { confirmPassword = it; passwordError = null },
+                        label = { Text("Подтвердите пароль") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    passwordError?.let {
+                        Text(text = it, color = VelaAmber, fontSize = 12.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        when {
+                            password.length < 4 -> passwordError = "Введите пароль длиной от 4 символов"
+                            password != confirmPassword -> passwordError = "Пароли не совпадают"
+                            else -> {
+                                val chosen = password
+                                showEncryptDialog = false
+                                onExportBackup(includeSubs, chosen)
+                            }
+                        }
+                    },
+                ) {
+                    Text("Экспортировать", color = VelaEmerald, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEncryptDialog = false }) {
+                    Text("Отмена", color = VelaMuted)
+                }
+            },
         )
     }
 
@@ -332,7 +421,7 @@ fun BackupRestoreSectionCard(
             },
             text = {
                 Text(
-                    text = "Файл резервной копии не зашифрован и содержит URL подписок с токенами доступа (а также параметры узлов). Не передавайте его в публичные чаты или открытые облака.",
+                    text = "Файл резервной копии не зашифрован и содержит URL подписок с токенами доступа (без ключей зашифрованных подписок). Не передавайте его в публичные чаты или открытые облака.",
                     color = VelaMuted,
                     fontSize = 13.sp,
                 )
@@ -341,7 +430,7 @@ fun BackupRestoreSectionCard(
                 TextButton(
                     onClick = {
                         showUnencryptedBackupWarning = false
-                        onExportBackup(true)
+                        onExportBackup(true, null)
                     },
                 ) {
                     Text("Экспортировать с URL", color = VelaAmber, fontWeight = FontWeight.SemiBold)
@@ -352,7 +441,7 @@ fun BackupRestoreSectionCard(
                     TextButton(
                         onClick = {
                             showUnencryptedBackupWarning = false
-                            onExportBackup(false)
+                            onExportBackup(false, null)
                         },
                     ) {
                         Text("Без URL", color = VelaEmerald)
@@ -364,6 +453,51 @@ fun BackupRestoreSectionCard(
             },
         )
     }
+}
+
+@Composable
+fun BackupPasswordPromptDialog(
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
+    var password by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = VelaSurface,
+        titleContentColor = VelaText,
+        textContentColor = VelaText,
+        shape = RoundedCornerShape(18.dp),
+        title = { Text("Зашифрованная резервная копия", fontSize = 17.sp, fontWeight = FontWeight.SemiBold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Введите пароль для расшифровки файла (vela-encrypted-backup-v1).",
+                    color = VelaMuted,
+                    fontSize = 12.sp,
+                )
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    label = { Text("Пароль") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = password.isNotEmpty(),
+                onClick = { onConfirm(password) },
+            ) {
+                Text("Расшифровать", color = VelaEmerald, fontWeight = FontWeight.SemiBold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Отмена", color = VelaMuted) }
+        },
+    )
 }
 
 @Composable

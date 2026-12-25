@@ -3,8 +3,16 @@ package com.velavpn.client.core.backup
 import com.velavpn.client.data.db.RoutingRuleEntity
 import com.velavpn.client.data.db.ServerNodeEntity
 import java.net.URI
+import java.security.GeneralSecurityException
+import java.security.SecureRandom
 import java.text.SimpleDateFormat
+import java.util.Base64
 import java.util.Locale
+import javax.crypto.Cipher
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.PBEKeySpec
+import javax.crypto.spec.SecretKeySpec
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
@@ -20,6 +28,19 @@ data class BackupSubscriptionDto(
     val updateIntervalHours: Int = 12,
     val isEncrypted: Boolean = false,
     val isManualGroup: Boolean = false,
+    /** Only populated inside password-encrypted backups when URL export is enabled. */
+    val encryptionKey: String? = null,
+    val sendHwid: Boolean? = null,
+)
+
+@Serializable
+data class VelaEncryptedBackupDto(
+    val format: String = BackupCodec.ENCRYPTED_FORMAT,
+    val kdf: String = BackupCodec.ENCRYPTED_KDF,
+    val iterations: Int = BackupCodec.DEFAULT_KDF_ITERATIONS,
+    val salt: String,
+    val iv: String,
+    val ciphertext: String,
 )
 
 @Serializable
@@ -48,6 +69,8 @@ data class BackupTunnelSettingsDto(
     val xrayTunEngine: String = "VELA_TUN",
     val velaTunStackMode: String = "GVISOR",
     val blockQuicEnabled: Boolean = false,
+    val localProxyShareEnabled: Boolean = false,
+    val killSwitchEnabled: Boolean = false,
 )
 
 @Serializable
@@ -106,8 +129,108 @@ data class BackupRestoreSummary(
 
 object BackupCodec {
 
+    const val ENCRYPTED_FORMAT = "vela-encrypted-backup-v1"
+    const val ENCRYPTED_KDF = "PBKDF2WithHmacSHA256"
+    const val DEFAULT_KDF_ITERATIONS = 150_000
+    const val MIN_KDF_ITERATIONS = 100_000
+    private const val SALT_BYTES = 16
+    private const val IV_BYTES = 12
+    private const val GCM_TAG_BITS = 128
+    private const val KEY_BITS = 256
     private const val MIN_SCHEMA_VERSION = 1
     private const val MAX_SCHEMA_VERSION = 10
+    private val rng = SecureRandom()
+
+    private fun headerAad(format: String, kdf: String, iterations: Int): ByteArray =
+        "$format|$kdf|$iterations".toByteArray(Charsets.UTF_8)
+
+    private fun deriveAesKey(password: String, salt: ByteArray, iterations: Int): SecretKeySpec {
+        val spec = PBEKeySpec(password.toCharArray(), salt, iterations, KEY_BITS)
+        return try {
+            val factory = SecretKeyFactory.getInstance(ENCRYPTED_KDF)
+            val keyBytes = factory.generateSecret(spec).encoded
+            SecretKeySpec(keyBytes, "AES")
+        } finally {
+            spec.clearPassword()
+        }
+    }
+
+    fun isEncryptedBackup(rawJson: String, json: Json): Boolean = runCatching {
+        val obj = json.parseToJsonElement(rawJson) as? JsonObject ?: return false
+        (obj["format"] as? JsonPrimitive)?.contentOrNull == ENCRYPTED_FORMAT
+    }.getOrDefault(false)
+
+    fun encryptBackup(
+        plainJson: String,
+        password: String,
+        json: Json,
+        iterations: Int = DEFAULT_KDF_ITERATIONS,
+    ): String {
+        require(password.isNotEmpty()) { "Пароль не может быть пустым" }
+        require(iterations >= MIN_KDF_ITERATIONS) { "Число итераций KDF должно быть не меньше $MIN_KDF_ITERATIONS" }
+        val salt = ByteArray(SALT_BYTES).also { rng.nextBytes(it) }
+        val iv = ByteArray(IV_BYTES).also { rng.nextBytes(it) }
+        val key = deriveAesKey(password, salt, iterations)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+        cipher.updateAAD(headerAad(ENCRYPTED_FORMAT, ENCRYPTED_KDF, iterations))
+        val ciphertext = cipher.doFinal(plainJson.toByteArray(Charsets.UTF_8))
+        val b64 = Base64.getEncoder()
+        val envelope = VelaEncryptedBackupDto(
+            format = ENCRYPTED_FORMAT,
+            kdf = ENCRYPTED_KDF,
+            iterations = iterations,
+            salt = b64.encodeToString(salt),
+            iv = b64.encodeToString(iv),
+            ciphertext = b64.encodeToString(ciphertext),
+        )
+        return json.encodeToString(VelaEncryptedBackupDto.serializer(), envelope)
+    }
+
+    fun decryptBackup(
+        rawJson: String,
+        password: String,
+        json: Json,
+    ): Result<String> {
+        if (password.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Введите пароль для расшифровки резервной копии"))
+        }
+        val envelope = try {
+            json.decodeFromString(VelaEncryptedBackupDto.serializer(), rawJson)
+        } catch (e: SerializationException) {
+            return Result.failure(IllegalArgumentException("Повреждённый зашифрованный файл резервной копии", e))
+        } catch (e: IllegalArgumentException) {
+            return Result.failure(IllegalArgumentException("Повреждённый зашифрованный файл резервной копии", e))
+        }
+        if (envelope.format != ENCRYPTED_FORMAT) {
+            return Result.failure(IllegalArgumentException("Неподдерживаемый формат зашифрованной копии: ${envelope.format}"))
+        }
+        if (envelope.kdf != ENCRYPTED_KDF) {
+            return Result.failure(IllegalArgumentException("Неподдерживаемый алгоритм KDF: ${envelope.kdf}"))
+        }
+        if (envelope.iterations < MIN_KDF_ITERATIONS) {
+            return Result.failure(IllegalArgumentException("Небезопасное число итераций KDF: ${envelope.iterations}"))
+        }
+        return try {
+            val decoder = Base64.getDecoder()
+            val salt = decoder.decode(envelope.salt)
+            val iv = decoder.decode(envelope.iv)
+            val ciphertext = decoder.decode(envelope.ciphertext)
+            if (salt.size != SALT_BYTES || iv.size != IV_BYTES || ciphertext.size < 16) {
+                return Result.failure(IllegalArgumentException("Повреждённый зашифрованный файл резервной копии"))
+            }
+            val key = deriveAesKey(password, salt, envelope.iterations)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+            cipher.updateAAD(headerAad(envelope.format, envelope.kdf, envelope.iterations))
+            val plainBytes = cipher.doFinal(ciphertext)
+            Result.success(String(plainBytes, Charsets.UTF_8))
+        } catch (e: GeneralSecurityException) {
+            Result.failure(IllegalArgumentException("Неверный пароль или повреждённый файл резервной копии", e))
+        } catch (e: IllegalArgumentException) {
+            Result.failure(IllegalArgumentException("Неверный пароль или повреждённый файл резервной копии", e))
+        }
+    }
 
     private val dateFormatter = object : ThreadLocal<SimpleDateFormat>() {
         override fun initialValue(): SimpleDateFormat = SimpleDateFormat("yyyyMMdd", Locale.US)

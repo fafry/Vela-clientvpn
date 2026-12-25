@@ -141,7 +141,7 @@ object VpnProxyClientFactory {
         isVpnConnected: Boolean,
         updateViaVpnEnabled: Boolean,
         httpPort: Int = HTTP_PORT,
-    ): Proxy? = if (isVpnConnected && updateViaVpnEnabled) {
+    ): Proxy? = if (isVpnConnected && updateViaVpnEnabled && httpPort in 1..65535) {
         Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", httpPort))
     } else null
 
@@ -150,11 +150,24 @@ object VpnProxyClientFactory {
         isVpnConnected: Boolean,
         updateViaVpnEnabled: Boolean,
         socksPort: Int = SOCKS_PORT,
-    ): Proxy? = if (isVpnConnected && updateViaVpnEnabled) {
+    ): Proxy? = if (isVpnConnected && updateViaVpnEnabled && socksPort in 1..65535) {
         Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", socksPort))
     } else null
 
-    /** Ordered candidates: HTTP 10809 first, then SOCKS5 10808 as fallback. */
+    fun buildProxyAuthenticator(username: String, password: String): okhttp3.Authenticator {
+        val credential = okhttp3.Credentials.basic(username, password, Charsets.UTF_8)
+        return okhttp3.Authenticator { _, response ->
+            if (response.request.header("Proxy-Authorization") != null) {
+                null
+            } else {
+                response.request.newBuilder()
+                    .header("Proxy-Authorization", credential)
+                    .build()
+            }
+        }
+    }
+
+    /** Ordered candidates: HTTP first (remote DNS inside core), then SOCKS5 as fallback. */
     fun resolveProxyCandidates(
         isVpnConnected: Boolean,
         updateViaVpnEnabled: Boolean,
@@ -163,8 +176,6 @@ object VpnProxyClientFactory {
         tunnelMode: TunnelMode = TunnelMode.TUN_AND_PROXY,
     ): List<Proxy> {
         if (!isVpnConnected || !updateViaVpnEnabled) return emptyList()
-        // Both PROXY_ONLY and TUN modes expose loopback HTTP (10809) and SOCKS5 (10808);
-        // prefer HTTP CONNECT (remote DNS inside core) with SOCKS5 fallback.
         return when (tunnelMode) {
             TunnelMode.PROXY_ONLY,
             TunnelMode.TUN_ONLY,
@@ -173,6 +184,35 @@ object VpnProxyClientFactory {
                 resolveSocksProxy(true, true, socksPort),
             )
         }
+    }
+
+    fun resolveProxyCandidates(
+        isVpnConnected: Boolean,
+        updateViaVpnEnabled: Boolean,
+        tunnelMode: TunnelMode,
+        localProxyConfig: LocalProxyConfig?,
+    ): List<Proxy> {
+        if (!isVpnConnected || !updateViaVpnEnabled) return emptyList()
+        if (localProxyConfig != null) {
+            if (!localProxyConfig.enabled) return emptyList()
+            return buildList {
+                if (localProxyConfig.hasHttp) {
+                    resolveHttpProxy(true, true, localProxyConfig.httpPort)?.let(::add)
+                }
+                if (localProxyConfig.hasSocks && !localProxyConfig.hasAuth) {
+                    // OkHttp ProxyAuthenticator covers HTTP CONNECT; skip SOCKS5 with auth
+                    // unless caller explicitly handles java.net.Authenticator.
+                    resolveSocksProxy(true, true, localProxyConfig.socksPort)?.let(::add)
+                }
+            }
+        }
+        return resolveProxyCandidates(
+            isVpnConnected = isVpnConnected,
+            updateViaVpnEnabled = updateViaVpnEnabled,
+            socksPort = SOCKS_PORT,
+            httpPort = HTTP_PORT,
+            tunnelMode = tunnelMode,
+        )
     }
 
     fun resolveProxy(
@@ -196,14 +236,80 @@ object VpnProxyClientFactory {
         tunnelMode: TunnelMode,
         socksPort: Int = SOCKS_PORT,
         httpPort: Int = HTTP_PORT,
+        username: String? = null,
+        password: String? = null,
     ): okhttp3.OkHttpClient {
         val proxy = resolveProxy(
             isVpnConnected = isVpnConnected,
             updateViaVpnEnabled = updateViaVpnEnabled,
             tunnelMode = tunnelMode,
             socksPort = socksPort,
-            httpPort = httpPort
+            httpPort = httpPort,
         ) ?: return baseClient
-        return baseClient.newBuilder().proxy(proxy).build()
+        val builder = baseClient.newBuilder().proxy(proxy)
+        if (!username.isNullOrEmpty() && !password.isNullOrEmpty()) {
+            builder.proxyAuthenticator(buildProxyAuthenticator(username, password))
+        }
+        return builder.build()
+    }
+
+    fun selectClient(
+        baseClient: okhttp3.OkHttpClient,
+        isVpnConnected: Boolean,
+        updateViaVpnEnabled: Boolean,
+        tunnelMode: TunnelMode,
+        localProxyConfig: LocalProxyConfig?,
+    ): okhttp3.OkHttpClient {
+        if (!isVpnConnected || !updateViaVpnEnabled) return baseClient
+        if (localProxyConfig == null) {
+            return selectClient(baseClient, isVpnConnected, updateViaVpnEnabled, tunnelMode)
+        }
+        if (!localProxyConfig.enabled || (!localProxyConfig.hasHttp && !localProxyConfig.hasSocks)) {
+            return baseClient
+        }
+        val httpPort = if (localProxyConfig.hasHttp) localProxyConfig.httpPort else 0
+        val socksPort = if (localProxyConfig.hasSocks && !localProxyConfig.hasAuth) localProxyConfig.socksPort else 0
+        if (httpPort <= 0 && socksPort <= 0) return baseClient
+        return selectClient(
+            baseClient = baseClient,
+            isVpnConnected = true,
+            updateViaVpnEnabled = true,
+            tunnelMode = tunnelMode,
+            socksPort = socksPort,
+            httpPort = httpPort,
+            username = localProxyConfig.username,
+            password = localProxyConfig.password,
+        )
+    }
+
+    fun selectClients(
+        baseClient: okhttp3.OkHttpClient,
+        isVpnConnected: Boolean,
+        updateViaVpnEnabled: Boolean,
+        tunnelMode: TunnelMode,
+        localProxyConfig: LocalProxyConfig?,
+    ): List<okhttp3.OkHttpClient> {
+        val proxies = resolveProxyCandidates(
+            isVpnConnected = isVpnConnected,
+            updateViaVpnEnabled = updateViaVpnEnabled,
+            tunnelMode = tunnelMode,
+            localProxyConfig = localProxyConfig,
+        )
+        if (proxies.isEmpty()) return listOf(baseClient)
+        val auth = if (localProxyConfig != null && localProxyConfig.hasAuth) {
+            buildProxyAuthenticator(localProxyConfig.username!!, localProxyConfig.password!!)
+        } else {
+            null
+        }
+        return proxies.map { proxy ->
+            baseClient.newBuilder()
+                .proxy(proxy)
+                .apply {
+                    if (auth != null && proxy.type() == Proxy.Type.HTTP) {
+                        proxyAuthenticator(auth)
+                    }
+                }
+                .build()
+        }
     }
 }

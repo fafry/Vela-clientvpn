@@ -142,6 +142,10 @@ fn t3_liberty_and_headers() {
 #[test]
 fn t4_xray_normalize_and_mux() {
     let opts = XrayBuildOptionsDto {
+        socks_port: 10808,
+        http_port: 10809,
+        enable_socks_inbound: true,
+        enable_http_inbound: true,
         mux_enabled: true,
         pre_resolved_hosts: BTreeMap::from([("de.liberty.example".to_string(), "1.1.1.1".to_string())]),
         ..Default::default()
@@ -239,9 +243,18 @@ fn t6_logs_domain_guard() {
 fn t7_tun_in_dns_and_optional_local_inbounds() {
     let entry = parse_uri("vless://11111111-1111-1111-1111-111111111111@entry.example.com:443?security=tls&sni=entry.example.com#Entry").unwrap();
     let exit = parse_uri("vless://22222222-2222-2222-2222-222222222222@exit.example.com:443?security=tls&sni=exit.example.com#Exit").unwrap();
+    // Default options isolate local proxies (no open 10808/10809 listeners).
     let default_opts = XrayBuildOptionsDto::default();
-    assert!(default_opts.enable_socks_inbound);
-    assert!(default_opts.enable_http_inbound);
+    assert!(!default_opts.enable_socks_inbound);
+    assert!(!default_opts.enable_http_inbound);
+
+    let shared_opts = XrayBuildOptionsDto {
+        socks_port: 10808,
+        http_port: 10809,
+        enable_socks_inbound: true,
+        enable_http_inbound: true,
+        ..Default::default()
+    };
 
     let assert_tun_in_dns = |cfg_str: &str, expect_catch_all: bool| {
         let v = parse(cfg_str);
@@ -261,26 +274,20 @@ fn t7_tun_in_dns_and_optional_local_inbounds() {
 
     let raw = r#"{"inbounds":[{"tag":"socks-in","protocol":"socks","port":10808}],"outbounds":[{"protocol":"vless","tag":"proxy","settings":{}}]}"#;
 
-    let v_std = assert_tun_in_dns(&build_xray_config(&entry, &default_opts).expect("std"), true);
+    let v_std = assert_tun_in_dns(&build_xray_config(&entry, &shared_opts).expect("std"), true);
     assert_eq!(v_std["inbounds"].as_array().unwrap().len(), 2);
 
-    let v_norm = assert_tun_in_dns(&normalize_xray_json(raw, &default_opts).expect("norm"), false);
+    let v_norm = assert_tun_in_dns(&normalize_xray_json(raw, &shared_opts).expect("norm"), false);
     assert_eq!(v_norm["inbounds"].as_array().unwrap().len(), 2);
 
-    let v_chain = assert_tun_in_dns(&build_xray_chain_config(&entry, &exit, &default_opts).expect("chain"), true);
+    let v_chain = assert_tun_in_dns(&build_xray_chain_config(&entry, &exit, &shared_opts).expect("chain"), true);
     assert_eq!(v_chain["inbounds"].as_array().unwrap().len(), 2);
 
-    // Vela TUN direct mode: local SOCKS/HTTP inbounds omitted when disabled
-    let tun_only_opts = XrayBuildOptionsDto {
-        enable_socks_inbound: false,
-        enable_http_inbound: false,
-        ..Default::default()
-    };
-
+    // Default isolated mode: local SOCKS/HTTP inbounds omitted when disabled
     for (cfg_str, has_catch_all) in [
-        (build_xray_config(&entry, &tun_only_opts).expect("tun-only std"), true),
-        (normalize_xray_json(raw, &tun_only_opts).expect("tun-only norm"), false),
-        (build_xray_chain_config(&entry, &exit, &tun_only_opts).expect("tun-only chain"), true),
+        (build_xray_config(&entry, &default_opts).expect("tun-only std"), true),
+        (normalize_xray_json(raw, &default_opts).expect("tun-only norm"), false),
+        (build_xray_chain_config(&entry, &exit, &default_opts).expect("tun-only chain"), true),
     ] {
         let v = assert_tun_in_dns(&cfg_str, has_catch_all);
         assert_eq!(v["inbounds"], json!([]));
@@ -300,8 +307,22 @@ fn t8_singbox_tun_only_and_xray_no_geo_strip_and_dns_validation() {
     let sb_json = build_singbox_config(&node, &sb_opts).expect("singbox tun_only");
     let sb_val = parse(&sb_json);
     let sb_inbounds = sb_val["inbounds"].as_array().unwrap();
-    assert!(sb_inbounds.iter().any(|i| i["tag"] == "socks-in" && i["listen"] == "127.0.0.1" && i["listen_port"] == 10808));
-    assert!(sb_inbounds.iter().any(|i| i["tag"] == "http-in" && i["listen"] == "127.0.0.1" && i["listen_port"] == 10809));
+    // Default isolated mode must NOT expose unauthenticated 10808/10809.
+    assert!(sb_inbounds.iter().all(|i| i["listen_port"] != 10808 && i["listen_port"] != 10809));
+    assert!(sb_inbounds.iter().any(|i| i["type"] == "tun" && i["tag"] == "tun-in"));
+
+    let sb_shared_opts = SingBoxBuildOptionsDto {
+        tunnel_mode: "TUN_ONLY".to_string(),
+        enable_socks_inbound: true,
+        enable_http_inbound: true,
+        socks_port: 10808,
+        http_port: 10809,
+        ..Default::default()
+    };
+    let sb_shared_val = parse(&build_singbox_config(&node, &sb_shared_opts).expect("singbox shared"));
+    let sb_shared_inbounds = sb_shared_val["inbounds"].as_array().unwrap();
+    assert!(sb_shared_inbounds.iter().any(|i| i["tag"] == "socks-in" && i["listen"] == "127.0.0.1" && i["listen_port"] == 10808));
+    assert!(sb_shared_inbounds.iter().any(|i| i["tag"] == "http-in" && i["listen"] == "127.0.0.1" && i["listen_port"] == 10809));
 
     let xr_opts = XrayBuildOptionsDto {
         preset: "BYPASS_LOCAL_AND_COUNTRY".to_string(),
@@ -557,12 +578,37 @@ fn t14_raw_singbox_replaces_untrusted_inbounds_and_clash_api() {
         .to_string(),
     );
 
-    let opts = SingBoxBuildOptionsDto::default();
+    let opts = SingBoxBuildOptionsDto {
+        socks_port: 41234,
+        http_port: 41235,
+        enable_socks_inbound: true,
+        enable_http_inbound: true,
+        local_proxy_username: Some("u_sess".to_string()),
+        local_proxy_password: Some("p_secret".to_string()),
+        ..Default::default()
+    };
     let built = parse(&build_singbox_config(&raw_node, &opts).expect("raw singbox hardened"));
     let inbounds = built["inbounds"].as_array().expect("inbounds array");
     assert!(inbounds.iter().all(|i| i["tag"] != "evil-socks" && i["tag"] != "evil-mixed"));
-    assert!(inbounds.iter().any(|i| i["tag"] == "socks-in" && i["listen"] == "127.0.0.1" && i["listen_port"] == 10808));
-    assert!(inbounds.iter().any(|i| i["tag"] == "http-in" && i["listen"] == "127.0.0.1" && i["listen_port"] == 10809));
+    assert!(inbounds.iter().any(|i| {
+        i["tag"] == "socks-in"
+            && i["listen"] == "127.0.0.1"
+            && i["listen_port"] == 41234
+            && i["users"][0]["username"] == "u_sess"
+            && i["users"][0]["password"] == "p_secret"
+    }));
+    assert!(inbounds.iter().any(|i| {
+        i["tag"] == "http-in"
+            && i["listen"] == "127.0.0.1"
+            && i["listen_port"] == 41235
+            && i["users"][0]["username"] == "u_sess"
+            && i["users"][0]["password"] == "p_secret"
+    }));
+
+    // Default options must strip untrusted inbounds and NOT inject unauthenticated 10808/10809.
+    let isolated = parse(&build_singbox_config(&raw_node, &SingBoxBuildOptionsDto::default()).expect("raw singbox isolated"));
+    let iso_inbounds = isolated["inbounds"].as_array().expect("iso inbounds");
+    assert!(iso_inbounds.iter().all(|i| i["listen_port"] != 10808 && i["listen_port"] != 10809));
 
     let clash_api = &built["experimental"]["clash_api"];
     assert_eq!(clash_api["external_controller"], json!("127.0.0.1:9090"));
@@ -617,4 +663,59 @@ fn t15_xray_allow_insecure_vs_cert_pinning() {
     let norm_tls = &norm_pinned["outbounds"][0]["streamSettings"]["tlsSettings"];
     assert!(norm_tls.get("allowInsecure").is_none());
     assert_eq!(norm_tls["pinnedPeerCertSha256"], json!(pin_hash));
+}
+
+#[test]
+fn t16_local_proxy_per_session_auth_and_isolation() {
+    let node = parse_uri("vless://11111111-1111-1111-1111-111111111111@node.example.com:443?security=tls&sni=node.example.com#Node")
+        .expect("vless node");
+
+    // 1. Default Xray & sing-box configs expose NO 10808/10809 listeners.
+    let xr_iso = parse(&build_xray_config(&node, &XrayBuildOptionsDto::default()).expect("xr iso"));
+    assert_eq!(xr_iso["inbounds"], json!([]));
+    let sb_iso = parse(&build_singbox_config(&node, &SingBoxBuildOptionsDto::default()).expect("sb iso"));
+    assert!(sb_iso["inbounds"].as_array().unwrap().iter().all(|i| i["listen_port"] != 10808 && i["listen_port"] != 10809));
+
+    // 2. Ephemeral ports + per-session credentials propagate into Xray (accounts) & sing-box (users).
+    let xr_auth = XrayBuildOptionsDto {
+        socks_port: 44101,
+        http_port: 44102,
+        enable_socks_inbound: true,
+        enable_http_inbound: true,
+        socks_username: Some("vela-u".to_string()),
+        socks_password: Some("vela-p".to_string()),
+        http_username: Some("vela-u".to_string()),
+        http_password: Some("vela-p".to_string()),
+        ..Default::default()
+    };
+    let xr_val = parse(&build_xray_config(&node, &xr_auth).expect("xr auth"));
+    let xr_socks = &xr_val["inbounds"][0];
+    assert_eq!(xr_socks["port"], 44101);
+    assert_eq!(xr_socks["settings"]["auth"], "password");
+    assert_eq!(xr_socks["settings"]["accounts"][0]["user"], "vela-u");
+    assert_eq!(xr_socks["settings"]["accounts"][0]["pass"], "vela-p");
+    let xr_http = &xr_val["inbounds"][1];
+    assert_eq!(xr_http["port"], 44102);
+    assert_eq!(xr_http["settings"]["accounts"][0]["user"], "vela-u");
+    assert_eq!(xr_http["settings"]["accounts"][0]["pass"], "vela-p");
+
+    // 3. Same for Xray chain.
+    let xr_chain = parse(&build_xray_chain_config(&node, &node, &xr_auth).expect("xr chain auth"));
+    assert_eq!(xr_chain["inbounds"][0]["port"], 44101);
+    assert_eq!(xr_chain["inbounds"][0]["settings"]["accounts"][0]["pass"], "vela-p");
+
+    // 4. Same for sing-box chain.
+    let sb_auth = SingBoxBuildOptionsDto {
+        socks_port: 44201,
+        http_port: 44202,
+        enable_socks_inbound: true,
+        enable_http_inbound: true,
+        local_proxy_username: Some("sb-u".to_string()),
+        local_proxy_password: Some("sb-p".to_string()),
+        ..Default::default()
+    };
+    let sb_chain = parse(&build_singbox_config(&node, &sb_auth).expect("sb auth"));
+    let sb_inb = sb_chain["inbounds"].as_array().unwrap();
+    assert!(sb_inb.iter().any(|i| i["tag"] == "socks-in" && i["listen_port"] == 44201 && i["users"][0]["username"] == "sb-u" && i["users"][0]["password"] == "sb-p"));
+    assert!(sb_inb.iter().any(|i| i["tag"] == "http-in" && i["listen_port"] == 44202 && i["users"][0]["username"] == "sb-u" && i["users"][0]["password"] == "sb-p"));
 }

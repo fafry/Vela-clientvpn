@@ -182,7 +182,15 @@ class Hotfix101Tests {
             rawFullConfigJson = evilRaw,
         )
 
-        val built = ConfigBuilder.buildSingBoxConfigJson(spec)
+        val built = ConfigBuilder.buildSingBoxConfigJson(
+            spec,
+            com.velavpn.client.core.vpn.BuildConfigOptions(
+                socksPort = 10808,
+                httpPort = 10809,
+                enableSocksInbound = true,
+                enableHttpInbound = true,
+            ),
+        )
         val root = json.parseToJsonElement(built).jsonObject
         val inbounds = root["inbounds"]!!.jsonArray.map { it.jsonObject }
         assertTrue(inbounds.none { it["tag"]?.jsonPrimitive?.content == "evil-socks" })

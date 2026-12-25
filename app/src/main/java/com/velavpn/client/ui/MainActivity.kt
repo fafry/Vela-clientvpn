@@ -60,8 +60,10 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.velavpn.client.core.backup.BackupCodec
 import com.velavpn.client.core.subscription.DeepLinkParser
+import com.velavpn.client.core.subscription.ImportInput
 import com.velavpn.client.core.vpn.VpnStatus
 import com.velavpn.client.data.prefs.TunnelMode
+import com.velavpn.client.ui.components.BackupPasswordPromptDialog
 import com.velavpn.client.ui.components.BackupRestoreModeDialog
 import com.velavpn.client.ui.components.FloatingBottomBar
 import com.velavpn.client.ui.screens.HomeScreen
@@ -168,7 +170,10 @@ private fun VelaRootScreen(
     var showLiveConnections by rememberSaveable { mutableStateOf(false) }
     var showRoutingScreen by rememberSaveable { mutableStateOf(false) }
     var pendingIncludeSubsInBackup by remember { mutableStateOf(true) }
+    var pendingBackupPassword by remember { mutableStateOf<String?>(null) }
     var pendingRestoreJson by remember { mutableStateOf<String?>(null) }
+    var pendingRestorePassword by remember { mutableStateOf<String?>(null) }
+    var pendingEncryptedRestoreRaw by remember { mutableStateOf<String?>(null) }
 
     val notifLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
@@ -218,7 +223,8 @@ private fun VelaRootScreen(
     ) { uri ->
         if (uri != null) {
             scope.launch {
-                val backupText = viewModel.buildBackupJson(pendingIncludeSubsInBackup)
+                val backupText = viewModel.buildBackupJson(pendingIncludeSubsInBackup, pendingBackupPassword)
+                pendingBackupPassword = null
                 withContext(Dispatchers.IO) {
                     runCatching {
                         context.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use {
@@ -229,6 +235,8 @@ private fun VelaRootScreen(
                     viewModel.dismissStatusMessage()
                 }
             }
+        } else {
+            pendingBackupPassword = null
         }
     }
 
@@ -239,7 +247,12 @@ private fun VelaRootScreen(
             scope.launch {
                 val content = readSafTextWithLimit(context, uri)
                 if (!content.isNullOrBlank()) {
-                    pendingRestoreJson = content
+                    if (viewModel.isEncryptedBackupJson(content)) {
+                        pendingEncryptedRestoreRaw = content
+                    } else {
+                        pendingRestorePassword = null
+                        pendingRestoreJson = content
+                    }
                 }
             }
         }
@@ -248,7 +261,7 @@ private fun VelaRootScreen(
     val onToggleConnect: () -> Unit = {
         val st = state.vpnStatus
         when {
-            st == VpnStatus.CONNECTED || st == VpnStatus.CONNECTING -> {
+            st == VpnStatus.CONNECTED || st == VpnStatus.CONNECTING || st == VpnStatus.RECONNECTING_BLOCKED -> {
                 viewModel.stopVpn()
             }
             state.tunnelMode == TunnelMode.PROXY_ONLY -> {
@@ -297,6 +310,8 @@ private fun VelaRootScreen(
                 xrayTunEngine = state.xrayTunEngine,
                 velaTunStackMode = state.velaTunStackMode,
                 blockQuicEnabled = state.blockQuicEnabled,
+                localProxyShareEnabled = state.localProxyShareEnabled,
+                killSwitchEnabled = state.killSwitchEnabled,
             ),
             onBack = { showTunnelSettings = false },
             onOpenRoutingSettings = {
@@ -424,6 +439,7 @@ private fun VelaRootScreen(
                     onToggleFavoriteNode = { viewModel.toggleFavoriteNode(it) },
                     onRefreshSubscription = { viewModel.refreshSubscription(it) },
                     onDeleteSubscription = { viewModel.deleteSubscription(it) },
+                    onSetSubscriptionSendHwid = { id, value -> viewModel.setSubscriptionSendHwid(id, value) },
                     onPingAll = { viewModel.pingAllServers() },
                     onAutoSelectFastest = { viewModel.autoSelectFastest() },
                     onSetSortMode = { viewModel.setServerSortMode(it) },
@@ -470,8 +486,9 @@ private fun VelaRootScreen(
                     onUpdateCustomGeoUrls = { ipUrl, siteUrl -> viewModel.updateCustomGeoUrls(ipUrl, siteUrl) },
                     onUpdateGeoAssets = { viewModel.updateGeoAssets() },
                     onImportLocalGeoFile = { geoFileImportLauncher.launch(arrayOf("*/*")) },
-                    onExportBackup = { includeSubs ->
+                    onExportBackup = { includeSubs, encryptionPassword ->
                         pendingIncludeSubsInBackup = includeSubs
+                        pendingBackupPassword = encryptionPassword
                         backupExportLauncher.launch(BackupCodec.defaultFileName())
                     },
                     onPickRestoreBackupFile = {
@@ -541,18 +558,43 @@ private fun VelaRootScreen(
         )
     }
 
+    pendingEncryptedRestoreRaw?.let { rawEncrypted ->
+        BackupPasswordPromptDialog(
+            onDismiss = {
+                pendingEncryptedRestoreRaw = null
+                pendingRestorePassword = null
+            },
+            onConfirm = { pw ->
+                pendingEncryptedRestoreRaw = null
+                pendingRestorePassword = pw
+                pendingRestoreJson = rawEncrypted
+            },
+        )
+    }
+
     pendingRestoreJson?.let { rawJson ->
         BackupRestoreModeDialog(
-            onDismiss = { pendingRestoreJson = null },
-            onChooseMode = { mode ->
+            onDismiss = {
                 pendingRestoreJson = null
-                viewModel.importBackupJson(rawJson, mode)
+                pendingRestorePassword = null
+            },
+            onChooseMode = { mode ->
+                val pw = pendingRestorePassword
+                pendingRestoreJson = null
+                pendingRestorePassword = null
+                viewModel.importBackupJson(rawJson, mode, pw)
             },
         )
     }
 
     pendingDeepLinkInput?.let { rawDeepLink ->
         val preview = remember(rawDeepLink) { DeepLinkParser.describeForConfirmation(rawDeepLink) }
+        val isSubscriptionLink = remember(rawDeepLink) {
+            DeepLinkParser.parseInput(rawDeepLink) is ImportInput.SubscriptionUrl
+        }
+        var sendHwidForImport by remember(rawDeepLink, state.sendDeviceHeaders) {
+            mutableStateOf(state.sendDeviceHeaders)
+        }
         AlertDialog(
             onDismissRequest = onConsumePendingDeepLink,
             containerColor = VelaSurface,
@@ -588,13 +630,31 @@ private fun VelaRootScreen(
                             fontSize = 12.sp,
                         )
                     }
+                    if (isSubscriptionLink) {
+                        androidx.compose.foundation.layout.Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            androidx.compose.material3.Checkbox(
+                                checked = sendHwidForImport,
+                                onCheckedChange = { sendHwidForImport = it },
+                            )
+                            Text(
+                                text = "Передавать HWID этому серверу",
+                                color = VelaText,
+                                fontSize = 13.sp,
+                            )
+                        }
+                    }
                 }
             },
             confirmButton = {
                 TextButton(
                     onClick = {
                         onConsumePendingDeepLink()
-                        viewModel.importInput(rawDeepLink)
+                        viewModel.importInput(
+                            rawDeepLink,
+                            sendHwid = if (isSubscriptionLink) sendHwidForImport else null,
+                        )
                     },
                 ) {
                     Text("Импортировать", color = VelaEmerald, fontWeight = FontWeight.SemiBold)

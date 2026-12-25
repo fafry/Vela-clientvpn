@@ -57,15 +57,13 @@ class SubscriptionRepository @Inject constructor(
     private val prefsStore: AppPrefsStore,
     private val json: Json,
 ) {
-    private fun activeHttpClients(): List<OkHttpClient> {
-        val proxies = VpnProxyClientFactory.resolveProxyCandidates(
-            isVpnConnected = VpnRuntimeState.status.value == VpnStatus.CONNECTED,
-            updateViaVpnEnabled = prefsStore.updateViaVpnEnabled,
-            tunnelMode = prefsStore.tunnelMode,
-        )
-        if (proxies.isEmpty()) return listOf(okHttpClient)
-        return proxies.map { okHttpClient.newBuilder().proxy(it).build() }
-    }
+    private fun activeHttpClients(): List<OkHttpClient> = VpnProxyClientFactory.selectClients(
+        baseClient = okHttpClient,
+        isVpnConnected = VpnRuntimeState.status.value == VpnStatus.CONNECTED,
+        updateViaVpnEnabled = prefsStore.updateViaVpnEnabled,
+        tunnelMode = prefsStore.tunnelMode,
+        localProxyConfig = VpnRuntimeState.localProxyConfig,
+    )
 
     private fun activeHttpClient(): OkHttpClient = activeHttpClients().first()
 
@@ -144,6 +142,7 @@ class SubscriptionRepository @Inject constructor(
 
     suspend fun deleteSubscription(sub: SubscriptionEntity) {
         SubscriptionSyncWorker.cancelForSubscription(context, sub.id)
+        prefsStore.removeSubscriptionDecryptionKey(sub.id)
         val removedNodeIds = serverNodeDao.getIdsBySubscription(sub.id).toSet()
         val affectedChains = if (removedNodeIds.isNotEmpty()) {
             proxyChainDao.findByNodeIds(removedNodeIds.toList())
@@ -174,9 +173,15 @@ class SubscriptionRepository @Inject constructor(
         }
     }
 
+    suspend fun setSubscriptionSendHwid(subscriptionId: Long, sendHwid: Boolean?) {
+        val existing = subscriptionDao.findById(subscriptionId) ?: return
+        subscriptionDao.update(existing.copy(sendHwid = sendHwid))
+    }
+
     suspend fun importFromUserInput(
         rawInput: String,
         decryptionKey: String? = null,
+        sendHwid: Boolean? = null,
         depth: Int = 0,
     ): Result<String> {
         return try {
@@ -187,6 +192,7 @@ class SubscriptionRepository @Inject constructor(
                         url = parsedInput.url,
                         isEncrypted = parsedInput.isEncrypted,
                         decryptionKey = decryptionKey,
+                        sendHwid = sendHwid,
                     )
                     "Imported $summary"
                 }
@@ -204,7 +210,7 @@ class SubscriptionRepository @Inject constructor(
                 }
                 is ImportInput.EncryptedPayload -> {
                     val decrypted = SubscriptionDecryptor.decryptPayload(parsedInput.rawPayload, decryptionKey)
-                    return importFromUserInput(decrypted, decryptionKey, depth + 1)
+                    return importFromUserInput(decrypted, decryptionKey, sendHwid, depth + 1)
                 }
                 is ImportInput.RoutingProfile -> {
                     return importRoutingProfile(parsedInput.rawUriOrJson)
@@ -449,6 +455,8 @@ class SubscriptionRepository @Inject constructor(
                 fetchAndParseSubscriptionWithDiag(
                     url = subDto.url,
                     fallbackTitle = subDto.title.ifBlank { hostFromUrl(subDto.url) },
+                    decryptionKey = subDto.encryptionKey,
+                    sendHwidOverride = subDto.sendHwid,
                 ).first
             }.getOrNull()
             PreparedBackupSub(subDto, fetched)
@@ -473,6 +481,7 @@ class SubscriptionRepository @Inject constructor(
         var rulesRestored = 0
         var chainsRestored = 0
         val scheduledWorkers = mutableListOf<Pair<Long, Int>>()
+        val restoredSubKeys = mutableListOf<Pair<Long, String>>()
         var restoredFavorites: Set<Long> = emptySet()
         var firstRestoredNodeId: Long? = null
 
@@ -503,8 +512,12 @@ class SubscriptionRepository @Inject constructor(
                     lastUpdatedMs = if (fetched != null) now else 0L,
                     isEncrypted = subDto.isEncrypted || (fetched?.meta?.isEncrypted == true),
                     isManualGroup = false,
+                    sendHwid = subDto.sendHwid,
                 )
                 val insertedId = subscriptionDao.insert(subEntity)
+                if (!subDto.encryptionKey.isNullOrBlank()) {
+                    restoredSubKeys.add(insertedId to subDto.encryptionKey)
+                }
                 if (fetched != null && fetched.nodes.isNotEmpty()) {
                     val entities = fetched.nodes.mapIndexed { idx, spec ->
                         specToEntity(insertedId, idx, spec)
@@ -618,6 +631,12 @@ class SubscriptionRepository @Inject constructor(
         }
 
         oldSubIdsToCancel.forEach { SubscriptionSyncWorker.cancelForSubscription(context, it) }
+        if (mode == BackupRestoreMode.REPLACE) {
+            prefsStore.removeSubscriptionDecryptionKeys(oldSubIdsToCancel)
+        }
+        restoredSubKeys.forEach { (subId, key) ->
+            prefsStore.saveSubscriptionDecryptionKey(subId, key)
+        }
         scheduledWorkers.forEach { (subId, interval) ->
             SubscriptionSyncWorker.schedulePeriodicForSubscription(
                 context = context,
@@ -650,13 +669,18 @@ class SubscriptionRepository @Inject constructor(
         url: String,
         isEncrypted: Boolean = false,
         decryptionKey: String? = null,
+        sendHwid: Boolean? = null,
     ): String {
+        val existing = subscriptionDao.findByUrl(url)
+        val effectiveSendHwid = sendHwid ?: existing?.sendHwid
+        val effectiveKey = decryptionKey?.trim()?.takeIf { it.isNotEmpty() }
+            ?: existing?.id?.let { prefsStore.getSubscriptionDecryptionKey(it) }
         val (fetched, formatHint) = fetchAndParseSubscriptionWithDiag(
             url = url,
-            fallbackTitle = hostFromUrl(url),
-            decryptionKey = decryptionKey,
+            fallbackTitle = existing?.title ?: hostFromUrl(url),
+            decryptionKey = effectiveKey,
+            sendHwidOverride = effectiveSendHwid,
         )
-        val existing = subscriptionDao.findByUrl(url)
         val now = System.currentTimeMillis()
         val finalSub = SubscriptionEntity(
             id = existing?.id ?: 0L,
@@ -673,6 +697,7 @@ class SubscriptionRepository @Inject constructor(
             lastUpdatedMs = now,
             isEncrypted = isEncrypted || fetched.meta.isEncrypted,
             isManualGroup = false,
+            sendHwid = effectiveSendHwid,
         )
 
         val savedId = db.withTransaction {
@@ -684,6 +709,10 @@ class SubscriptionRepository @Inject constructor(
             }
             syncSubscriptionNodes(id, fetched.nodes)
             id
+        }
+
+        if (!decryptionKey.isNullOrBlank()) {
+            prefsStore.saveSubscriptionDecryptionKey(savedId, decryptionKey)
         }
 
         if (prefsStore.selectedNodeId == null) {
@@ -710,7 +739,13 @@ class SubscriptionRepository @Inject constructor(
         if (sub.isManualGroup || !sub.url.startsWith("http", ignoreCase = true)) {
             return@runCatching serverNodeDao.getBySubscription(sub.id).size
         }
-        val (fetched, _) = fetchAndParseSubscriptionWithDiag(sub.url, fallbackTitle = sub.title)
+        val storedKey = prefsStore.getSubscriptionDecryptionKey(sub.id)
+        val (fetched, _) = fetchAndParseSubscriptionWithDiag(
+            url = sub.url,
+            fallbackTitle = sub.title,
+            decryptionKey = storedKey,
+            sendHwidOverride = sub.sendHwid,
+        )
         val updated = sub.copy(
             title = fetched.meta.title?.ifBlank { null } ?: sub.title,
             uploadBytes = fetched.meta.uploadBytes,
@@ -788,6 +823,7 @@ class SubscriptionRepository @Inject constructor(
         url: String,
         fallbackTitle: String?,
         decryptionKey: String? = null,
+        sendHwidOverride: Boolean? = null,
     ): Pair<ParsedSubscription, String> = withContext(Dispatchers.IO) {
         val candidates = listOf(
             prefsStore.userAgent,
@@ -797,28 +833,33 @@ class SubscriptionRepository @Inject constructor(
             "ClashMeta/1.18.0",
         ).distinct()
 
+        val effectiveSendHwid = resolveEffectiveSendHwid(
+            globalEnabled = prefsStore.sendDeviceHeaders,
+            perSubscription = sendHwidOverride,
+        )
+        val hwid = if (effectiveSendHwid) prefsStore.getOrCreateHwid() else ""
+        val osVersion = Build.VERSION.RELEASE ?: "14"
+        val deviceModel = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
+
         var bestResult: ParsedSubscription? = null
         var lastFormat = "empty"
         var lastHttpError: Int? = null
 
         for (ua in candidates) {
-            val reqBuilder = Request.Builder()
-                .url(url)
-                .header("User-Agent", ua)
-
-            if (prefsStore.sendDeviceHeaders) {
-                reqBuilder
-                    .header("x-hwid", prefsStore.getOrCreateHwid())
-                    .header("x-device-os", "Android")
-                    .header("x-ver-os", Build.VERSION.RELEASE ?: "14")
-                    .header("x-device-model", "${Build.MANUFACTURER} ${Build.MODEL}".trim())
-            }
+            val request = buildSubscriptionRequest(
+                url = url,
+                userAgent = ua,
+                sendHwid = effectiveSendHwid,
+                hwid = hwid,
+                osVersion = osVersion,
+                deviceModel = deviceModel,
+            )
 
             val clients = activeHttpClients()
             for (client in clients) {
                 var gotHttpResponse = false
                 try {
-                    client.newCall(reqBuilder.build()).execute().use { resp ->
+                    client.newCall(request).execute().use { resp ->
                         gotHttpResponse = true
                         if (!resp.isSuccessful) {
                             lastHttpError = resp.code
@@ -977,6 +1018,34 @@ class SubscriptionRepository @Inject constructor(
 
     private fun hostFromUrl(url: String): String {
         return runCatching { URI(url).host }.getOrNull()?.ifBlank { null } ?: "Subscription"
+    }
+
+    companion object {
+        fun resolveEffectiveSendHwid(
+            globalEnabled: Boolean,
+            perSubscription: Boolean?,
+        ): Boolean = perSubscription ?: globalEnabled
+
+        fun buildSubscriptionRequest(
+            url: String,
+            userAgent: String,
+            sendHwid: Boolean,
+            hwid: String,
+            osVersion: String = "14",
+            deviceModel: String = "Android",
+        ): Request {
+            val builder = Request.Builder()
+                .url(url)
+                .header("User-Agent", userAgent)
+            if (sendHwid) {
+                builder
+                    .header("x-hwid", hwid)
+                    .header("x-device-os", "Android")
+                    .header("x-ver-os", osVersion)
+                    .header("x-device-model", deviceModel)
+            }
+            return builder.build()
+        }
     }
 }
 

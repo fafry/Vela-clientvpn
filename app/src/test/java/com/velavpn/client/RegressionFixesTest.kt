@@ -160,7 +160,15 @@ class RegressionFixesTest {
         )
 
         val xrayRoot = json.parseToJsonElement(
-            XrayConfigBuilder.buildXrayConfigJson(vless, XrayBuildOptions()),
+            XrayConfigBuilder.buildXrayConfigJson(
+                vless,
+                XrayBuildOptions(
+                    socksPort = 10808,
+                    httpPort = 10809,
+                    enableSocksInbound = true,
+                    enableHttpInbound = true,
+                ),
+            ),
         ).jsonObject
         val xrayInbounds = xrayRoot["inbounds"]!!.jsonArray.map { it.jsonObject }
         assertTrue(
@@ -179,7 +187,16 @@ class RegressionFixesTest {
         )
 
         val sbRoot = json.parseToJsonElement(
-            ConfigBuilder.buildSingBoxConfigJson(vless, BuildConfigOptions(tunnelMode = TunnelMode.TUN_ONLY)),
+            ConfigBuilder.buildSingBoxConfigJson(
+                vless,
+                BuildConfigOptions(
+                    tunnelMode = TunnelMode.TUN_ONLY,
+                    socksPort = 10808,
+                    httpPort = 10809,
+                    enableSocksInbound = true,
+                    enableHttpInbound = true,
+                ),
+            ),
         ).jsonObject
         val sbInbounds = sbRoot["inbounds"]!!.jsonArray.map { it.jsonObject }
         assertTrue(

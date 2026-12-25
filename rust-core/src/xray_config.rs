@@ -123,27 +123,40 @@ fn sniffing() -> Value {
 }
 
 fn socks_inbound(options: &XrayBuildOptionsDto) -> Value {
+    let port = if options.socks_port > 0 { options.socks_port } else { 10808 };
+    let mut settings = Map::new();
+    settings.insert("udp".to_string(), json!(true));
+    if let (Some(u), Some(p)) = (non_blank(&options.socks_username), non_blank(&options.socks_password)) {
+        settings.insert("auth".to_string(), json!("password"));
+        settings.insert("accounts".to_string(), json!([{ "user": u, "pass": p }]));
+    } else {
+        settings.insert("auth".to_string(), json!("noauth"));
+    }
     json!({
         "tag": SOCKS_IN_TAG,
         "listen": "127.0.0.1",
-        "port": options.socks_port,
+        "port": port,
         "protocol": "socks",
-        "settings": {
-            "auth": "noauth",
-            "udp": true,
-        },
+        "settings": Value::Object(settings),
         "sniffing": sniffing(),
     })
 }
 
 fn http_inbound(options: &XrayBuildOptionsDto) -> Value {
-    json!({
-        "tag": "http-in",
-        "listen": "127.0.0.1",
-        "port": options.http_port,
-        "protocol": "http",
-        "sniffing": sniffing(),
-    })
+    let port = if options.http_port > 0 { options.http_port } else { 10809 };
+    let mut obj = Map::new();
+    obj.insert("tag".to_string(), json!("http-in"));
+    obj.insert("listen".to_string(), json!("127.0.0.1"));
+    obj.insert("port".to_string(), json!(port));
+    obj.insert("protocol".to_string(), json!("http"));
+    if let (Some(u), Some(p)) = (non_blank(&options.http_username), non_blank(&options.http_password)) {
+        obj.insert(
+            "settings".to_string(),
+            json!({ "accounts": [{ "user": u, "pass": p }] }),
+        );
+    }
+    obj.insert("sniffing".to_string(), sniffing());
+    Value::Object(obj)
 }
 
 pub(crate) fn fragment_outbound(options: &XrayBuildOptionsDto) -> Value {

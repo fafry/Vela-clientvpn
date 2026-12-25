@@ -42,6 +42,12 @@ data class BuildConfigOptions(
     val customDnsEnabled: Boolean = false,
     val customDnsUrl: String = "",
     val blockQuicEnabled: Boolean = false,
+    val socksPort: Int = 0,
+    val httpPort: Int = 0,
+    val enableSocksInbound: Boolean = false,
+    val enableHttpInbound: Boolean = false,
+    val localProxyUsername: String? = null,
+    val localProxyPassword: String? = null,
 )
 
 object ConfigBuilder {
@@ -103,7 +109,7 @@ object ConfigBuilder {
         options: BuildConfigOptions = BuildConfigOptions(),
     ): String {
         RustCoreBridge.buildSingBoxConfigOrNull(spec, options)?.let {
-            return ensureClashApiSecret(ensureLoopbackProxies(it))
+            return ensureClashApiSecret(ensureLoopbackProxies(it, options))
         }
         if (spec.protocol == ProxyProtocol.RAW_SINGBOX && !spec.rawFullConfigJson.isNullOrBlank()) {
             val raw = spec.rawFullConfigJson!!
@@ -362,24 +368,50 @@ object ConfigBuilder {
                 }
             )
         }
-        // Always expose loopback-only SOCKS5 (10808) and HTTP (10809) in all tunnel modes
-        // so RealIpChecker and update-via-VPN work with remote DNS even in TUN_ONLY.
-        add(
-            buildJsonObject {
-                put("type", "socks")
-                put("tag", "socks-in")
-                put("listen", "127.0.0.1")
-                put("listen_port", 10808)
-            }
-        )
-        add(
-            buildJsonObject {
-                put("type", "http")
-                put("tag", "http-in")
-                put("listen", "127.0.0.1")
-                put("listen_port", 10809)
-            }
-        )
+        val user = options.localProxyUsername?.trim()?.takeIf { it.isNotEmpty() }
+        val pass = options.localProxyPassword?.trim()?.takeIf { it.isNotEmpty() }
+        if (options.enableSocksInbound) {
+            val port = if (options.socksPort > 0) options.socksPort else 10808
+            add(
+                buildJsonObject {
+                    put("type", "socks")
+                    put("tag", "socks-in")
+                    put("listen", "127.0.0.1")
+                    put("listen_port", port)
+                    if (user != null && pass != null) {
+                        putJsonArray("users") {
+                            add(
+                                buildJsonObject {
+                                    put("username", user)
+                                    put("password", pass)
+                                },
+                            )
+                        }
+                    }
+                }
+            )
+        }
+        if (options.enableHttpInbound) {
+            val port = if (options.httpPort > 0) options.httpPort else 10809
+            add(
+                buildJsonObject {
+                    put("type", "http")
+                    put("tag", "http-in")
+                    put("listen", "127.0.0.1")
+                    put("listen_port", port)
+                    if (user != null && pass != null) {
+                        putJsonArray("users") {
+                            add(
+                                buildJsonObject {
+                                    put("username", user)
+                                    put("password", pass)
+                                },
+                            )
+                        }
+                    }
+                }
+            )
+        }
     }
 
     private fun injectClashApiIntoExperimental(root: JsonObject): JsonObject {
@@ -435,19 +467,27 @@ object ConfigBuilder {
         return JsonObject(map)
     }
 
-    internal fun ensureLoopbackProxies(rawJson: String): String {
+    internal fun ensureLoopbackProxies(
+        rawJson: String,
+        options: BuildConfigOptions = BuildConfigOptions(),
+    ): String {
+        if (!options.enableSocksInbound && !options.enableHttpInbound) return rawJson
         return runCatching {
             val root = json.parseToJsonElement(rawJson).jsonObject.toMutableMap()
             val inbounds = (root["inbounds"] as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
-            val hasSocks = inbounds.any { obj ->
+            val socksPort = if (options.socksPort > 0) options.socksPort else 10808
+            val httpPort = if (options.httpPort > 0) options.httpPort else 10809
+            val user = options.localProxyUsername?.trim()?.takeIf { it.isNotEmpty() }
+            val pass = options.localProxyPassword?.trim()?.takeIf { it.isNotEmpty() }
+            val hasSocks = !options.enableSocksInbound || inbounds.any { obj ->
                 val tag = (obj["tag"] as? JsonPrimitive)?.contentOrNull
                 val port = (obj["listen_port"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
-                tag == "socks-in" || port == 10808
+                tag == "socks-in" || port == socksPort
             }
-            val hasHttp = inbounds.any { obj ->
+            val hasHttp = !options.enableHttpInbound || inbounds.any { obj ->
                 val tag = (obj["tag"] as? JsonPrimitive)?.contentOrNull
                 val port = (obj["listen_port"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
-                tag == "http-in" || port == 10809
+                tag == "http-in" || port == httpPort
             }
             if (hasSocks && hasHttp) return rawJson
             root["inbounds"] = buildJsonArray {
@@ -458,7 +498,12 @@ object ConfigBuilder {
                             put("type", "socks")
                             put("tag", "socks-in")
                             put("listen", "127.0.0.1")
-                            put("listen_port", 10808)
+                            put("listen_port", socksPort)
+                            if (user != null && pass != null) {
+                                putJsonArray("users") {
+                                    add(buildJsonObject { put("username", user); put("password", pass) })
+                                }
+                            }
                         },
                     )
                 }
@@ -468,7 +513,12 @@ object ConfigBuilder {
                             put("type", "http")
                             put("tag", "http-in")
                             put("listen", "127.0.0.1")
-                            put("listen_port", 10809)
+                            put("listen_port", httpPort)
+                            if (user != null && pass != null) {
+                                putJsonArray("users") {
+                                    add(buildJsonObject { put("username", user); put("password", pass) })
+                                }
+                            }
                         },
                     )
                 }
@@ -526,7 +576,7 @@ object ConfigBuilder {
         options: BuildConfigOptions = BuildConfigOptions(),
     ): String {
         RustCoreBridge.buildSingBoxChainConfigOrNull(entrySpec, exitSpec, options)?.let {
-            return ensureClashApiSecret(ensureLoopbackProxies(it))
+            return ensureClashApiSecret(ensureLoopbackProxies(it, options))
         }
         val shellSpec = if (exitSpec.protocol == ProxyProtocol.RAW_SINGBOX) {
             exitSpec.copy(protocol = ProxyProtocol.VLESS, rawFullConfigJson = null)

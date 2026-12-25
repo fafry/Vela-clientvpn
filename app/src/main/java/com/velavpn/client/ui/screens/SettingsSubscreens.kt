@@ -554,8 +554,8 @@ internal fun ProvidersSubscreen(
             SettingsSwitchRow(
                 icon = Icons.Rounded.RuleFolder,
                 iconTint = VelaEmerald,
-                title = "Отправлять ID устройства",
-                subtitle = "Для совместимости с панелями Remnawave и Marzban",
+                title = "Отправлять HWID и модель устройства при обновлении подписок",
+                subtitle = "Глобальная настройка; можно переопределить для конкретной подписки",
                 checked = sendDeviceHeaders,
                 onCheckedChange = onToggleSendHeaders,
             )
@@ -701,7 +701,7 @@ internal fun GeoRoutingSubscreen(
 
 @Composable
 internal fun BackupSubscreen(
-    onExportBackup: (includeSubscriptionUrls: Boolean) -> Unit,
+    onExportBackup: (includeSubscriptionUrls: Boolean, encryptionPassword: String?) -> Unit,
     onPickRestoreBackupFile: () -> Unit,
 ) {
     Column(

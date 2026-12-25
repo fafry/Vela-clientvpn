@@ -128,20 +128,44 @@ fn build_safe_inbounds(options: &SingBoxBuildOptionsDto) -> Vec<Value> {
             "stack": "mixed"
         }));
     }
-    // Always expose loopback-only SOCKS5 (10808) and HTTP (10809) for every tunnel mode
-    // (including TUN_ONLY) so RealIpChecker / update-via-VPN can resolve DNS remotely over HTTP CONNECT.
-    inbounds.push(json!({
-        "type": "socks",
-        "tag": "socks-in",
-        "listen": "127.0.0.1",
-        "listen_port": 10808
-    }));
-    inbounds.push(json!({
-        "type": "http",
-        "tag": "http-in",
-        "listen": "127.0.0.1",
-        "listen_port": 10809
-    }));
+    let auth_user = options
+        .local_proxy_username
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let auth_pass = options
+        .local_proxy_password
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let auth_users = match (auth_user, auth_pass) {
+        (Some(u), Some(p)) => Some(json!([{ "username": u, "password": p }])),
+        _ => None,
+    };
+    if options.enable_socks_inbound {
+        let port = if options.socks_port > 0 { options.socks_port } else { 10808 };
+        let mut socks = Map::new();
+        socks.insert("type".to_string(), json!("socks"));
+        socks.insert("tag".to_string(), json!("socks-in"));
+        socks.insert("listen".to_string(), json!("127.0.0.1"));
+        socks.insert("listen_port".to_string(), json!(port));
+        if let Some(users) = &auth_users {
+            socks.insert("users".to_string(), users.clone());
+        }
+        inbounds.push(Value::Object(socks));
+    }
+    if options.enable_http_inbound {
+        let port = if options.http_port > 0 { options.http_port } else { 10809 };
+        let mut http = Map::new();
+        http.insert("type".to_string(), json!("http"));
+        http.insert("tag".to_string(), json!("http-in"));
+        http.insert("listen".to_string(), json!("127.0.0.1"));
+        http.insert("listen_port".to_string(), json!(port));
+        if let Some(users) = &auth_users {
+            http.insert("users".to_string(), users.clone());
+        }
+        inbounds.push(Value::Object(http));
+    }
     inbounds
 }
 

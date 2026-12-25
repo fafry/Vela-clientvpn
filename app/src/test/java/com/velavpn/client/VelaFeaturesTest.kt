@@ -532,7 +532,13 @@ class VelaFeaturesTest {
         )
         val sbTunOnly = com.velavpn.client.core.vpn.ConfigBuilder.buildSingBoxConfigJson(
             spec = vless,
-            options = com.velavpn.client.core.vpn.BuildConfigOptions(tunnelMode = TunnelMode.TUN_ONLY),
+            options = com.velavpn.client.core.vpn.BuildConfigOptions(
+                tunnelMode = TunnelMode.TUN_ONLY,
+                socksPort = 10808,
+                httpPort = 10809,
+                enableSocksInbound = true,
+                enableHttpInbound = true,
+            ),
         )
         val inbounds = json.parseToJsonElement(sbTunOnly).jsonObject["inbounds"]!!.jsonArray
         assertTrue(

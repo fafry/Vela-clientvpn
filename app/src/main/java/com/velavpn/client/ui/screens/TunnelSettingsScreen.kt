@@ -110,6 +110,8 @@ data class TunnelSettingsDraft(
     val xrayTunEngine: XrayTunEngine = XrayTunEngine.VELA_TUN,
     val velaTunStackMode: VelaTunStackMode = VelaTunStackMode.GVISOR,
     val blockQuicEnabled: Boolean = false,
+    val localProxyShareEnabled: Boolean = false,
+    val killSwitchEnabled: Boolean = false,
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -451,6 +453,45 @@ fun TunnelSettingsScreen(
                         draft = draft.copy(autoFailoverEnabled = it)
                     },
                 )
+
+                Spacer(Modifier.height(10.dp))
+                VelaDivider()
+                Spacer(Modifier.height(10.dp))
+
+                SettingsSwitchRow(
+                    icon = Icons.Rounded.Shield,
+                    iconTint = VelaRed,
+                    title = "Мягкий Kill Switch",
+                    subtitle = "При сбое ядра, перезапуске или смене узла удерживает блокирующий TUN до переподключения или кнопки «Отключить»",
+                    checked = draft.killSwitchEnabled,
+                    onCheckedChange = {
+                        draft = draft.copy(killSwitchEnabled = it)
+                    },
+                )
+
+                Spacer(Modifier.height(10.dp))
+                VelaDivider()
+                Spacer(Modifier.height(10.dp))
+
+                SettingsSwitchRow(
+                    icon = Icons.Rounded.Router,
+                    iconTint = if (draft.localProxyShareEnabled) VelaAmber else VelaMuted,
+                    title = "Локальный прокси для других приложений",
+                    subtitle = "Включает фиксированные порты 10808/10809 без авторизации (по умолчанию используются случайные порты с паролем на сессию)",
+                    checked = draft.localProxyShareEnabled,
+                    onCheckedChange = {
+                        draft = draft.copy(localProxyShareEnabled = it)
+                    },
+                )
+
+                AnimatedVisibility(visible = draft.localProxyShareEnabled) {
+                    Text(
+                        text = "Внимание: при включении 10808/10809 любые локальные приложения (включая исключённые из VPN) смогут обращаться к прокси без авторизации.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = VelaAmber,
+                        modifier = Modifier.padding(top = 6.dp),
+                    )
+                }
             }
 
             // ── 4. DPI bypass / core ──────────────────────────────────────────

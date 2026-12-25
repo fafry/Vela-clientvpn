@@ -118,6 +118,7 @@ fun ServersScreen(
     onToggleFavoriteNode: (Long) -> Unit,
     onRefreshSubscription: (Long) -> Unit,
     onDeleteSubscription: (SubscriptionEntity) -> Unit,
+    onSetSubscriptionSendHwid: (Long, Boolean?) -> Unit = { _, _ -> },
     onPingAll: () -> Unit,
     onAutoSelectFastest: () -> Unit,
     onSetSortMode: (ServerSortMode) -> Unit,
@@ -377,6 +378,25 @@ fun ServersScreen(
                                     containerColor = VelaSurfaceHigh,
                                     shape = RoundedCornerShape(16.dp),
                                 ) {
+                                    if (!group.subscription.isManualGroup) {
+                                        val hwidLabel = when (group.subscription.sendHwid) {
+                                            true -> "HWID: включён (перезаписать: выкл)"
+                                            false -> "HWID: выключен (перезаписать: авто)"
+                                            null -> "HWID: как в настройках (вкл)"
+                                        }
+                                        val nextSendHwid = when (group.subscription.sendHwid) {
+                                            null -> true
+                                            true -> false
+                                            false -> null
+                                        }
+                                        DropdownMenuItem(
+                                            text = { Text(hwidLabel, color = VelaText) },
+                                            onClick = {
+                                                subMenuOpen = false
+                                                onSetSubscriptionSendHwid(group.subscription.id, nextSendHwid)
+                                            },
+                                        )
+                                    }
                                     DropdownMenuItem(
                                         text = { Text("Удалить подписку", color = VelaRed) },
                                         leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null, tint = VelaRed) },

@@ -230,7 +230,13 @@ class ConfigBuilderTest {
               "outbounds": [{"protocol": "freedom", "tag": "direct"}]
             }
         """.trimIndent()
-        val cleaned = com.velavpn.client.core.vpn.XrayConfigBuilder.stripUntrustedInbounds(rawXray)
+        val cleaned = com.velavpn.client.core.vpn.XrayConfigBuilder.stripUntrustedInbounds(
+            rawXray,
+            com.velavpn.client.core.vpn.XrayBuildOptions(
+                socksPort = 10808,
+                enableSocksInbound = true,
+            ),
+        )
         assertTrue(cleaned.contains("socks-in"))
         assertTrue(cleaned.contains("dns-in"))
         assertTrue(!cleaned.contains("evil-in"))

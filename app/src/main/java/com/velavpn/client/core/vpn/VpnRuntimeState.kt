@@ -16,7 +16,29 @@ enum class VpnStatus {
     CONNECTED,
     PAUSED,
     DISCONNECTING,
+    /** Kill Switch holds a blocking blackhole TUN until reconnect succeeds or user stops VPN. */
+    RECONNECTING_BLOCKED,
     ERROR,
+}
+
+object KillSwitchPolicy {
+    /**
+     * Pure state transition helper for soft Kill Switch behavior on core error.
+     */
+    fun nextStatusOnError(
+        killSwitchEnabled: Boolean,
+        explicitlyStopped: Boolean,
+        explicitlyPaused: Boolean,
+    ): VpnStatus = if (killSwitchEnabled && !explicitlyStopped && !explicitlyPaused) {
+        VpnStatus.RECONNECTING_BLOCKED
+    } else {
+        VpnStatus.ERROR
+    }
+
+    /**
+     * Explicit stop (`ACTION_STOP` / `onRevoke()`) always releases the blocking TUN immediately.
+     */
+    fun nextStatusOnExplicitStop(): VpnStatus = VpnStatus.DISCONNECTED
 }
 
 enum class LogSource(val tag: String) {
@@ -62,11 +84,17 @@ object VpnRuntimeState {
     private val _lastCrashText = MutableStateFlow<String?>(null)
     val lastCrashText: StateFlow<String?> = _lastCrashText.asStateFlow()
 
+    private val _isKillSwitchBlocking = MutableStateFlow(false)
+    val isKillSwitchBlocking: StateFlow<Boolean> = _isKillSwitchBlocking.asStateFlow()
+
     private val _logs = MutableStateFlow<List<String>>(emptyList())
     val logs: StateFlow<List<String>> = _logs.asStateFlow()
 
     @Volatile
     var clashApiSecret: String? = null
+
+    @Volatile
+    var localProxyConfig: LocalProxyConfig? = null
 
     @Volatile
     var statusRelay: ((VpnStatus, Long?, String?, CoreType?, String?) -> Unit)? = null
@@ -117,6 +145,7 @@ object VpnRuntimeState {
         error: String? = null,
     ) {
         _status.value = newStatus
+        _isKillSwitchBlocking.value = newStatus == VpnStatus.RECONNECTING_BLOCKED
         if (nodeId != null) _activeNodeId.value = nodeId
         if (nodeName != null) _activeNodeName.value = nodeName
         if (coreType != null) _activeCore.value = coreType
@@ -124,6 +153,15 @@ object VpnRuntimeState {
         when (newStatus) {
             VpnStatus.CONNECTED -> if (_connectedSinceMs.value == null) {
                 _connectedSinceMs.value = System.currentTimeMillis()
+            }
+            VpnStatus.RECONNECTING_BLOCKED -> {
+                _connectedSinceMs.value = null
+                _rxBytesPerSec.value = 0L
+                _txBytesPerSec.value = 0L
+                _totalRxBytes.value = 0L
+                _totalTxBytes.value = 0L
+                clashApiSecret = null
+                localProxyConfig = null
             }
             VpnStatus.PAUSED -> {
                 _connectedSinceMs.value = null
@@ -142,6 +180,7 @@ object VpnRuntimeState {
                     _activeCore.value = null
                 }
                 clashApiSecret = null
+                localProxyConfig = null
             }
             else -> Unit
         }

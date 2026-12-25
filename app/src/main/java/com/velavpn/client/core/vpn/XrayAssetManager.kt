@@ -384,6 +384,7 @@ class XrayAssetManager @Inject constructor(
                 VpnRuntimeState.status.value == VpnStatus.CONNECTED,
                 prefsStore.updateViaVpnEnabled,
                 prefsStore.tunnelMode,
+                VpnRuntimeState.localProxyConfig,
             ).newBuilder()
                 .callTimeout(120, TimeUnit.SECONDS)
                 .build()
