@@ -23,7 +23,8 @@ fn to_re() -> &'static Regex {
 fn fallback_host_port_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"(\[[^\]]+\]|[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}|(?:\d{1,3}\.){3}\d{1,3}):(\d+)").unwrap()
+        Regex::new(r"(\[[^\]]+\]|[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}|(?:\d{1,3}\.){3}\d{1,3}):(\d+)")
+            .unwrap()
     })
 }
 
@@ -76,7 +77,10 @@ fn parse_port(s: &str) -> i32 {
 
 pub fn is_loopback_host(host: &str) -> bool {
     let h = host.trim().to_lowercase();
-    matches!(h.as_str(), "127.0.0.1" | "localhost" | "::1" | "[::1]" | "0.0.0.0")
+    matches!(
+        h.as_str(),
+        "127.0.0.1" | "localhost" | "::1" | "[::1]" | "0.0.0.0"
+    )
 }
 
 /// Classifies an outbound tag strictly (no substring false positives).
@@ -390,20 +394,19 @@ mod tests {
         assert_eq!(ev.outbound, "BLOCK");
 
         // arrow style
-        let arrow = "2026/12/07 21:00:03 INFO outbound connection to example.org:8443 tun-in => freedom";
+        let arrow =
+            "2026/12/07 21:00:03 INFO outbound connection to example.org:8443 tun-in => freedom";
         let ev = parse_singbox_log_line(arrow, 13).expect("event");
         assert_eq!(ev.outbound, "DIRECT");
 
         // non-connection lines and loopback are ignored
         assert!(parse_singbox_log_line("just some log", 14).is_none());
         assert!(parse_singbox_log_line("", 15).is_none());
-        assert!(
-            parse_singbox_log_line(
-                "2026/12/07 21:00:04 INFO outbound connection to 127.0.0.1:8080 [proxy-out]",
-                16
-            )
-            .is_none()
-        );
+        assert!(parse_singbox_log_line(
+            "2026/12/07 21:00:04 INFO outbound connection to 127.0.0.1:8080 [proxy-out]",
+            16
+        )
+        .is_none());
     }
 
     #[test]

@@ -198,6 +198,7 @@ object RustCoreBridge {
         val customDnsEnabled: Boolean = false,
         val customDnsUrl: String = "",
         val blockQuicEnabled: Boolean = false,
+        val applyRoutingToRawJson: Boolean = false,
     )
 
     @Serializable
@@ -223,6 +224,7 @@ object RustCoreBridge {
         val customDnsEnabled: Boolean = false,
         val customDnsUrl: String = "",
         val blockQuicEnabled: Boolean = false,
+        val applyRoutingToRawJson: Boolean = false,
     )
 
     sealed interface NativeCallOutcome<out T> {
@@ -341,6 +343,7 @@ object RustCoreBridge {
         customDnsEnabled = customDnsEnabled,
         customDnsUrl = customDnsUrl,
         blockQuicEnabled = blockQuicEnabled,
+        applyRoutingToRawJson = applyRoutingToRawJson,
     )
 
     private fun BuildConfigOptions.toDto(): NativeSingBoxBuildOptionsDto = NativeSingBoxBuildOptionsDto(
@@ -365,6 +368,7 @@ object RustCoreBridge {
         customDnsEnabled = customDnsEnabled,
         customDnsUrl = customDnsUrl,
         blockQuicEnabled = blockQuicEnabled,
+        applyRoutingToRawJson = applyRoutingToRawJson,
     )
 
     private fun NativeProxySpecDto.toSpec(): ProxyOutboundSpec {

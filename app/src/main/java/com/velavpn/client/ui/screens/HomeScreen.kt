@@ -166,6 +166,8 @@ fun HomeScreen(
     onOpenLiveConnections: () -> Unit,
     onOpenRoutingScreen: () -> Unit,
     onOpenServersTab: () -> Unit,
+    onDownloadUpdate: (com.velavpn.client.core.update.AvailableUpdate) -> Unit = {},
+    onDismissUpdateBanner: () -> Unit = {},
 ) {
     val haptics = LocalHapticFeedback.current
     var providerExpanded by rememberSaveable { mutableStateOf(false) }
@@ -207,6 +209,14 @@ fun HomeScreen(
                 message = state.statusMessage,
                 onDismiss = onDismissStatusMessage,
             )
+
+            state.availableUpdate?.let { update ->
+                UpdateAvailableBanner(
+                    version = update.version,
+                    onUpdate = { onDownloadUpdate(update) },
+                    onDismiss = onDismissUpdateBanner,
+                )
+            }
 
             Spacer(Modifier.height(10.dp))
 
@@ -1518,6 +1528,47 @@ private fun GlobeActionRow(
                 Text(subtitle, color = VelaMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = VelaMuted)
+        }
+    }
+}
+
+@Composable
+private fun UpdateAvailableBanner(
+    version: String,
+    onUpdate: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 8.dp),
+        shape = RoundedCornerShape(14.dp),
+        color = VelaActiveFill,
+        border = BorderStroke(1.dp, VelaActiveBorder),
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 14.dp, top = 8.dp, end = 6.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Доступна Vela v$version",
+                color = VelaEmerald,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = onUpdate) {
+                Text("Обновить", color = VelaEmerald, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onDismiss),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Rounded.Close, "Скрыть", tint = VelaMuted, modifier = Modifier.size(16.dp))
+            }
         }
     }
 }

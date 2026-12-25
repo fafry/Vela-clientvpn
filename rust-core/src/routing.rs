@@ -102,7 +102,9 @@ fn pick_value<'a>(obj: &'a serde_json::Map<String, Value>, keys: &[&str]) -> Opt
 }
 
 fn pick_str(obj: &serde_json::Map<String, Value>, keys: &[&str]) -> Option<String> {
-    pick_value(obj, keys).map(value_to_string).filter(|s| !s.is_empty())
+    pick_value(obj, keys)
+        .map(value_to_string)
+        .filter(|s| !s.is_empty())
 }
 
 // ---------------------------------------------------------------------------
@@ -160,7 +162,12 @@ pub fn classify_pattern(raw: &str) -> Option<(String, String)> {
         return Some((inner.to_string(), MATCH_IP_CIDR.to_string()));
     }
     if starts_with_ignore(trimmed, "domain_suffix:") || starts_with_ignore(trimmed, "domain:") {
-        let inner = trimmed.split_once(':').map(|x| x.1).unwrap_or("").trim().trim_start_matches('.');
+        let inner = trimmed
+            .split_once(':')
+            .map(|x| x.1)
+            .unwrap_or("")
+            .trim()
+            .trim_start_matches('.');
         if inner.is_empty() {
             return None;
         }
@@ -225,10 +232,7 @@ fn extract_rules(root: &Value) -> Vec<RoutingRuleDto> {
                     .or_else(|| map.get("behavior"))
                     .map(value_to_string)
                     .unwrap_or_default();
-                let enabled = map
-                    .get("enabled")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(true);
+                let enabled = map.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
                 let id = map.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
                 out.push(RoutingRuleDto {
                     id,
@@ -284,11 +288,16 @@ fn build_profile(
     root: &Value,
     fallback_name: Option<String>,
 ) -> Result<ParsedRoutingProfileDto, String> {
-    let obj = root.as_object().ok_or_else(|| "Routing profile JSON must be an object".to_string())?;
+    let obj = root
+        .as_object()
+        .ok_or_else(|| "Routing profile JSON must be an object".to_string())?;
 
-    let mut name = pick_str(obj, &["name", "title", "Name", "profileName", "profile_name"])
-        .map(|s| s.trim().to_string())
-        .unwrap_or_default();
+    let mut name = pick_str(
+        obj,
+        &["name", "title", "Name", "profileName", "profile_name"],
+    )
+    .map(|s| s.trim().to_string())
+    .unwrap_or_default();
     if name.is_empty() {
         name = fallback_name
             .map(|s| s.trim().to_string())
@@ -316,17 +325,36 @@ fn build_profile(
     let groups: [(&str, &[&str], &[&str]); 3] = [
         (
             ACTION_DIRECT,
-            &["direct", "directDomains", "directList", "Direct", "direct_domains"],
+            &[
+                "direct",
+                "directDomains",
+                "directList",
+                "Direct",
+                "direct_domains",
+            ],
             &["direct_ips", "directIps", "DirectIps", "direct_ip"],
         ),
         (
             ACTION_PROXY,
-            &["proxy", "proxyDomains", "proxyList", "Proxy", "proxy_domains"],
+            &[
+                "proxy",
+                "proxyDomains",
+                "proxyList",
+                "Proxy",
+                "proxy_domains",
+            ],
             &["proxy_ips", "proxyIps", "ProxyIps", "proxy_ip"],
         ),
         (
             ACTION_BLOCK,
-            &["block", "blockDomains", "blockList", "Block", "reject", "block_domains"],
+            &[
+                "block",
+                "blockDomains",
+                "blockList",
+                "Block",
+                "reject",
+                "block_domains",
+            ],
             &["block_ips", "blockIps", "BlockIps", "block_ip"],
         ),
     ];
@@ -342,7 +370,14 @@ fn build_profile(
 
         for raw in items {
             if let Some((pattern, match_type)) = classify_pattern(&raw) {
-                push_rule(&mut rules, &mut seen, pattern, match_type, action.to_string(), true);
+                push_rule(
+                    &mut rules,
+                    &mut seen,
+                    pattern,
+                    match_type,
+                    action.to_string(),
+                    true,
+                );
             }
         }
     }
@@ -459,8 +494,8 @@ pub fn parse_routing_profile(input: &str) -> Result<ParsedRoutingProfileDto, Str
             .ok_or_else(|| "Routing profile payload is not JSON nor valid Base64".to_string())?
     };
 
-    let root: Value =
-        serde_json::from_str(&json_text).map_err(|e| format!("Invalid routing profile JSON: {e}"))?;
+    let root: Value = serde_json::from_str(&json_text)
+        .map_err(|e| format!("Invalid routing profile JSON: {e}"))?;
 
     match root {
         Value::Object(_) => build_profile(&root, fallback_name),
@@ -480,7 +515,11 @@ pub fn encode_routing_profile(
     rules: &[RoutingRuleDto],
     scheme: &str,
 ) -> Result<String, String> {
-    let scheme = if scheme.eq_ignore_ascii_case("happ") { "happ" } else { "vela" };
+    let scheme = if scheme.eq_ignore_ascii_case("happ") {
+        "happ"
+    } else {
+        "vela"
+    };
 
     let clean_name = name.trim().to_string();
 

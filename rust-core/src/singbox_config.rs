@@ -56,7 +56,10 @@ fn parse_custom_dns(raw_url: &str) -> Option<ParsedDnsTarget> {
     }
     let uri = Url::parse(trimmed).ok()?;
     let scheme = uri.scheme().to_ascii_lowercase();
-    let host = uri.host_str().map(|h| h.trim().to_string()).filter(|h| !h.is_empty())?;
+    let host = uri
+        .host_str()
+        .map(|h| h.trim().to_string())
+        .filter(|h| !h.is_empty())?;
     match scheme.as_str() {
         "https" => {
             let p = uri.path();
@@ -143,7 +146,11 @@ fn build_safe_inbounds(options: &SingBoxBuildOptionsDto) -> Vec<Value> {
         _ => None,
     };
     if options.enable_socks_inbound {
-        let port = if options.socks_port > 0 { options.socks_port } else { 10808 };
+        let port = if options.socks_port > 0 {
+            options.socks_port
+        } else {
+            10808
+        };
         let mut socks = Map::new();
         socks.insert("type".to_string(), json!("socks"));
         socks.insert("tag".to_string(), json!("socks-in"));
@@ -155,7 +162,11 @@ fn build_safe_inbounds(options: &SingBoxBuildOptionsDto) -> Vec<Value> {
         inbounds.push(Value::Object(socks));
     }
     if options.enable_http_inbound {
-        let port = if options.http_port > 0 { options.http_port } else { 10809 };
+        let port = if options.http_port > 0 {
+            options.http_port
+        } else {
+            10809
+        };
         let mut http = Map::new();
         http.insert("type".to_string(), json!("http"));
         http.insert("tag".to_string(), json!("http-in"));
@@ -177,7 +188,10 @@ fn custom_rule(rule: &RoutingRuleDto) -> Value {
     let mut obj = Map::new();
     if lower.starts_with("geosite:") || lower.starts_with("geoip:") {
         let tag = lower.replacen(':', "-", 1);
-        obj.insert("rule_set".to_string(), Value::Array(vec![Value::String(tag)]));
+        obj.insert(
+            "rule_set".to_string(),
+            Value::Array(vec![Value::String(tag)]),
+        );
     } else {
         let key = match match_type.as_str() {
             "DOMAIN_KEYWORD" => "domain_keyword",
@@ -216,12 +230,18 @@ fn ensure_raw_ipv6_block(root: &mut Map<String, Value>, ip_type: &str) {
     if !route_entry.is_object() {
         *route_entry = json!({});
     }
-    let Some(route) = route_entry.as_object_mut() else { return };
-    let rules_entry = route.entry("rules".to_string()).or_insert_with(|| json!([]));
+    let Some(route) = route_entry.as_object_mut() else {
+        return;
+    };
+    let rules_entry = route
+        .entry("rules".to_string())
+        .or_insert_with(|| json!([]));
     if !rules_entry.is_array() {
         *rules_entry = json!([]);
     }
-    let Some(rules) = rules_entry.as_array_mut() else { return };
+    let Some(rules) = rules_entry.as_array_mut() else {
+        return;
+    };
     let already_blocked = rules.iter().any(|r| {
         let Some(m) = r.as_object() else { return false };
         let action_ok = m
@@ -255,7 +275,10 @@ fn ensure_raw_ipv6_block(root: &mut Map<String, Value>, ip_type: &str) {
             insert_at = idx + 1;
         }
     }
-    rules.insert(insert_at, json!({ "ip_cidr": ["::/0"], "action": "reject" }));
+    rules.insert(
+        insert_at,
+        json!({ "ip_cidr": ["::/0"], "action": "reject" }),
+    );
 }
 
 fn put_tls(obj: &mut Map<String, Value>, spec: &ProxyOutboundSpec) {
@@ -308,7 +331,13 @@ fn put_transport(obj: &mut Map<String, Value>, spec: &ProxyOutboundSpec) {
         "ws" => {
             let mut t = Map::new();
             t.insert("type".to_string(), json!("ws"));
-            t.insert("path".to_string(), json!(spec.transport_path.clone().unwrap_or_else(|| "/".to_string())));
+            t.insert(
+                "path".to_string(),
+                json!(spec
+                    .transport_path
+                    .clone()
+                    .unwrap_or_else(|| "/".to_string())),
+            );
             if !is_blank(&spec.transport_host) {
                 t.insert(
                     "headers".to_string(),
@@ -336,18 +365,36 @@ fn put_transport(obj: &mut Map<String, Value>, spec: &ProxyOutboundSpec) {
                 .filter(|s| !s.is_empty())
                 .unwrap_or("auto");
             t.insert("mode".to_string(), json!(mode));
-            t.insert("path".to_string(), json!(spec.transport_path.clone().unwrap_or_else(|| "/".to_string())));
+            t.insert(
+                "path".to_string(),
+                json!(spec
+                    .transport_path
+                    .clone()
+                    .unwrap_or_else(|| "/".to_string())),
+            );
             if !is_blank(&spec.transport_host) {
-                t.insert("host".to_string(), json!(spec.transport_host.clone().unwrap()));
+                t.insert(
+                    "host".to_string(),
+                    json!(spec.transport_host.clone().unwrap()),
+                );
             }
             obj.insert("transport".to_string(), Value::Object(t));
         }
         "httpupgrade" => {
             let mut t = Map::new();
             t.insert("type".to_string(), json!("httpupgrade"));
-            t.insert("path".to_string(), json!(spec.transport_path.clone().unwrap_or_else(|| "/".to_string())));
+            t.insert(
+                "path".to_string(),
+                json!(spec
+                    .transport_path
+                    .clone()
+                    .unwrap_or_else(|| "/".to_string())),
+            );
             if !is_blank(&spec.transport_host) {
-                t.insert("host".to_string(), json!(spec.transport_host.clone().unwrap()));
+                t.insert(
+                    "host".to_string(),
+                    json!(spec.transport_host.clone().unwrap()),
+                );
             }
             obj.insert("transport".to_string(), Value::Object(t));
         }
@@ -364,7 +411,10 @@ pub fn is_singbox_mux_supported(spec: &ProxyOutboundSpec) -> bool {
     }
     matches!(
         spec.protocol,
-        ProxyProtocol::Vless | ProxyProtocol::Vmess | ProxyProtocol::Trojan | ProxyProtocol::Shadowsocks
+        ProxyProtocol::Vless
+            | ProxyProtocol::Vmess
+            | ProxyProtocol::Trojan
+            | ProxyProtocol::Shadowsocks
     )
 }
 
@@ -374,13 +424,23 @@ fn extract_raw_singbox_proxy_outbound(raw_json: &str) -> Option<Map<String, Valu
     if let Some(arr) = obj.get("outbounds").and_then(Value::as_array) {
         for item in arr {
             let Some(m) = item.as_object() else { continue };
-            let t = m.get("type").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
-            if !t.is_empty() && !["direct", "block", "dns", "selector", "urltest"].contains(&t.as_str()) {
+            let t = m
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if !t.is_empty()
+                && !["direct", "block", "dns", "selector", "urltest"].contains(&t.as_str())
+            {
                 return Some(m.clone());
             }
         }
     }
-    let t = obj.get("type").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
+    let t = obj
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_ascii_lowercase();
     if !t.is_empty() && !["direct", "block", "dns"].contains(&t.as_str()) {
         return Some(obj.clone());
     }
@@ -396,8 +456,16 @@ pub(crate) fn build_proxy_outbound_with_tag(
         if let Some(raw) = spec.raw_full_config_json.as_deref() {
             if let Some(mut m) = extract_raw_singbox_proxy_outbound(raw) {
                 m.insert("tag".to_string(), json!(tag));
-                let out_type = m.get("type").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
-                let flow_set = m.get("flow").and_then(Value::as_str).map(|s| !s.trim().is_empty()).unwrap_or(false);
+                let out_type = m
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                let flow_set = m
+                    .get("flow")
+                    .and_then(Value::as_str)
+                    .map(|s| !s.trim().is_empty())
+                    .unwrap_or(false);
                 if out_type == "hysteria2" || (out_type == "vless" && flow_set) {
                     m.remove("multiplex");
                 }
@@ -504,7 +572,10 @@ fn build_proxy_outbound(spec: &ProxyOutboundSpec, options: &SingBoxBuildOptionsD
             obj.insert("server_port".to_string(), json!(spec.port));
             obj.insert(
                 "method".to_string(),
-                json!(spec.ss_method.clone().unwrap_or_else(|| "aes-256-gcm".to_string())),
+                json!(spec
+                    .ss_method
+                    .clone()
+                    .unwrap_or_else(|| "aes-256-gcm".to_string())),
             );
             obj.insert("password".to_string(), json!(spec.uuid_or_password));
             if attach_multiplex {
@@ -517,6 +588,232 @@ fn build_proxy_outbound(spec: &ProxyOutboundSpec, options: &SingBoxBuildOptionsD
         }
     }
     Value::Object(obj)
+}
+
+fn find_raw_singbox_proxy_tag(root: &Map<String, Value>) -> String {
+    root.get("outbounds")
+        .and_then(Value::as_array)
+        .and_then(|arr| {
+            arr.iter()
+                .filter_map(Value::as_object)
+                .find(|m| {
+                    let t = m
+                        .get("type")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    !t.is_empty()
+                        && !["direct", "block", "dns", "selector", "urltest"].contains(&t.as_str())
+                })
+                .and_then(|m| m.get("tag").and_then(Value::as_str))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or(PROXY_TAG)
+        .to_string()
+}
+
+fn apply_vela_overlay_to_raw_singbox(
+    root: &mut Map<String, Value>,
+    options: &SingBoxBuildOptionsDto,
+) {
+    let country = {
+        let c = options.bypass_country_code.trim().to_ascii_lowercase();
+        if c.is_empty() {
+            "ru".to_string()
+        } else {
+            c
+        }
+    };
+    let proxy_tag = find_raw_singbox_proxy_tag(root);
+
+    // Ensure direct-out & block-out exist (or reuse existing tags).
+    let mut outbounds = root
+        .get("outbounds")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let direct_tag = outbounds
+        .iter()
+        .filter_map(Value::as_object)
+        .find(|m| {
+            m.get("type")
+                .and_then(Value::as_str)
+                .map(|s| s.eq_ignore_ascii_case("direct"))
+                .unwrap_or(false)
+        })
+        .and_then(|m| m.get("tag").and_then(Value::as_str))
+        .map(str::to_string)
+        .unwrap_or_else(|| DIRECT_TAG.to_string());
+    if !outbounds
+        .iter()
+        .filter_map(Value::as_object)
+        .any(|m| m.get("tag").and_then(Value::as_str) == Some(direct_tag.as_str()))
+    {
+        outbounds.push(json!({ "type": "direct", "tag": direct_tag }));
+    }
+    let has_block = outbounds.iter().filter_map(Value::as_object).any(|m| {
+        m.get("type")
+            .and_then(Value::as_str)
+            .map(|s| s.eq_ignore_ascii_case("block"))
+            .unwrap_or(false)
+    });
+    if !has_block {
+        outbounds.push(json!({ "type": "block", "tag": BLOCK_TAG }));
+    }
+    root.insert("outbounds".to_string(), Value::Array(outbounds));
+
+    let mut overlay_rules: Vec<Value> = Vec::new();
+    let mut needed_rule_sets: Vec<String> = Vec::new();
+    for rule in options
+        .custom_rules
+        .iter()
+        .filter(|r| r.enabled && !is_blank_str(&r.pattern))
+    {
+        let lower = rule.pattern.trim().to_ascii_lowercase();
+        if lower.starts_with("geosite:") || lower.starts_with("geoip:") {
+            let tag = lower.replacen(':', "-", 1);
+            if !needed_rule_sets.contains(&tag) {
+                needed_rule_sets.push(tag);
+            }
+        }
+        let mut r = custom_rule(rule);
+        if let Some(m) = r.as_object_mut() {
+            match m.get("outbound").and_then(Value::as_str) {
+                Some(PROXY_TAG) => {
+                    m.insert("outbound".to_string(), json!(proxy_tag));
+                }
+                Some(DIRECT_TAG) => {
+                    m.insert("outbound".to_string(), json!(direct_tag));
+                }
+                _ => {}
+            }
+        }
+        overlay_rules.push(r);
+    }
+
+    if options.routing_profiles_enabled {
+        match options.preset.as_str() {
+            PRESET_BYPASS => {
+                let gs = format!("geosite-{country}");
+                let gi = format!("geoip-{country}");
+                if !needed_rule_sets.contains(&gs) {
+                    needed_rule_sets.push(gs.clone());
+                }
+                if !needed_rule_sets.contains(&gi) {
+                    needed_rule_sets.push(gi.clone());
+                }
+                overlay_rules.push(json!({ "ip_is_private": true, "outbound": direct_tag }));
+                overlay_rules.push(json!({
+                    "rule_set": [gs, gi],
+                    "outbound": direct_tag
+                }));
+            }
+            PRESET_ADBLOCK => {
+                let ads = "geosite-category-ads-all".to_string();
+                if !needed_rule_sets.contains(&ads) {
+                    needed_rule_sets.push(ads.clone());
+                }
+                overlay_rules.push(json!({
+                    "rule_set": [ads],
+                    "action": "reject"
+                }));
+            }
+            _ => {}
+        }
+    }
+
+    if overlay_rules.is_empty() && needed_rule_sets.is_empty() {
+        return;
+    }
+
+    let route_entry = root.entry("route".to_string()).or_insert_with(|| json!({}));
+    if !route_entry.is_object() {
+        *route_entry = json!({});
+    }
+    let Some(route) = route_entry.as_object_mut() else {
+        return;
+    };
+
+    if !overlay_rules.is_empty() {
+        let mut rules = route
+            .get("rules")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let mut insert_at = 0;
+        for (idx, r) in rules.iter().enumerate() {
+            let Some(m) = r.as_object() else { continue };
+            let action = m.get("action").and_then(Value::as_str).unwrap_or("");
+            let proto = m.get("protocol").and_then(Value::as_str).unwrap_or("");
+            if action.eq_ignore_ascii_case("sniff")
+                || action.eq_ignore_ascii_case("hijack-dns")
+                || proto.eq_ignore_ascii_case("dns")
+            {
+                insert_at = idx + 1;
+            }
+        }
+        for (offset, rule) in overlay_rules.into_iter().enumerate() {
+            rules.insert(insert_at + offset, rule);
+        }
+        route.insert("rules".to_string(), Value::Array(rules));
+    }
+
+    if !needed_rule_sets.is_empty() {
+        let mut rule_sets = route
+            .get("rule_set")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        for tag in needed_rule_sets {
+            let exists = rule_sets
+                .iter()
+                .filter_map(Value::as_object)
+                .any(|m| m.get("tag").and_then(Value::as_str) == Some(tag.as_str()));
+            if exists {
+                continue;
+            }
+            let mut entry = Map::new();
+            entry.insert("tag".to_string(), json!(tag));
+            let path = options.rule_set_paths.get(&tag).cloned();
+            if let Some(p) = &path {
+                if !is_blank_str(p) && !p.starts_with("http") {
+                    entry.insert("type".to_string(), json!("local"));
+                    entry.insert("path".to_string(), json!(p));
+                } else {
+                    entry.insert("type".to_string(), json!("remote"));
+                    let default_url = if tag.starts_with("geoip-") {
+                        format!("https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/{tag}.srs")
+                    } else {
+                        format!("https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/{tag}.srs")
+                    };
+                    entry.insert(
+                        "url".to_string(),
+                        json!(if is_blank_str(p) {
+                            default_url
+                        } else {
+                            p.clone()
+                        }),
+                    );
+                    entry.insert("download_detour".to_string(), json!(direct_tag));
+                }
+            } else {
+                entry.insert("type".to_string(), json!("remote"));
+                let default_url = if tag.starts_with("geoip-") {
+                    format!(
+                        "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/{tag}.srs"
+                    )
+                } else {
+                    format!("https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/{tag}.srs")
+                };
+                entry.insert("url".to_string(), json!(default_url));
+                entry.insert("download_detour".to_string(), json!(direct_tag));
+            }
+            entry.insert("format".to_string(), json!("binary"));
+            rule_sets.push(Value::Object(entry));
+        }
+        route.insert("rule_set".to_string(), Value::Array(rule_sets));
+    }
 }
 
 pub fn build_singbox_config(
@@ -533,8 +830,14 @@ pub fn build_singbox_config(
                 };
                 // Always replace inbounds and clash_api with safe loopback-only settings
                 // so untrusted subscriptions cannot bind listeners on 0.0.0.0.
-                root.insert("inbounds".to_string(), Value::Array(build_safe_inbounds(options)));
+                root.insert(
+                    "inbounds".to_string(),
+                    Value::Array(build_safe_inbounds(options)),
+                );
                 inject_clash_api_into_experimental(&mut root);
+                if options.apply_routing_to_raw_json {
+                    apply_vela_overlay_to_raw_singbox(&mut root, options);
+                }
                 ensure_raw_ipv6_block(&mut root, &options.ip_type);
                 return serde_json::to_string_pretty(&Value::Object(root))
                     .map_err(|e| e.to_string());
@@ -549,7 +852,11 @@ pub fn build_singbox_config(
     };
     let country = {
         let c = options.bypass_country_code.trim().to_ascii_lowercase();
-        if c.is_empty() { "ru".to_string() } else { c }
+        if c.is_empty() {
+            "ru".to_string()
+        } else {
+            c
+        }
     };
 
     let mut rule_sets: Vec<String> = Vec::new();
@@ -661,12 +968,18 @@ pub fn build_singbox_config(
     }
     dns.insert("rules".to_string(), Value::Array(dns_rules));
     dns.insert("final".to_string(), json!("remote-dns"));
-    dns.insert("strategy".to_string(), json!(dns_strategy(&options.ip_type)));
+    dns.insert(
+        "strategy".to_string(),
+        json!(dns_strategy(&options.ip_type)),
+    );
     dns.insert("independent_cache".to_string(), json!(true));
     root.insert("dns".to_string(), Value::Object(dns));
 
     // ---- Inbounds ----
-    root.insert("inbounds".to_string(), Value::Array(build_safe_inbounds(options)));
+    root.insert(
+        "inbounds".to_string(),
+        Value::Array(build_safe_inbounds(options)),
+    );
 
     // ---- Outbounds ----
     let outbounds = vec![
@@ -728,14 +1041,20 @@ pub fn build_singbox_config(
                     };
                     entry.insert(
                         "url".to_string(),
-                        json!(if is_blank_str(p) { default_url } else { p.clone() }),
+                        json!(if is_blank_str(p) {
+                            default_url
+                        } else {
+                            p.clone()
+                        }),
                     );
                     entry.insert("download_detour".to_string(), json!(DIRECT_TAG));
                 }
             } else {
                 entry.insert("type".to_string(), json!("remote"));
                 let default_url = if tag.starts_with("geoip-") {
-                    format!("https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/{tag}.srs")
+                    format!(
+                        "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/{tag}.srs"
+                    )
                 } else {
                     format!("https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/{tag}.srs")
                 };

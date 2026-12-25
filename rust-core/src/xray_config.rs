@@ -123,10 +123,17 @@ fn sniffing() -> Value {
 }
 
 fn socks_inbound(options: &XrayBuildOptionsDto) -> Value {
-    let port = if options.socks_port > 0 { options.socks_port } else { 10808 };
+    let port = if options.socks_port > 0 {
+        options.socks_port
+    } else {
+        10808
+    };
     let mut settings = Map::new();
     settings.insert("udp".to_string(), json!(true));
-    if let (Some(u), Some(p)) = (non_blank(&options.socks_username), non_blank(&options.socks_password)) {
+    if let (Some(u), Some(p)) = (
+        non_blank(&options.socks_username),
+        non_blank(&options.socks_password),
+    ) {
         settings.insert("auth".to_string(), json!("password"));
         settings.insert("accounts".to_string(), json!([{ "user": u, "pass": p }]));
     } else {
@@ -143,13 +150,20 @@ fn socks_inbound(options: &XrayBuildOptionsDto) -> Value {
 }
 
 fn http_inbound(options: &XrayBuildOptionsDto) -> Value {
-    let port = if options.http_port > 0 { options.http_port } else { 10809 };
+    let port = if options.http_port > 0 {
+        options.http_port
+    } else {
+        10809
+    };
     let mut obj = Map::new();
     obj.insert("tag".to_string(), json!("http-in"));
     obj.insert("listen".to_string(), json!("127.0.0.1"));
     obj.insert("port".to_string(), json!(port));
     obj.insert("protocol".to_string(), json!("http"));
-    if let (Some(u), Some(p)) = (non_blank(&options.http_username), non_blank(&options.http_password)) {
+    if let (Some(u), Some(p)) = (
+        non_blank(&options.http_username),
+        non_blank(&options.http_password),
+    ) {
         obj.insert(
             "settings".to_string(),
             json!({ "accounts": [{ "user": u, "pass": p }] }),
@@ -186,17 +200,17 @@ fn is_dns53_rule(obj: &Map<String, Value>) -> bool {
     let port_str = match obj.get("port") {
         Some(Value::String(s)) => Some(s.clone()),
         Some(Value::Number(n)) => Some(n.to_string()),
-        Some(Value::Array(a)) => a.first().map(|v| match v {
-            Value::String(s) => s.clone(),
-            Value::Number(n) => n.to_string(),
-            _ => String::new(),
-        }).filter(|s| !s.is_empty()),
+        Some(Value::Array(a)) => a
+            .first()
+            .map(|v| match v {
+                Value::String(s) => s.clone(),
+                Value::Number(n) => n.to_string(),
+                _ => String::new(),
+            })
+            .filter(|s| !s.is_empty()),
         _ => None,
     };
-    port_str
-        .map(|s| s.trim().to_string())
-        .as_deref()
-        == Some("53")
+    port_str.map(|s| s.trim().to_string()).as_deref() == Some("53")
 }
 
 fn is_geo_rule_token(elem: &Value) -> bool {
@@ -284,12 +298,15 @@ fn sanitize_routing_rule(elem: &Value) -> Option<Value> {
     // Never turn a stripped geo rule (e.g. {"domain":["geosite:ru"],"network":"tcp,udp","outboundTag":"direct"})
     // into a broad catch-all rule that leaks all traffic direct.
     if had_addr_matcher {
-        let has_specific_non_addr = ["source", "user", "protocol", "attrs"].iter().any(|k| match mutable.get(*k) {
-            None => false,
-            Some(Value::Array(a)) => !a.is_empty(),
-            Some(Value::Object(_)) => true,
-            Some(v) => v.as_str().map(|s| !s.trim().is_empty()).unwrap_or(false),
-        });
+        let has_specific_non_addr =
+            ["source", "user", "protocol", "attrs"]
+                .iter()
+                .any(|k| match mutable.get(*k) {
+                    None => false,
+                    Some(Value::Array(a)) => !a.is_empty(),
+                    Some(Value::Object(_)) => true,
+                    Some(v) => v.as_str().map(|s| !s.trim().is_empty()).unwrap_or(false),
+                });
         if !has_specific_non_addr {
             return None;
         }
@@ -326,10 +343,8 @@ pub(crate) fn strip_geo_rules_from_config(root: &mut Map<String, Value>) {
                         continue;
                     }
                 };
-                let non_geo: Vec<&Value> = domains
-                    .iter()
-                    .filter(|d| !is_geo_rule_token(d))
-                    .collect();
+                let non_geo: Vec<&Value> =
+                    domains.iter().filter(|d| !is_geo_rule_token(d)).collect();
                 if non_geo.is_empty() && !domains.is_empty() {
                     continue;
                 } else if non_geo.len() != domains.len() {
@@ -529,8 +544,8 @@ pub(crate) fn extract_primary_raw_proxy_outbound(
     raw_json: &str,
     options: &XrayBuildOptionsDto,
 ) -> Result<Value, String> {
-    let root: Value = serde_json::from_str(raw_json)
-        .map_err(|e| format!("Invalid raw Xray JSON: {e}"))?;
+    let root: Value =
+        serde_json::from_str(raw_json).map_err(|e| format!("Invalid raw Xray JSON: {e}"))?;
     let mut outbound_map: Map<String, Value> = match root {
         Value::Object(mut obj) => {
             if let Some(arr) = obj.get("outbounds").and_then(Value::as_array) {
@@ -578,7 +593,10 @@ pub(crate) fn extract_primary_raw_proxy_outbound(
 }
 
 fn validate_and_sanitize_raw_tls_settings(outbound: &mut Map<String, Value>) -> Result<(), String> {
-    let Some(ss) = outbound.get_mut("streamSettings").and_then(Value::as_object_mut) else {
+    let Some(ss) = outbound
+        .get_mut("streamSettings")
+        .and_then(Value::as_object_mut)
+    else {
         return Ok(());
     };
     let Some(tls) = ss.get_mut("tlsSettings").and_then(Value::as_object_mut) else {
@@ -607,10 +625,7 @@ fn validate_and_sanitize_raw_tls_settings(outbound: &mut Map<String, Value>) -> 
     }
 }
 
-pub fn inject_pre_resolved_hosts(
-    config_json: &str,
-    hosts: &BTreeMap<String, String>,
-) -> String {
+pub fn inject_pre_resolved_hosts(config_json: &str, hosts: &BTreeMap<String, String>) -> String {
     if hosts.is_empty() {
         return config_json.to_string();
     }
@@ -640,10 +655,7 @@ pub fn inject_pre_resolved_hosts(
     serde_json::to_string(&Value::Object(root)).unwrap_or_else(|_| config_json.to_string())
 }
 
-pub fn normalize_xray_json(
-    raw: &str,
-    options: &XrayBuildOptionsDto,
-) -> Result<String, String> {
+pub fn normalize_xray_json(raw: &str, options: &XrayBuildOptionsDto) -> Result<String, String> {
     let mut root: Map<String, Value> = match serde_json::from_str::<Value>(raw) {
         Ok(Value::Object(m)) => m,
         _ => return Err("Invalid Xray configuration JSON".to_string()),
@@ -745,17 +757,19 @@ pub fn normalize_xray_json(
         .map(Value::Object)
         .chain(utility_outbounds.into_iter().map(Value::Object))
         .collect();
-    if !ordered_outbounds
-        .iter()
-        .any(|o| o.as_object().map(|m| tag_of(m) == DNS_OUT_TAG).unwrap_or(false))
-    {
+    if !ordered_outbounds.iter().any(|o| {
+        o.as_object()
+            .map(|m| tag_of(m) == DNS_OUT_TAG)
+            .unwrap_or(false)
+    }) {
         let insert_idx = proxy_outbounds.len().min(ordered_outbounds.len());
         ordered_outbounds.insert(insert_idx, dns_outbound());
     }
-    if !ordered_outbounds
-        .iter()
-        .any(|o| o.as_object().map(|m| protocol_of(m) == "freedom").unwrap_or(false))
-    {
+    if !ordered_outbounds.iter().any(|o| {
+        o.as_object()
+            .map(|m| tag_of(m) == "direct")
+            .unwrap_or(false)
+    }) {
         ordered_outbounds.push(direct_outbound());
     }
     if !ordered_outbounds
@@ -794,15 +808,33 @@ pub fn normalize_xray_json(
     root.insert("policy".to_string(), Value::Object(policy));
 
     // 5. Normalize DNS section.
-    let dns_normalized = normalize_dns_object(
-        root.get("dns").and_then(|v| v.as_object()),
-        options,
-    );
+    let dns_normalized = normalize_dns_object(root.get("dns").and_then(|v| v.as_object()), options);
     root.insert("dns".to_string(), dns_normalized);
 
     // 6. Strip geo matchers when geoip.dat / geosite.dat are absent.
     if !options.geo_files_available {
         strip_geo_rules_from_config(&mut root);
+    }
+
+    // 6a. Optional Vela routing overlay on top of raw Xray JSON.
+    if options.apply_routing_to_raw_json {
+        let overlay = build_vela_overlay_rules_xray(options);
+        if !overlay.is_empty() {
+            let mut routing = root
+                .get("routing")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            let existing_rules = routing
+                .get("rules")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let mut merged = overlay;
+            merged.extend(existing_rules);
+            routing.insert("rules".to_string(), Value::Array(merged));
+            root.insert("routing".to_string(), Value::Object(routing));
+        }
     }
 
     // 6b. In IPv4-only mode, block trapped ::/0 IPv6 traffic BEFORE any catch-all proxy rule.
@@ -852,6 +884,58 @@ pub fn normalize_xray_json(
 
     // 7. Guarantee DNS interception rule is FIRST in routing.rules.
     normalize_xray_json_finish(root)
+}
+
+fn build_vela_overlay_rules_xray(options: &XrayBuildOptionsDto) -> Vec<Value> {
+    let mut rules: Vec<Value> = Vec::new();
+    for rule in options
+        .custom_rules
+        .iter()
+        .filter(|r| r.enabled && !r.pattern.trim().is_empty())
+    {
+        rules.push(custom_rule_xray(rule));
+    }
+    if options.routing_profiles_enabled {
+        match options.preset.as_str() {
+            "BYPASS_LOCAL_AND_COUNTRY" => {
+                if options.geo_files_available {
+                    rules.push(json!({
+                        "type": "field",
+                        "ip": ["geoip:private"],
+                        "outboundTag": "direct"
+                    }));
+                    let cc = options.bypass_country_code.trim();
+                    if !cc.is_empty() {
+                        rules.push(json!({
+                            "type": "field",
+                            "domain": [format!("geosite:{}", cc)],
+                            "outboundTag": "direct"
+                        }));
+                        rules.push(json!({
+                            "type": "field",
+                            "ip": [format!("geoip:{}", cc)],
+                            "outboundTag": "direct"
+                        }));
+                    }
+                } else {
+                    rules.push(json!({
+                        "type": "field",
+                        "ip": EXPLICIT_PRIVATE_CIDRS,
+                        "outboundTag": "direct"
+                    }));
+                }
+            }
+            "ADBLOCK" if options.geo_files_available => {
+                rules.push(json!({
+                    "type": "field",
+                    "domain": ["geosite:category-ads-all"],
+                    "outboundTag": "block"
+                }));
+            }
+            _ => {}
+        }
+    }
+    rules
 }
 
 fn ipv6_block_rule_xray() -> Value {
@@ -1017,18 +1101,29 @@ pub(crate) fn build_standard_config(
     }
     root.insert("inbounds".into(), Value::Array(inbounds));
 
-    let mut outbounds = vec![proxy_outbound(spec, options)?, dns_outbound(), direct_outbound(), block_outbound()];
+    let mut outbounds = vec![
+        proxy_outbound(spec, options)?,
+        dns_outbound(),
+        direct_outbound(),
+        block_outbound(),
+    ];
     if options.tls_fragment_enabled {
         outbounds.push(fragment_outbound(options));
     }
     root.insert("outbounds".into(), Value::Array(outbounds));
 
-    root.insert("routing".into(), build_routing(options, spec.protocol == ProxyProtocol::Hysteria2));
+    root.insert(
+        "routing".into(),
+        build_routing(options, spec.protocol == ProxyProtocol::Hysteria2),
+    );
 
     Ok(root)
 }
 
-pub(crate) fn proxy_outbound(spec: &ProxyOutboundSpec, options: &XrayBuildOptionsDto) -> Result<Value, String> {
+pub(crate) fn proxy_outbound(
+    spec: &ProxyOutboundSpec,
+    options: &XrayBuildOptionsDto,
+) -> Result<Value, String> {
     let mut obj = Map::new();
     obj.insert("protocol".into(), json!(spec.protocol.as_xray_str()));
     obj.insert("tag".into(), json!("proxy"));
@@ -1107,7 +1202,10 @@ fn proxy_settings(spec: &ProxyOutboundSpec) -> Value {
     Value::Object(settings)
 }
 
-fn stream_settings(spec: &ProxyOutboundSpec, options: &XrayBuildOptionsDto) -> Result<Value, String> {
+fn stream_settings(
+    spec: &ProxyOutboundSpec,
+    options: &XrayBuildOptionsDto,
+) -> Result<Value, String> {
     let mut obj = Map::new();
     let network = map_network(&spec.network);
     obj.insert("network".into(), json!(network));
@@ -1176,7 +1274,11 @@ fn stream_settings(spec: &ProxyOutboundSpec, options: &XrayBuildOptionsDto) -> R
             if let Some(h) = non_blank(&spec.transport_host) {
                 s.insert("host".into(), json!(h));
             }
-            let key = if network == "ws" { "wsSettings" } else { "httpupgradeSettings" };
+            let key = if network == "ws" {
+                "wsSettings"
+            } else {
+                "httpupgradeSettings"
+            };
             obj.insert(key.into(), Value::Object(s));
         }
         "grpc" => {
@@ -1212,7 +1314,11 @@ fn stream_settings(spec: &ProxyOutboundSpec, options: &XrayBuildOptionsDto) -> R
         _ => {}
     }
 
-    let sni_set = spec.sni.as_deref().map(|s| !s.trim().is_empty()).unwrap_or(false);
+    let sni_set = spec
+        .sni
+        .as_deref()
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
     let reality_set = non_blank(&spec.reality_public_key).is_some();
     let mut sockopt = Map::new();
     sockopt.insert("tcpNoDelay".into(), json!(true));
@@ -1242,7 +1348,11 @@ fn build_routing(options: &XrayBuildOptionsDto, is_hysteria2: bool) -> Value {
     }
 
     if options.routing_profiles_enabled {
-        for rule in options.custom_rules.iter().filter(|r| r.enabled && !r.pattern.trim().is_empty()) {
+        for rule in options
+            .custom_rules
+            .iter()
+            .filter(|r| r.enabled && !r.pattern.trim().is_empty())
+        {
             rules.push(custom_rule_xray(rule));
         }
     }

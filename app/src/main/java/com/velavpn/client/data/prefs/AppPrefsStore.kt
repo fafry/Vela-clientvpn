@@ -446,6 +446,25 @@ class AppPrefsStore @Inject constructor(
         get() = prefs.getBoolean(KEY_KILL_SWITCH_ENABLED, false)
         set(value) = prefs.edit().putBoolean(KEY_KILL_SWITCH_ENABLED, value).apply()
 
+    var applyRoutingToRawJson: Boolean
+        get() = prefs.getBoolean(KEY_APPLY_ROUTING_TO_RAW_JSON, false)
+        set(value) = prefs.edit().putBoolean(KEY_APPLY_ROUTING_TO_RAW_JSON, value).apply()
+
+    var autoCheckUpdatesEnabled: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_CHECK_UPDATES, true)
+        set(value) = prefs.edit().putBoolean(KEY_AUTO_CHECK_UPDATES, value).apply()
+
+    var updateCheckEtag: String?
+        get() = prefs.getString(KEY_UPDATE_CHECK_ETAG, null)?.takeIf { it.isNotBlank() }
+        set(value) {
+            if (value.isNullOrBlank()) prefs.edit().remove(KEY_UPDATE_CHECK_ETAG).apply()
+            else prefs.edit().putString(KEY_UPDATE_CHECK_ETAG, value).apply()
+        }
+
+    var lastUpdateCheckAtMs: Long
+        get() = prefs.getLong(KEY_LAST_UPDATE_CHECK_AT, 0L)
+        set(value) = prefs.edit().putLong(KEY_LAST_UPDATE_CHECK_AT, value).apply()
+
     fun saveSubscriptionDecryptionKey(subscriptionId: Long, key: String?) {
         if (subscriptionId <= 0L) return
         val clean = key?.trim().orEmpty()
@@ -526,6 +545,10 @@ class AppPrefsStore @Inject constructor(
         const val KEY_BLOCK_QUIC_ENABLED = "block_quic_enabled"
         const val KEY_LOCAL_PROXY_SHARE_ENABLED = "local_proxy_share_enabled"
         const val KEY_KILL_SWITCH_ENABLED = "kill_switch_enabled"
+        const val KEY_APPLY_ROUTING_TO_RAW_JSON = "apply_routing_to_raw_json"
+        const val KEY_AUTO_CHECK_UPDATES = "auto_check_updates_enabled"
+        const val KEY_UPDATE_CHECK_ETAG = "update_check_etag"
+        const val KEY_LAST_UPDATE_CHECK_AT = "last_update_check_at_ms"
         const val KEY_SUB_DEC_KEY_PREFIX = "sub_dec_key_"
     }
 }

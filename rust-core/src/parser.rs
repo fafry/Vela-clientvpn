@@ -25,8 +25,7 @@ fn has_proxies_block(text: &str) -> bool {
 }
 
 fn decode_base64_text(raw: &str) -> Option<String> {
-    decode_base64_flexible(raw)
-        .map(|b| String::from_utf8_lossy(&b).into_owned())
+    decode_base64_flexible(raw).map(|b| String::from_utf8_lossy(&b).into_owned())
 }
 
 fn is_truthy(raw: Option<&str>) -> bool {
@@ -85,9 +84,15 @@ fn parse_host_port(raw: &str, default_port: i32) -> (String, i32) {
                     .unwrap_or(default_port);
                 return (host, port);
             }
-            return (value.trim_matches(|c| c == '[' || c == ']').to_string(), default_port);
+            return (
+                value.trim_matches(|c| c == '[' || c == ']').to_string(),
+                default_port,
+            );
         }
-        return (value.trim_matches(|c| c == '[' || c == ']').to_string(), default_port);
+        return (
+            value.trim_matches(|c| c == '[' || c == ']').to_string(),
+            default_port,
+        );
     }
     if let Some(idx) = value.rfind(':') {
         if idx > 0 {
@@ -159,7 +164,11 @@ fn normalize_protocol_badge(raw_proto: &str) -> String {
         "hysteria" | "hysteria2" | "hy2" => "HYSTERIA2".to_string(),
         _ => {
             let up = raw_proto.to_uppercase();
-            if up.is_empty() { "PROXY".to_string() } else { up }
+            if up.is_empty() {
+                "PROXY".to_string()
+            } else {
+                up
+            }
         }
     }
 }
@@ -177,10 +186,7 @@ pub fn detect_json_config_format(raw_json: &str) -> Option<ProxyProtocol> {
     let elem: Value = serde_json::from_str(raw_json).ok()?;
     let obj = match elem {
         Value::Object(o) => o,
-        Value::Array(a) => a
-            .into_iter()
-            .next()
-            .and_then(|v| v.as_object().cloned())?,
+        Value::Array(a) => a.into_iter().next().and_then(|v| v.as_object().cloned())?,
         _ => return None,
     };
 
@@ -378,7 +384,10 @@ fn parse_vless(payload: &str, fragment: Option<&str>, raw_uri: &str) -> Option<P
         .or_else(|| query.get("network"))
         .map(|s| s.to_lowercase())
         .unwrap_or_else(|| "tcp".to_string());
-    let security = query.get("security").map(|s| s.to_lowercase()).unwrap_or_else(|| "none".to_string());
+    let security = query
+        .get("security")
+        .map(|s| s.to_lowercase())
+        .unwrap_or_else(|| "none".to_string());
     let insecure = is_truthy(query.get("allowInsecure").map(|s| s.as_str()))
         || is_truthy(query.get("insecure").map(|s| s.as_str()));
 
@@ -391,7 +400,10 @@ fn parse_vless(payload: &str, fragment: Option<&str>, raw_uri: &str) -> Option<P
         flow: query.get("flow").filter(|s| !s.trim().is_empty()).cloned(),
         network,
         tls_enabled: security != "none" && !security.is_empty(),
-        sni: query.get("sni").or_else(|| query.get("serverName")).cloned(),
+        sni: query
+            .get("sni")
+            .or_else(|| query.get("serverName"))
+            .cloned(),
         insecure,
         pinned_peer_cert_sha256: query
             .get("pcs")
@@ -403,7 +415,10 @@ fn parse_vless(payload: &str, fragment: Option<&str>, raw_uri: &str) -> Option<P
             .or_else(|| query.get("verifyPeerCertByName"))
             .filter(|s| !s.trim().is_empty())
             .cloned(),
-        fingerprint: query.get("fp").or_else(|| query.get("fingerprint")).cloned(),
+        fingerprint: query
+            .get("fp")
+            .or_else(|| query.get("fingerprint"))
+            .cloned(),
         alpn: parse_alpn(query.get("alpn").map(|s| s.as_str())),
         reality_public_key: query.get("pbk").or_else(|| query.get("publicKey")).cloned(),
         reality_short_id: query.get("sid").or_else(|| query.get("shortId")).cloned(),
@@ -411,7 +426,10 @@ fn parse_vless(payload: &str, fragment: Option<&str>, raw_uri: &str) -> Option<P
         transport_path: query.get("path").cloned(),
         transport_host: query.get("host").cloned(),
         grpc_service_name: query.get("serviceName").cloned(),
-        grpc_authority: query.get("authority").filter(|s| !s.trim().is_empty()).cloned(),
+        grpc_authority: query
+            .get("authority")
+            .filter(|s| !s.trim().is_empty())
+            .cloned(),
         xhttp_mode: query.get("mode").filter(|s| !s.trim().is_empty()).cloned(),
         xhttp_extra_json: query.get("extra").filter(|s| !s.trim().is_empty()).cloned(),
         raw_uri: raw_uri.to_string(),
@@ -420,7 +438,11 @@ fn parse_vless(payload: &str, fragment: Option<&str>, raw_uri: &str) -> Option<P
     Some(finalize(spec))
 }
 
-fn parse_hysteria2(payload: &str, fragment: Option<&str>, raw_uri: &str) -> Option<ProxyOutboundSpec> {
+fn parse_hysteria2(
+    payload: &str,
+    fragment: Option<&str>,
+    raw_uri: &str,
+) -> Option<ProxyOutboundSpec> {
     let (authority, query) = split_query(payload);
     let at = authority.rfind('@')?;
     if at == 0 {
@@ -445,16 +467,24 @@ fn parse_hysteria2(payload: &str, fragment: Option<&str>, raw_uri: &str) -> Opti
         alpn: parse_alpn(query.get("alpn").map(|s| s.as_str())),
         hy2_obfs_type: query
             .get("obfs")
-            .filter(|s| {
-                !s.trim().is_empty() && !s.eq_ignore_ascii_case("none")
-            })
+            .filter(|s| !s.trim().is_empty() && !s.eq_ignore_ascii_case("none"))
             .cloned(),
         hy2_obfs_password: query
             .get("obfs-password")
             .or_else(|| query.get("obfsPassword"))
             .cloned(),
-        hy2_up_mbps: parse_mbps(query.get("up").or_else(|| query.get("upmbps")).map(|s| s.as_str())),
-        hy2_down_mbps: parse_mbps(query.get("down").or_else(|| query.get("downmbps")).map(|s| s.as_str())),
+        hy2_up_mbps: parse_mbps(
+            query
+                .get("up")
+                .or_else(|| query.get("upmbps"))
+                .map(|s| s.as_str()),
+        ),
+        hy2_down_mbps: parse_mbps(
+            query
+                .get("down")
+                .or_else(|| query.get("downmbps"))
+                .map(|s| s.as_str()),
+        ),
         hy2_port_hopping: query.get("mport").filter(|s| !s.trim().is_empty()).cloned(),
         hy2_pin_sha256: query
             .get("pinSHA256")
@@ -513,7 +543,10 @@ fn parse_trojan(payload: &str, fragment: Option<&str>, raw_uri: &str) -> Option<
             .or_else(|| query.get("verifyPeerCertByName"))
             .filter(|s| !s.trim().is_empty())
             .cloned(),
-        fingerprint: query.get("fp").or_else(|| query.get("fingerprint")).cloned(),
+        fingerprint: query
+            .get("fp")
+            .or_else(|| query.get("fingerprint"))
+            .cloned(),
         alpn: parse_alpn(query.get("alpn").map(|s| s.as_str())),
         transport_path: query.get("path").cloned(),
         transport_host: query.get("host").cloned(),
@@ -553,12 +586,18 @@ fn parse_vmess(payload: &str, fragment: Option<&str>, raw_uri: &str) -> Option<P
     if host.is_empty() {
         return None;
     }
-    let port = json_i64(obj, "port").and_then(|p| i32::try_from(p).ok()).unwrap_or(DEFAULT_PORT);
+    let port = json_i64(obj, "port")
+        .and_then(|p| i32::try_from(p).ok())
+        .unwrap_or(DEFAULT_PORT);
     let uuid = json_str(obj, "id")?.to_string();
-    let alter_id = json_i64(obj, "aid").and_then(|a| i32::try_from(a).ok()).unwrap_or(0);
+    let alter_id = json_i64(obj, "aid")
+        .and_then(|a| i32::try_from(a).ok())
+        .unwrap_or(0);
     let net = json_str(obj, "net").unwrap_or("tcp").to_lowercase();
     let tls = json_str(obj, "tls").map(|s| s.to_lowercase());
-    let tls_enabled = tls.as_deref() == Some("tls") || tls.as_deref() == Some("1") || tls.as_deref() == Some("true");
+    let tls_enabled = tls.as_deref() == Some("tls")
+        || tls.as_deref() == Some("1")
+        || tls.as_deref() == Some("true");
     let node_name = json_str(obj, "ps")
         .map(|s| s.to_string())
         .or_else(|| fragment.map(|s| s.to_string()))
@@ -583,7 +622,9 @@ fn parse_vmess(payload: &str, fragment: Option<&str>, raw_uri: &str) -> Option<P
         uuid_or_password: uuid,
         network: net,
         tls_enabled,
-        sni: json_str(obj, "sni").filter(|s| !s.trim().is_empty()).map(|s| s.to_string()),
+        sni: json_str(obj, "sni")
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.to_string()),
         insecure,
         pinned_peer_cert_sha256: json_str(obj, "pcs")
             .or_else(|| json_str(obj, "pinnedPeerCertSha256"))
@@ -593,20 +634,32 @@ fn parse_vmess(payload: &str, fragment: Option<&str>, raw_uri: &str) -> Option<P
             .or_else(|| json_str(obj, "verifyPeerCertByName"))
             .filter(|s| !s.trim().is_empty())
             .map(|s| s.to_string()),
-        fingerprint: json_str(obj, "fp").filter(|s| !s.trim().is_empty()).map(|s| s.to_string()),
+        fingerprint: json_str(obj, "fp")
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.to_string()),
         alpn: parse_alpn_value(obj.get("alpn")),
-        transport_path: json_str(obj, "path").filter(|s| !s.trim().is_empty()).map(|s| s.to_string()),
-        transport_host: json_str(obj, "host").filter(|s| !s.trim().is_empty()).map(|s| s.to_string()),
+        transport_path: json_str(obj, "path")
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.to_string()),
+        transport_host: json_str(obj, "host")
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.to_string()),
         vmess_alter_id: alter_id,
         vmess_security: json_str(obj, "scy").unwrap_or("auto").to_string(),
-        vmess_header_type: json_str(obj, "type").filter(|s| !s.trim().is_empty()).map(|s| s.to_string()),
+        vmess_header_type: json_str(obj, "type")
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.to_string()),
         raw_uri: raw_uri.to_string(),
         ..Default::default()
     };
     Some(finalize(spec))
 }
 
-fn parse_shadowsocks(payload: &str, fragment: Option<&str>, raw_uri: &str) -> Option<ProxyOutboundSpec> {
+fn parse_shadowsocks(
+    payload: &str,
+    fragment: Option<&str>,
+    raw_uri: &str,
+) -> Option<ProxyOutboundSpec> {
     let cleaned = payload.split('?').next().unwrap_or("").trim().to_string();
     if cleaned.is_empty() {
         return None;
@@ -621,11 +674,17 @@ fn parse_shadowsocks(payload: &str, fragment: Option<&str>, raw_uri: &str) -> Op
             }
             let creds: (String, String) = if user_info.contains(':') {
                 let mut it = user_info.splitn(2, ':');
-                (it.next().unwrap().to_string(), it.next().unwrap_or("").to_string())
+                (
+                    it.next().unwrap().to_string(),
+                    it.next().unwrap_or("").to_string(),
+                )
             } else {
                 let decoded = decode_base64_text(user_info)?;
                 let mut it = decoded.splitn(2, ':');
-                (it.next().unwrap().to_string(), it.next().unwrap_or("").to_string())
+                (
+                    it.next().unwrap().to_string(),
+                    it.next().unwrap_or("").to_string(),
+                )
             };
             if creds.1.is_empty() {
                 return None;
@@ -637,7 +696,11 @@ fn parse_shadowsocks(payload: &str, fragment: Option<&str>, raw_uri: &str) -> Op
                 host,
                 port,
                 uuid_or_password: password,
-                ss_method: Some(if creds.0.trim().is_empty() { "aes-256-gcm".to_string() } else { creds.0 }),
+                ss_method: Some(if creds.0.trim().is_empty() {
+                    "aes-256-gcm".to_string()
+                } else {
+                    creds.0
+                }),
                 raw_uri: raw_uri.to_string(),
                 ..Default::default()
             };
@@ -664,7 +727,11 @@ fn parse_shadowsocks(payload: &str, fragment: Option<&str>, raw_uri: &str) -> Op
         host,
         port,
         uuid_or_password: password,
-        ss_method: Some(if method.trim().is_empty() { "aes-256-gcm".to_string() } else { method }),
+        ss_method: Some(if method.trim().is_empty() {
+            "aes-256-gcm".to_string()
+        } else {
+            method
+        }),
         raw_uri: raw_uri.to_string(),
         ..Default::default()
     };
@@ -683,7 +750,8 @@ fn parse_json_nodes(raw_json: &str) -> Vec<ProxyOutboundSpec> {
         let mut result = Vec::new();
         for item in arr {
             if let Some(obj) = item.as_object() {
-                let single_json = serde_json::to_string(&Value::Object(obj.clone())).unwrap_or_default();
+                let single_json =
+                    serde_json::to_string(&Value::Object(obj.clone())).unwrap_or_default();
                 result.extend(extract_outbounds(obj, &single_json));
             }
         }
@@ -698,18 +766,22 @@ fn parse_json_nodes(raw_json: &str) -> Vec<ProxyOutboundSpec> {
 }
 
 fn trim_nonempty(raw: Option<&str>) -> Option<String> {
-    raw.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
+    raw.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
 }
 
 fn parse_port_value(raw: Option<&str>) -> i32 {
-    raw.and_then(|s| s.trim().parse::<i32>().ok()).unwrap_or(DEFAULT_PORT)
+    raw.and_then(|s| s.trim().parse::<i32>().ok())
+        .unwrap_or(DEFAULT_PORT)
 }
 
 fn extract_outbounds(
     root: &serde_json::Map<String, Value>,
     full_json: &str,
 ) -> Vec<ProxyOutboundSpec> {
-    let detected_protocol = detect_json_config_format(full_json).unwrap_or(ProxyProtocol::RawSingbox);
+    let detected_protocol =
+        detect_json_config_format(full_json).unwrap_or(ProxyProtocol::RawSingbox);
     let top_name = ["remarks", "remark", "name", "ps", "title", "description"]
         .iter()
         .find_map(|key| trim_nonempty(json_str(root, key)));
@@ -725,11 +797,17 @@ fn extract_outbounds(
     if detected_protocol == ProxyProtocol::RawXray {
         let ignored_xray = ["direct", "freedom", "blackhole", "dns"];
         let primary = outbounds.iter().find(|ob| {
-            let proto = json_str(ob, "protocol").unwrap_or("").trim().to_ascii_lowercase();
+            let proto = json_str(ob, "protocol")
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
             !proto.is_empty() && !ignored_xray.contains(&proto.as_str())
         });
         if let Some(primary) = primary {
-            let raw_proto = json_str(primary, "protocol").unwrap_or("").trim().to_ascii_lowercase();
+            let raw_proto = json_str(primary, "protocol")
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
             let display_proto = normalize_protocol_badge(&raw_proto);
             let settings = primary.get("settings").and_then(|v| v.as_object());
             let vnext_first = settings
@@ -786,17 +864,28 @@ fn extract_outbounds(
         let candidates: Vec<&&serde_json::Map<String, Value>> = outbounds
             .iter()
             .filter(|ob| {
-                let ty = json_str(ob, "type").unwrap_or("").trim().to_ascii_lowercase();
+                let ty = json_str(ob, "type")
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase();
                 !ty.is_empty() && !ignored_sing.contains(&ty.as_str())
             })
             .collect();
-        let selected: Vec<&&serde_json::Map<String, Value>> =
-            if top_name.is_some() { candidates.iter().take(1).copied().collect() } else { candidates };
+        let selected: Vec<&&serde_json::Map<String, Value>> = if top_name.is_some() {
+            candidates.iter().take(1).copied().collect()
+        } else {
+            candidates
+        };
         for obj in selected {
-            let ty = json_str(obj, "type").unwrap_or("").trim().to_ascii_lowercase();
+            let ty = json_str(obj, "type")
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
             let display_proto = normalize_protocol_badge(&ty);
             let server = json_str(obj, "server").unwrap_or("127.0.0.1").to_string();
-            let port = json_i64(obj, "server_port").map(|v| v as i32).unwrap_or(DEFAULT_PORT);
+            let port = json_i64(obj, "server_port")
+                .map(|v| v as i32)
+                .unwrap_or(DEFAULT_PORT);
             let tag_fallback = trim_nonempty(json_str(obj, "tag"));
             let node_name = top_name
                 .clone()
@@ -876,7 +965,9 @@ fn parse_clash_yaml_nodes(yaml: &str) -> Vec<ProxyOutboundSpec> {
                     if let Some(eq) = pair.find(':') {
                         if eq > 0 {
                             let key = pair[..eq].trim().to_ascii_lowercase();
-                            let val = pair[eq + 1..].trim().trim_matches(|c| c == '"' || c == '\'');
+                            let val = pair[eq + 1..]
+                                .trim()
+                                .trim_matches(|c| c == '"' || c == '\'');
                             map.insert(key, val.to_string());
                         }
                     }
@@ -888,7 +979,9 @@ fn parse_clash_yaml_nodes(yaml: &str) -> Vec<ProxyOutboundSpec> {
             if let Some(eq) = rest.find(':') {
                 if eq > 0 {
                     let key = rest[..eq].trim().to_ascii_lowercase();
-                    let val = rest[eq + 1..].trim().trim_matches(|c| c == '"' || c == '\'');
+                    let val = rest[eq + 1..]
+                        .trim()
+                        .trim_matches(|c| c == '"' || c == '\'');
                     map.insert(key, val.to_string());
                 }
             }
@@ -897,7 +990,9 @@ fn parse_clash_yaml_nodes(yaml: &str) -> Vec<ProxyOutboundSpec> {
             if let Some(eq) = trimmed.find(':') {
                 if eq > 0 {
                     let key = trimmed[..eq].trim().to_ascii_lowercase();
-                    let val = trimmed[eq + 1..].trim().trim_matches(|c| c == '"' || c == '\'');
+                    let val = trimmed[eq + 1..]
+                        .trim()
+                        .trim_matches(|c| c == '"' || c == '\'');
                     if !key.is_empty() && !val.is_empty() {
                         map.insert(key, val.to_string());
                     }
@@ -924,7 +1019,11 @@ fn parse_clash_yaml_nodes(yaml: &str) -> Vec<ProxyOutboundSpec> {
         };
         let port = parse_port_value(get("port"));
         let name = get("name").unwrap_or("").to_string();
-        let name = if name.is_empty() { format!("{server}:{port}") } else { name };
+        let name = if name.is_empty() {
+            format!("{server}:{port}")
+        } else {
+            name
+        };
 
         let spec: ProxyOutboundSpec = match type_.as_str() {
             "vless" => {
@@ -932,7 +1031,10 @@ fn parse_clash_yaml_nodes(yaml: &str) -> Vec<ProxyOutboundSpec> {
                     Some(u) => u.to_string(),
                     None => continue,
                 };
-                let flow = get("flow").map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+                let flow = get("flow")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
                 ProxyOutboundSpec {
                     protocol: ProxyProtocol::Vless,
                     name,
@@ -1007,7 +1109,9 @@ fn parse_clash_yaml_nodes(yaml: &str) -> Vec<ProxyOutboundSpec> {
                     network: get("network").unwrap_or("tcp").to_string(),
                     tls_enabled: is_truthy(get("tls")),
                     sni: get("servername").or_else(|| get("sni")).map(str::to_string),
-                    vmess_alter_id: get("alterid").and_then(|v| v.parse::<i32>().ok()).unwrap_or(0),
+                    vmess_alter_id: get("alterid")
+                        .and_then(|v| v.parse::<i32>().ok())
+                        .unwrap_or(0),
                     vmess_security: get("cipher").unwrap_or("auto").to_string(),
                     ..Default::default()
                 }

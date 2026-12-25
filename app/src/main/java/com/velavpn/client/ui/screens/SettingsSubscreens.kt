@@ -90,6 +90,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.velavpn.client.BuildConfig
 import com.velavpn.client.core.nativebridge.RustCoreBridge
+import com.velavpn.client.core.update.AvailableUpdate
+import com.velavpn.client.core.update.UpdateDownloadState
 import com.velavpn.client.core.vpn.AppBypassPacks
 import com.velavpn.client.core.vpn.BypassPackId
 import com.velavpn.client.core.vpn.InstalledAppDescriptor
@@ -907,7 +909,18 @@ internal fun LogsSubscreen(
 }
 
 @Composable
-internal fun AboutSubscreen() {
+internal fun AboutSubscreen(
+    autoCheckUpdatesEnabled: Boolean = true,
+    availableUpdate: AvailableUpdate? = null,
+    isCheckingUpdate: Boolean = false,
+    updateDownloadState: UpdateDownloadState = UpdateDownloadState.Idle,
+    updateStatusMessage: String? = null,
+    onToggleAutoCheckUpdates: (Boolean) -> Unit = {},
+    onCheckForUpdates: () -> Unit = {},
+    onDownloadAndInstallUpdate: (AvailableUpdate) -> Unit = {},
+    onCancelUpdateDownload: () -> Unit = {},
+    onInstallDownloadedUpdate: () -> Unit = {},
+) {
     val velaTunVersion by produceState<String?>(initialValue = null) {
         value = withContext(Dispatchers.IO) { VelaTunCoreEngine.probeVersionOrNull() }
     }
@@ -920,6 +933,127 @@ internal fun AboutSubscreen() {
             .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
+        SettingsSectionCard(title = "Обновления (GitHub Releases)") {
+            SettingsSwitchRow(
+                icon = Icons.Rounded.CloudDownload,
+                iconTint = VelaEmerald,
+                title = "Автопроверка обновлений",
+                subtitle = "Не чаще 1 раза в 24 часа при открытии приложения",
+                checked = autoCheckUpdatesEnabled,
+                onCheckedChange = onToggleAutoCheckUpdates,
+            )
+            VelaDivider()
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Button(
+                    onClick = onCheckForUpdates,
+                    enabled = !isCheckingUpdate && updateDownloadState !is UpdateDownloadState.Downloading,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = VelaEmerald,
+                        contentColor = Color(0xFF062013),
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(
+                        text = if (isCheckingUpdate) "Проверка..." else "Проверить обновления",
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+            if (!updateStatusMessage.isNullOrBlank()) {
+                Text(
+                    text = updateStatusMessage,
+                    color = VelaMuted,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+            }
+            if (availableUpdate != null) {
+                Spacer(Modifier.height(10.dp))
+                VelaDivider()
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = "Доступна Vela v${availableUpdate.version}",
+                    color = VelaEmerald,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 14.sp,
+                )
+                Text(
+                    text = availableUpdate.apkAssetName,
+                    color = VelaMuted,
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace,
+                )
+                Spacer(Modifier.height(8.dp))
+                when (updateDownloadState) {
+                    is UpdateDownloadState.Downloading -> {
+                        val total = updateDownloadState.totalBytes
+                        val frac = if (total > 0L) (updateDownloadState.downloadedBytes.toFloat() / total.toFloat()).coerceIn(0f, 1f) else null
+                        if (frac != null) {
+                            androidx.compose.material3.LinearProgressIndicator(
+                                progress = { frac },
+                                color = VelaEmerald,
+                                trackColor = VelaSurfaceHigh,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        } else {
+                            androidx.compose.material3.LinearProgressIndicator(
+                                color = VelaEmerald,
+                                trackColor = VelaSurfaceHigh,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = updateDownloadState.label,
+                                color = VelaMuted,
+                                fontSize = 11.sp,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = onCancelUpdateDownload) {
+                                Text("Отмена", color = VelaRed)
+                            }
+                        }
+                    }
+                    is UpdateDownloadState.ReadyToInstall -> {
+                        Button(
+                            onClick = onInstallDownloadedUpdate,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = VelaEmerald,
+                                contentColor = Color(0xFF062013),
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Установить v${availableUpdate.version}", fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                    else -> {
+                        Button(
+                            onClick = { onDownloadAndInstallUpdate(availableUpdate) },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = VelaEmerald,
+                                contentColor = Color(0xFF062013),
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Скачать и проверить SHA-256", fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+        }
+
         SettingsSectionCard(title = "Vela VPN") {
             SettingsRow(
                 icon = Icons.Rounded.Info,

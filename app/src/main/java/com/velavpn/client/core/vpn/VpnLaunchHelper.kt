@@ -53,6 +53,7 @@ object VpnLaunchHelper {
             updateViaVpnEnabled = prefsStore.updateViaVpnEnabled,
             localProxyShareEnabled = prefsStore.localProxyShareEnabled,
             killSwitchEnabled = prefsStore.killSwitchEnabled,
+            applyRoutingToRawJson = prefsStore.applyRoutingToRawJson,
             customRules = enabledRules.map {
                 FailoverRuleDto(
                     id = it.id,
@@ -161,6 +162,7 @@ object VpnLaunchHelper {
                         customDnsEnabled = customDnsEnabled,
                         customDnsUrl = customDnsUrl,
                         blockQuicEnabled = prefsStore.blockQuicEnabled,
+                        applyRoutingToRawJson = prefsStore.applyRoutingToRawJson,
                     ),
                 )
             }
@@ -196,6 +198,7 @@ object VpnLaunchHelper {
                         enableHttpInbound = proxyCfg.hasHttp,
                         localProxyUsername = proxyCfg.username,
                         localProxyPassword = proxyCfg.password,
+                        applyRoutingToRawJson = prefsStore.applyRoutingToRawJson,
                     ),
                 )
             }

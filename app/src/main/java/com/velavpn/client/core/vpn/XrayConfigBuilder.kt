@@ -47,6 +47,7 @@ data class XrayBuildOptions(
     val customDnsEnabled: Boolean = false,
     val customDnsUrl: String = "",
     val blockQuicEnabled: Boolean = false,
+    val applyRoutingToRawJson: Boolean = false,
 )
 
 object XrayConfigBuilder {
@@ -433,7 +434,7 @@ object XrayConfigBuilder {
             val insertIdx = proxyOutbounds.size.coerceAtMost(orderedOutbounds.size)
             orderedOutbounds.add(insertIdx, dnsOutbound())
         }
-        if (orderedOutbounds.none { protocolOf(it) == "freedom" }) {
+        if (orderedOutbounds.none { tagOf(it) == "direct" }) {
             orderedOutbounds.add(directOutbound())
         }
         if (orderedOutbounds.none { tagOf(it) == "block" }) {
@@ -460,6 +461,18 @@ object XrayConfigBuilder {
         // 6. If geoip.dat / geosite.dat are absent, strip geoip:/geosite: matchers so Xray starts cleanly.
         if (!options.geoFilesAvailable) {
             stripGeoRulesFromConfig(root)
+        }
+
+        // 6a. Optional Vela routing overlay on top of raw Xray JSON.
+        if (options.applyRoutingToRawJson) {
+            val proxyTagForOverlay = primaryProxyTag(root)
+            val overlay = buildVelaOverlayRulesXray(options, proxyTagForOverlay)
+            if (overlay.isNotEmpty()) {
+                val rObj = (root["routing"] as? JsonObject)?.toMutableMap() ?: mutableMapOf()
+                val existingRules = (rObj["rules"] as? JsonArray)?.toList().orEmpty()
+                rObj["rules"] = JsonArray(overlay + existingRules)
+                root["routing"] = JsonObject(rObj)
+            }
         }
 
         // 7. Guarantee DNS interception & internal DNS rules are FIRST in routing.rules,
@@ -504,6 +517,75 @@ object XrayConfigBuilder {
         root["routing"] = JsonObject(routingObj)
 
         return json.encodeToString(JsonObject(root))
+    }
+
+    private fun buildVelaOverlayRulesXray(
+        options: XrayBuildOptions,
+        proxyTag: String = "proxy",
+    ): List<JsonObject> = buildList {
+        options.customRules
+            .filter { it.enabled && it.pattern.isNotBlank() }
+            .forEach { rule ->
+                val base = customRule(rule)
+                val ob = (base["outboundTag"] as? JsonPrimitive)?.contentOrNull
+                if (ob == "proxy" && proxyTag != "proxy") {
+                    add(JsonObject(base.toMutableMap().apply { put("outboundTag", JsonPrimitive(proxyTag)) }))
+                } else {
+                    add(base)
+                }
+            }
+        if (options.routingProfilesEnabled) {
+            when (options.preset) {
+                RoutingPreset.BYPASS_LOCAL_AND_COUNTRY -> {
+                    if (options.geoFilesAvailable) {
+                        add(
+                            buildJsonObject {
+                                put("type", "field")
+                                put("ip", buildJsonArray { add(JsonPrimitive("geoip:private")) })
+                                put("outboundTag", "direct")
+                            },
+                        )
+                        val cc = options.bypassCountryCode.trim()
+                        if (cc.isNotEmpty()) {
+                            add(
+                                buildJsonObject {
+                                    put("type", "field")
+                                    put("domain", buildJsonArray { add(JsonPrimitive("geosite:$cc")) })
+                                    put("outboundTag", "direct")
+                                },
+                            )
+                            add(
+                                buildJsonObject {
+                                    put("type", "field")
+                                    put("ip", buildJsonArray { add(JsonPrimitive("geoip:$cc")) })
+                                    put("outboundTag", "direct")
+                                },
+                            )
+                        }
+                    } else {
+                        add(
+                            buildJsonObject {
+                                put("type", "field")
+                                put("ip", buildJsonArray { EXPLICIT_PRIVATE_CIDRS.forEach { add(JsonPrimitive(it)) } })
+                                put("outboundTag", "direct")
+                            },
+                        )
+                    }
+                }
+                RoutingPreset.ADBLOCK -> {
+                    if (options.geoFilesAvailable) {
+                        add(
+                            buildJsonObject {
+                                put("type", "field")
+                                put("domain", buildJsonArray { add(JsonPrimitive("geosite:category-ads-all")) })
+                                put("outboundTag", "block")
+                            },
+                        )
+                    }
+                }
+                RoutingPreset.ALL_VPN -> Unit
+            }
+        }
     }
 
     private fun ipv6BlockRule(): JsonObject = buildJsonObject {

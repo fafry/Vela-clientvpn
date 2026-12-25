@@ -312,7 +312,8 @@ class Hotfix101Tests {
             uuidOrPassword = "pw",
         )
         val vless = hy2.copy(protocol = ProxyProtocol.VLESS)
-        assertFalse(ServerPingTester.isStatelessPingSupported(hy2))
+        // Since v1.1.0 (T-05), Hysteria 2 supports stateless UDP/QUIC probe ping.
+        assertTrue(ServerPingTester.isStatelessPingSupported(hy2))
         assertTrue(ServerPingTester.isStatelessPingSupported(vless))
 
         val (out, rawTag) = VelaTunCoreEngine.normalizeConnectionRouting("tun-in")

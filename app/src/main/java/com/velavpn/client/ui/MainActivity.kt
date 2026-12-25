@@ -350,6 +350,10 @@ private fun VelaRootScreen(
     }
 
     if (showRoutingScreen) {
+        val isActiveNodeRawJson = state.selectedNode?.let { node ->
+            node.protocol.equals("RAW_XRAY", ignoreCase = true) ||
+                node.protocol.equals("RAW_SINGBOX", ignoreCase = true)
+        } ?: false
         RoutingScreen(
             preset = state.routingPreset,
             bypassCountryCode = state.bypassCountryCode,
@@ -357,6 +361,9 @@ private fun VelaRootScreen(
             splitMode = state.splitTunnelMode,
             splitPackages = state.splitPackages,
             installedApps = state.installedApps,
+            applyRoutingToRawJson = state.applyRoutingToRawJson,
+            isActiveNodeRawJson = isActiveNodeRawJson,
+            onToggleApplyRoutingToRawJson = { viewModel.setApplyRoutingToRawJson(it) },
             onSelectPreset = { viewModel.setRoutingPreset(it) },
             onCountryCodeChange = { viewModel.setBypassCountryCode(it) },
             onAddRule = { p, m, a -> viewModel.addRoutingRule(p, m, a) },
@@ -423,6 +430,8 @@ private fun VelaRootScreen(
                     onOpenLiveConnections = { showLiveConnections = true },
                     onOpenRoutingScreen = { showRoutingScreen = true },
                     onOpenServersTab = { selectedTab = 1 },
+                    onDownloadUpdate = { viewModel.downloadAndInstallUpdate(it) },
+                    onDismissUpdateBanner = { viewModel.dismissAvailableUpdate() },
                 )
                 1 -> ServersScreen(
                     state = state,
@@ -473,6 +482,16 @@ private fun VelaRootScreen(
                     installedApps = state.installedApps,
                     lastCrashText = state.lastCrashText,
                     logs = state.logs,
+                    autoCheckUpdatesEnabled = state.autoCheckUpdatesEnabled,
+                    availableUpdate = state.availableUpdate,
+                    isCheckingUpdate = state.isCheckingUpdate,
+                    updateDownloadState = state.updateDownloadState,
+                    updateStatusMessage = state.updateStatusMessage,
+                    onToggleAutoCheckUpdates = { viewModel.setAutoCheckUpdatesEnabled(it) },
+                    onCheckForUpdates = { viewModel.checkForUpdates(force = true) },
+                    onDownloadAndInstallUpdate = { viewModel.downloadAndInstallUpdate(it) },
+                    onCancelUpdateDownload = { viewModel.cancelUpdateDownload() },
+                    onInstallDownloadedUpdate = { viewModel.installDownloadedUpdate() },
                     onSelectUserAgent = { viewModel.setUserAgent(it) },
                     onToggleSendHeaders = { viewModel.setSendDeviceHeaders(it) },
                     onToggleAutoUpdate = { viewModel.setAutoUpdateOnStart(it) },

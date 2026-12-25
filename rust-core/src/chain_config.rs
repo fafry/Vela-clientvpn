@@ -27,7 +27,10 @@ fn has_raw_json(raw: &Option<String>) -> bool {
 }
 
 /// Walks (creating nested objects) and yields a mutable map for `path`.
-fn ensure_nested<'a>(root: &'a mut Map<String, Value>, path: &[&str]) -> &'a mut Map<String, Value> {
+fn ensure_nested<'a>(
+    root: &'a mut Map<String, Value>,
+    path: &[&str],
+) -> &'a mut Map<String, Value> {
     let mut cur = root;
     for key in path {
         let entry = cur
@@ -83,9 +86,16 @@ fn build_entry_outbound(
 
     // Ensure entry hop uses low-latency TCP sockopt without dropping existing fields.
     {
-        let sockopt = ensure_nested(outbound.as_object_mut().unwrap(), &["streamSettings", "sockopt"]);
-        sockopt.entry("tcpNoDelay".to_string()).or_insert_with(|| json!(true));
-        sockopt.entry("tcpKeepAliveInterval".to_string()).or_insert_with(|| json!(15));
+        let sockopt = ensure_nested(
+            outbound.as_object_mut().unwrap(),
+            &["streamSettings", "sockopt"],
+        );
+        sockopt
+            .entry("tcpNoDelay".to_string())
+            .or_insert_with(|| json!(true));
+        sockopt
+            .entry("tcpKeepAliveInterval".to_string())
+            .or_insert_with(|| json!(15));
     }
 
     // TLS fragmentation: the entry hop dials the device socket directly, so it
@@ -98,7 +108,11 @@ fn build_entry_outbound(
             .unwrap_or("");
         let uses_tls = entry_spec.tls_enabled
             || entry_spec.reality_public_key.is_some()
-            || entry_spec.sni.as_deref().map(|s| !s.trim().is_empty()).unwrap_or(false)
+            || entry_spec
+                .sni
+                .as_deref()
+                .map(|s| !s.trim().is_empty())
+                .unwrap_or(false)
             || sec.eq_ignore_ascii_case("tls")
             || sec.eq_ignore_ascii_case("reality");
         if uses_tls {
@@ -160,10 +174,7 @@ pub fn build_xray_chain_config(
         outbounds.push(fragment_outbound(options));
     }
 
-    root.insert(
-        "outbounds".to_string(),
-        Value::Array(outbounds),
-    );
+    root.insert("outbounds".to_string(), Value::Array(outbounds));
     if !options.geo_files_available {
         strip_geo_rules_from_config(&mut root);
     }
@@ -210,13 +221,15 @@ pub fn build_singbox_chain_config(
         map.remove("detour");
     }
 
-    let mut exit_outbound =
-        build_proxy_outbound_with_tag(exit_spec, options, EXIT_TAG_SINGBOX);
+    let mut exit_outbound = build_proxy_outbound_with_tag(exit_spec, options, EXIT_TAG_SINGBOX);
     if !exit_outbound.is_object() {
         return Err("exit outbound is not a JSON object".to_string());
     }
     if let Some(map) = exit_outbound.as_object_mut() {
-        map.insert("tag".to_string(), Value::String(EXIT_TAG_SINGBOX.to_string()));
+        map.insert(
+            "tag".to_string(),
+            Value::String(EXIT_TAG_SINGBOX.to_string()),
+        );
         map.insert("detour".to_string(), Value::String(ENTRY_TAG.to_string()));
     }
 
@@ -262,7 +275,9 @@ mod tests {
 
     #[test]
     fn has_raw_json_detects_payloads() {
-        assert!(has_raw_json(&Some("[{\"protocol\":\"vless\"}]".to_string())));
+        assert!(has_raw_json(&Some(
+            "[{\"protocol\":\"vless\"}]".to_string()
+        )));
         assert!(!has_raw_json(&Some("   ".to_string())));
         assert!(!has_raw_json(&None));
     }

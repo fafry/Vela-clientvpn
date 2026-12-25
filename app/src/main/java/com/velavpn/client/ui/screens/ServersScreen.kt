@@ -471,6 +471,17 @@ fun ServersScreen(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
+                                val isRawNode = node.protocol.equals("RAW_XRAY", ignoreCase = true) ||
+                                    node.protocol.equals("RAW_SINGBOX", ignoreCase = true)
+                                if (isRawNode && !state.applyRoutingToRawJson) {
+                                    Text(
+                                        text = "Готовый JSON-профиль: правила маршрутизации Vela не применяются",
+                                        color = VelaAmber,
+                                        fontSize = 10.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                             Spacer(Modifier.width(8.dp))
                             ServerLatencyDot(node.latencyMs)

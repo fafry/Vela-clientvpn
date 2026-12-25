@@ -101,6 +101,9 @@ fun RoutingScreen(
     splitMode: SplitTunnelMode,
     splitPackages: Set<String>,
     installedApps: List<InstalledAppItem>,
+    applyRoutingToRawJson: Boolean = false,
+    isActiveNodeRawJson: Boolean = false,
+    onToggleApplyRoutingToRawJson: (Boolean) -> Unit = {},
     onSelectPreset: (RoutingPreset) -> Unit,
     onCountryCodeChange: (String) -> Unit,
     onAddRule: (pattern: String, matchType: RoutingMatchType, action: RoutingAction) -> Unit,
@@ -232,6 +235,60 @@ fun RoutingScreen(
                 contentPadding = PaddingValues(bottom = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                if (isActiveNodeRawJson && !applyRoutingToRawJson) {
+                    item(key = "raw_json_warning") {
+                        VelaCard(
+                            modifier = Modifier.fillMaxWidth(),
+                            cornerRadius = 18.dp,
+                            containerColor = VelaAmber.copy(alpha = 0.12f),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                        ) {
+                            Text(
+                                text = "Готовый JSON-профиль: правила маршрутизации Vela не применяются",
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    color = VelaAmber,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "Включите переключатель ниже, чтобы добавлять пресеты и свои правила поверх routing.rules / route.rules провайдера.",
+                                style = MaterialTheme.typography.bodySmall.copy(color = VelaMuted),
+                            )
+                        }
+                    }
+                }
+                item(key = "raw_json_overlay_toggle") {
+                    SettingsSectionCard(title = "Совместимость с raw JSON") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                Text(
+                                    text = "Применять правила Vela поверх raw JSON",
+                                    style = MaterialTheme.typography.bodyLarge.copy(
+                                        color = VelaText,
+                                        fontWeight = FontWeight.Medium,
+                                    ),
+                                )
+                                Text(
+                                    text = "Выключено по умолчанию, чтобы не ломать сложные конфиги провайдеров. При включении правила вставляются в начало таблицы.",
+                                    style = MaterialTheme.typography.bodySmall.copy(color = VelaMuted),
+                                )
+                            }
+                            Switch(
+                                checked = applyRoutingToRawJson,
+                                onCheckedChange = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onToggleApplyRoutingToRawJson(it)
+                                },
+                                colors = velaSwitchColors(),
+                            )
+                        }
+                    }
+                }
                 item {
                     SettingsSectionCard(title = "Профиль маршрутизации (vela:// · happ://)") {
                         Row(

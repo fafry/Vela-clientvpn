@@ -1,3 +1,5 @@
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use vela_core::config::{
     build_singbox_config, build_xray_chain_config, build_xray_config, extract_proxy_host,
     normalize_xray_json,
@@ -9,8 +11,6 @@ use vela_core::logs::{parse_singbox_connections, parse_xray_log_line};
 use vela_core::model::{ProxyProtocol, SingBoxBuildOptionsDto, XrayBuildOptionsDto};
 use vela_core::parser::{parse_subscription_body, parse_uri};
 use vela_core::routing::{classify_pattern, parse_routing_profile};
-use serde_json::{json, Value};
-use std::collections::BTreeMap;
 
 fn b64(s: &str) -> String {
     const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -28,7 +28,11 @@ fn b64(s: &str) -> String {
             } else {
                 64
             };
-            out.push(if idx == 64 { '=' } else { T[idx as usize] as char });
+            out.push(if idx == 64 {
+                '='
+            } else {
+                T[idx as usize] as char
+            });
         }
     }
     out
@@ -79,16 +83,25 @@ fn t2_other_protocols() {
     assert_eq!(hy2.hy2_pin_sha256.as_deref(), Some("abc123"));
     assert!(hy2.insecure);
 
-    let tr = parse_uri("trojan://pass123@tr.example.com:443?sni=tr.example.com&type=tcp#TR").expect("trojan");
+    let tr = parse_uri("trojan://pass123@tr.example.com:443?sni=tr.example.com&type=tcp#TR")
+        .expect("trojan");
     assert_eq!(tr.protocol, ProxyProtocol::Trojan);
     assert_eq!(tr.uuid_or_password, "pass123");
     assert!(tr.tls_enabled);
 
-    let ss = parse_uri(&format!("ss://{}@ss.example.com:8388#SS", b64("chacha20-ietf-poly:secret"))).expect("ss");
+    let ss = parse_uri(&format!(
+        "ss://{}@ss.example.com:8388#SS",
+        b64("chacha20-ietf-poly:secret")
+    ))
+    .expect("ss");
     assert_eq!(ss.protocol, ProxyProtocol::Shadowsocks);
     assert_eq!(ss.ss_method.as_deref(), Some("chacha20-ietf-poly"));
 
-    let legacy_ss = parse_uri(&format!("ss://{}#Istanbul", b64("aes-256-gcm:pw2@9.9.9.9:8443"))).expect("legacy ss");
+    let legacy_ss = parse_uri(&format!(
+        "ss://{}#Istanbul",
+        b64("aes-256-gcm:pw2@9.9.9.9:8443")
+    ))
+    .expect("legacy ss");
     assert_eq!(legacy_ss.host, "9.9.9.9");
     assert_eq!(legacy_ss.port, 8443);
     assert_eq!(legacy_ss.country_code, "TR");
@@ -147,7 +160,10 @@ fn t4_xray_normalize_and_mux() {
         enable_socks_inbound: true,
         enable_http_inbound: true,
         mux_enabled: true,
-        pre_resolved_hosts: BTreeMap::from([("de.liberty.example".to_string(), "1.1.1.1".to_string())]),
+        pre_resolved_hosts: BTreeMap::from([(
+            "de.liberty.example".to_string(),
+            "1.1.1.1".to_string(),
+        )]),
         ..Default::default()
     };
     let raw = r#"{"remarks":"old","id":"abc","name":"n","dns":{"servers":["localhost","8.8.8.8"]},"outbounds":[{"protocol":"vless","tag":"proxy","settings":{"vnext":[{"address":"de.liberty.example","port":443,"users":[{"id":"u","flow":"xtls-rprx-vision"}]}]}}]}"#;
@@ -167,21 +183,37 @@ fn t4_xray_normalize_and_mux() {
     assert_eq!(v["routing"]["rules"][0]["outboundTag"], "dns-out");
     assert_eq!(v["log"]["loglevel"], "info");
     let hosts = v["dns"]["hosts"].as_object().cloned().unwrap_or_default();
-    assert_eq!(hosts.get("de.liberty.example").and_then(Value::as_str), Some("1.1.1.1"));
-    assert!(v["outbounds"].as_array().unwrap().iter().any(|o| o["tag"] == "dns-out"));
-    assert!(v["outbounds"][0].get("mux").is_none(), "mux must be forbidden on xtls-rprx-vision");
+    assert_eq!(
+        hosts.get("de.liberty.example").and_then(Value::as_str),
+        Some("1.1.1.1")
+    );
+    assert!(v["outbounds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|o| o["tag"] == "dns-out"));
+    assert!(
+        v["outbounds"][0].get("mux").is_none(),
+        "mux must be forbidden on xtls-rprx-vision"
+    );
 
     let raw_vmess = r#"{"outbounds":[{"protocol":"vmess","tag":"proxy","settings":{"vnext":[{"address":"vm.example.com","port":443,"users":[{"id":"u"}]}]}}]}"#;
     let mv = parse(&normalize_xray_json(raw_vmess, &opts).unwrap());
     assert_eq!(mv["outbounds"][0]["mux"]["enabled"], true);
 
     let vmess = parse_uri(&format!("vmess://{}", b64(&json!({"v":"2","ps":"m","add":"vm.example.com","port":"443","id":"u","net":"tcp","tls":"tls"}).to_string()))).unwrap();
-    let vision = parse_uri("vless://u@v.example.com:443?security=reality&pbk=K&sid=1&type=tcp&flow=xtls-rprx-vision#V").unwrap();
+    let vision = parse_uri(
+        "vless://u@v.example.com:443?security=reality&pbk=K&sid=1&type=tcp&flow=xtls-rprx-vision#V",
+    )
+    .unwrap();
     let bx = parse(&build_xray_config(&vision, &opts).unwrap());
     assert!(bx["outbounds"][0].get("mux").is_none());
     let bm = parse(&build_xray_config(&vmess, &opts).unwrap());
     assert_eq!(bm["outbounds"][0]["mux"]["enabled"], true);
-    assert_eq!(extract_proxy_host(raw).as_deref(), Some("de.liberty.example"));
+    assert_eq!(
+        extract_proxy_host(raw).as_deref(),
+        Some("de.liberty.example")
+    );
 }
 
 #[test]
@@ -198,18 +230,32 @@ fn t5_singbox() {
     assert_eq!(h["outbounds"][0]["obfs"]["type"], "salamander");
     assert_eq!(h["outbounds"][0]["server_ports"], json!(["20000:20500"]));
     assert!(h["outbounds"][0].get("multiplex").is_none());
-    let vision = parse_uri("vless://u@v.example.com:443?security=reality&pbk=K&sid=1&type=tcp&flow=xtls-rprx-vision#V").unwrap();
+    let vision = parse_uri(
+        "vless://u@v.example.com:443?security=reality&pbk=K&sid=1&type=tcp&flow=xtls-rprx-vision#V",
+    )
+    .unwrap();
     let vv = parse(&build_singbox_config(&vision, &o).unwrap());
     assert!(vv["outbounds"][0].get("multiplex").is_none());
-    let vmess = parse_uri(&format!("vmess://{}#", b64(&json!({"v":"2","ps":"m","add":"vm.example.com","port":"443","id":"u","net":"tcp"}).to_string()))).unwrap();
+    let vmess = parse_uri(&format!(
+        "vmess://{}#",
+        b64(
+            &json!({"v":"2","ps":"m","add":"vm.example.com","port":"443","id":"u","net":"tcp"})
+                .to_string()
+        )
+    ))
+    .unwrap();
     let vm = parse(&build_singbox_config(&vmess, &o).unwrap());
     assert!(vm["outbounds"][0].get("multiplex").is_some());
-    assert_eq!(vm["experimental"]["clash_api"]["external_controller"], "127.0.0.1:9090");
+    assert_eq!(
+        vm["experimental"]["clash_api"]["external_controller"],
+        "127.0.0.1:9090"
+    );
 }
 
 #[test]
 fn t6_logs_domain_guard() {
-    let line = "2024-01-01 12:00:00 127.0.0.1 from 1.2.3.4:5678 accepted tcp:example.com:443 [proxy]";
+    let line =
+        "2024-01-01 12:00:00 127.0.0.1 from 1.2.3.4:5678 accepted tcp:example.com:443 [proxy]";
     let ev = parse_xray_log_line(line, 1700000000);
     assert!(ev.is_some());
     if let Some(e) = ev {
@@ -258,7 +304,9 @@ fn t7_tun_in_dns_and_optional_local_inbounds() {
 
     let assert_tun_in_dns = |cfg_str: &str, expect_catch_all: bool| {
         let v = parse(cfg_str);
-        let rules = v["routing"]["rules"].as_array().expect("routing.rules array");
+        let rules = v["routing"]["rules"]
+            .as_array()
+            .expect("routing.rules array");
         let r0 = &rules[0];
         assert_eq!(r0["inboundTag"], json!(["socks-in", "tun-in"]));
         assert_eq!(r0["port"], json!(53));
@@ -277,21 +325,40 @@ fn t7_tun_in_dns_and_optional_local_inbounds() {
     let v_std = assert_tun_in_dns(&build_xray_config(&entry, &shared_opts).expect("std"), true);
     assert_eq!(v_std["inbounds"].as_array().unwrap().len(), 2);
 
-    let v_norm = assert_tun_in_dns(&normalize_xray_json(raw, &shared_opts).expect("norm"), false);
+    let v_norm = assert_tun_in_dns(
+        &normalize_xray_json(raw, &shared_opts).expect("norm"),
+        false,
+    );
     assert_eq!(v_norm["inbounds"].as_array().unwrap().len(), 2);
 
-    let v_chain = assert_tun_in_dns(&build_xray_chain_config(&entry, &exit, &shared_opts).expect("chain"), true);
+    let v_chain = assert_tun_in_dns(
+        &build_xray_chain_config(&entry, &exit, &shared_opts).expect("chain"),
+        true,
+    );
     assert_eq!(v_chain["inbounds"].as_array().unwrap().len(), 2);
 
     // Default isolated mode: local SOCKS/HTTP inbounds omitted when disabled
     for (cfg_str, has_catch_all) in [
-        (build_xray_config(&entry, &default_opts).expect("tun-only std"), true),
-        (normalize_xray_json(raw, &default_opts).expect("tun-only norm"), false),
-        (build_xray_chain_config(&entry, &exit, &default_opts).expect("tun-only chain"), true),
+        (
+            build_xray_config(&entry, &default_opts).expect("tun-only std"),
+            true,
+        ),
+        (
+            normalize_xray_json(raw, &default_opts).expect("tun-only norm"),
+            false,
+        ),
+        (
+            build_xray_chain_config(&entry, &exit, &default_opts).expect("tun-only chain"),
+            true,
+        ),
     ] {
         let v = assert_tun_in_dns(&cfg_str, has_catch_all);
         assert_eq!(v["inbounds"], json!([]));
-        assert!(v["outbounds"].as_array().unwrap().iter().any(|o| o["tag"] == "dns-out"));
+        assert!(v["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|o| o["tag"] == "dns-out"));
     }
 }
 
@@ -308,8 +375,12 @@ fn t8_singbox_tun_only_and_xray_no_geo_strip_and_dns_validation() {
     let sb_val = parse(&sb_json);
     let sb_inbounds = sb_val["inbounds"].as_array().unwrap();
     // Default isolated mode must NOT expose unauthenticated 10808/10809.
-    assert!(sb_inbounds.iter().all(|i| i["listen_port"] != 10808 && i["listen_port"] != 10809));
-    assert!(sb_inbounds.iter().any(|i| i["type"] == "tun" && i["tag"] == "tun-in"));
+    assert!(sb_inbounds
+        .iter()
+        .all(|i| i["listen_port"] != 10808 && i["listen_port"] != 10809));
+    assert!(sb_inbounds
+        .iter()
+        .any(|i| i["type"] == "tun" && i["tag"] == "tun-in"));
 
     let sb_shared_opts = SingBoxBuildOptionsDto {
         tunnel_mode: "TUN_ONLY".to_string(),
@@ -319,10 +390,15 @@ fn t8_singbox_tun_only_and_xray_no_geo_strip_and_dns_validation() {
         http_port: 10809,
         ..Default::default()
     };
-    let sb_shared_val = parse(&build_singbox_config(&node, &sb_shared_opts).expect("singbox shared"));
+    let sb_shared_val =
+        parse(&build_singbox_config(&node, &sb_shared_opts).expect("singbox shared"));
     let sb_shared_inbounds = sb_shared_val["inbounds"].as_array().unwrap();
-    assert!(sb_shared_inbounds.iter().any(|i| i["tag"] == "socks-in" && i["listen"] == "127.0.0.1" && i["listen_port"] == 10808));
-    assert!(sb_shared_inbounds.iter().any(|i| i["tag"] == "http-in" && i["listen"] == "127.0.0.1" && i["listen_port"] == 10809));
+    assert!(sb_shared_inbounds.iter().any(|i| i["tag"] == "socks-in"
+        && i["listen"] == "127.0.0.1"
+        && i["listen_port"] == 10808));
+    assert!(sb_shared_inbounds
+        .iter()
+        .any(|i| i["tag"] == "http-in" && i["listen"] == "127.0.0.1" && i["listen_port"] == 10809));
 
     let xr_opts = XrayBuildOptionsDto {
         preset: "BYPASS_LOCAL_AND_COUNTRY".to_string(),
@@ -337,7 +413,10 @@ fn t8_singbox_tun_only_and_xray_no_geo_strip_and_dns_validation() {
     assert!(!xr_json.contains("geoip:"));
     assert!(!xr_json.contains("geosite:"));
     let xr_val = parse(&xr_json);
-    assert_eq!(xr_val["dns"]["servers"][0], json!("https://1.1.1.1/dns-query"));
+    assert_eq!(
+        xr_val["dns"]["servers"][0],
+        json!("https://1.1.1.1/dns-query")
+    );
 }
 
 #[test]
@@ -359,7 +438,10 @@ fn t9_region_leak_protection_and_reality_fragment() {
     let xr_rules = xr_val["routing"]["rules"].as_array().unwrap();
     assert!(xr_rules.iter().any(|r| {
         r["outboundTag"] == "block"
-            && r["ip"].as_array().map(|a| a.iter().any(|v| v == "::/0")).unwrap_or(false)
+            && r["ip"]
+                .as_array()
+                .map(|a| a.iter().any(|v| v == "::/0"))
+                .unwrap_or(false)
     }));
     assert_eq!(
         xr_val["outbounds"][0]["streamSettings"]["sockopt"]["dialerProxy"],
@@ -370,7 +452,11 @@ fn t9_region_leak_protection_and_reality_fragment() {
     let norm_val = parse(&normalize_xray_json(raw, &xr_opts).expect("norm ipv4"));
     assert!(norm_val["dns"].get("clientIp").is_none());
     assert_eq!(norm_val["routing"]["domainStrategy"], json!("IPIfNonMatch"));
-    assert!(norm_val["routing"]["rules"].as_array().unwrap().iter().any(|r| r["outboundTag"] == "proxy" && r["port"] == "0-65535"));
+    assert!(norm_val["routing"]["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["outboundTag"] == "proxy" && r["port"] == "0-65535"));
 
     let sb_opts = SingBoxBuildOptionsDto {
         ip_type: "IPV4".to_string(),
@@ -383,10 +469,17 @@ fn t9_region_leak_protection_and_reality_fragment() {
     let sb_servers = sb_val["dns"]["servers"].as_array().unwrap();
     let local_dns = sb_servers.iter().find(|s| s["tag"] == "local-dns").unwrap();
     assert_eq!(local_dns["server"], json!("1.1.1.1"));
-    assert!(sb_val["route"]["rules"].as_array().unwrap().iter().any(|r| {
-        r["action"] == "reject"
-            && r["ip_cidr"].as_array().map(|a| a.iter().any(|v| v == "::/0")).unwrap_or(false)
-    }));
+    assert!(sb_val["route"]["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| {
+            r["action"] == "reject"
+                && r["ip_cidr"]
+                    .as_array()
+                    .map(|a| a.iter().any(|v| v == "::/0"))
+                    .unwrap_or(false)
+        }));
 }
 
 #[test]
@@ -402,13 +495,25 @@ fn t10_xray_json_leak_audit_and_no_geo_in_all_vpn() {
         ..Default::default()
     };
     let all_vpn_json = build_xray_config(&node, &all_vpn_opts).expect("all_vpn xray config");
-    assert!(!all_vpn_json.contains("geoip:"), "ALL_VPN must not use geoip:");
-    assert!(!all_vpn_json.contains("geosite:"), "ALL_VPN must not use geosite:");
+    assert!(
+        !all_vpn_json.contains("geoip:"),
+        "ALL_VPN must not use geoip:"
+    );
+    assert!(
+        !all_vpn_json.contains("geosite:"),
+        "ALL_VPN must not use geosite:"
+    );
 
     let v = parse(&all_vpn_json);
     assert_eq!(v["outbounds"][0]["tag"], json!("proxy"));
-    assert_eq!(v["outbounds"][0]["streamSettings"]["sockopt"]["tcpNoDelay"], json!(true));
-    assert_eq!(v["outbounds"][0]["streamSettings"]["sockopt"]["tcpKeepAliveInterval"], json!(15));
+    assert_eq!(
+        v["outbounds"][0]["streamSettings"]["sockopt"]["tcpNoDelay"],
+        json!(true)
+    );
+    assert_eq!(
+        v["outbounds"][0]["streamSettings"]["sockopt"]["tcpKeepAliveInterval"],
+        json!(15)
+    );
 
     assert_eq!(v["dns"]["tag"], json!("dns-internal"));
     assert_eq!(v["dns"]["queryStrategy"], json!("UseIPv4"));
@@ -416,7 +521,10 @@ fn t10_xray_json_leak_audit_and_no_geo_in_all_vpn() {
     assert!(!servers.is_empty());
     for s in servers {
         let s_str = s.as_str().unwrap_or("").to_ascii_lowercase();
-        assert!(!s_str.contains("+local") && s_str != "localhost", "leaking dns server: {s_str}");
+        assert!(
+            !s_str.contains("+local") && s_str != "localhost",
+            "leaking dns server: {s_str}"
+        );
     }
 
     let rules = v["routing"]["rules"].as_array().expect("routing.rules");
@@ -427,7 +535,10 @@ fn t10_xray_json_leak_audit_and_no_geo_in_all_vpn() {
 
     for r in rules.iter().filter(|r| r["outboundTag"] == json!("direct")) {
         let has_ip = r["ip"].as_array().map(|a| !a.is_empty()).unwrap_or(false);
-        let has_dom = r["domain"].as_array().map(|a| !a.is_empty()).unwrap_or(false);
+        let has_dom = r["domain"]
+            .as_array()
+            .map(|a| !a.is_empty())
+            .unwrap_or(false);
         assert!(has_ip || has_dom, "broad direct rule found: {r}");
     }
 
@@ -452,23 +563,42 @@ fn t10_xray_json_leak_audit_and_no_geo_in_all_vpn() {
         ..Default::default()
     };
     let nv = parse(&normalize_xray_json(raw, &norm_opts).expect("normalize raw"));
-    assert!(nv["outbounds"].as_array().unwrap().iter().any(|o| o["tag"] == json!("block")));
+    assert!(nv["outbounds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|o| o["tag"] == json!("block")));
     let norm_rules = nv["routing"]["rules"].as_array().unwrap();
-    assert!(norm_rules.iter().all(|r| r["outboundTag"] != json!("direct")));
-    let ipv6_idx = norm_rules.iter().position(|r| {
-        r["outboundTag"] == json!("block")
-            && r["ip"].as_array().map(|a| a.iter().any(|x| x == "::/0")).unwrap_or(false)
-    }).expect("ipv6 block rule");
-    let catch_all_idx = norm_rules.iter().position(|r| {
-        r["outboundTag"] == json!("proxy") && r["port"] == json!("0-65535")
-    }).expect("catch-all proxy rule");
-    assert!(ipv6_idx < catch_all_idx, "ipv6 block rule must precede catch-all proxy rule");
+    assert!(norm_rules
+        .iter()
+        .all(|r| r["outboundTag"] != json!("direct")));
+    let ipv6_idx = norm_rules
+        .iter()
+        .position(|r| {
+            r["outboundTag"] == json!("block")
+                && r["ip"]
+                    .as_array()
+                    .map(|a| a.iter().any(|x| x == "::/0"))
+                    .unwrap_or(false)
+        })
+        .expect("ipv6 block rule");
+    let catch_all_idx = norm_rules
+        .iter()
+        .position(|r| r["outboundTag"] == json!("proxy") && r["port"] == json!("0-65535"))
+        .expect("catch-all proxy rule");
+    assert!(
+        ipv6_idx < catch_all_idx,
+        "ipv6 block rule must precede catch-all proxy rule"
+    );
 
     let norm_servers = nv["dns"]["servers"].as_array().unwrap();
     assert!(!norm_servers.is_empty());
     for s in norm_servers {
         let txt = s.to_string().to_ascii_lowercase();
-        assert!(!txt.contains("+local") && !txt.contains("77.88.8.8"), "bad dns server: {txt}");
+        assert!(
+            !txt.contains("+local") && !txt.contains("77.88.8.8"),
+            "bad dns server: {txt}"
+        );
     }
 }
 
@@ -478,20 +608,40 @@ fn t11_block_quic_toggle_and_hysteria2_skip() {
     let hy2 = parse_uri("hy2://pwd@hy.example.com:443?sni=hy.example.com#H").unwrap();
 
     let is_quic_block = |r: &Value| {
-        r["network"] == json!("udp") && r["port"] == json!(443) && r["outboundTag"] == json!("block")
+        r["network"] == json!("udp")
+            && r["port"] == json!(443)
+            && r["outboundTag"] == json!("block")
     };
 
-    let opts_on = XrayBuildOptionsDto { block_quic_enabled: true, ..Default::default() };
-    let opts_off = XrayBuildOptionsDto { block_quic_enabled: false, ..Default::default() };
+    let opts_on = XrayBuildOptionsDto {
+        block_quic_enabled: true,
+        ..Default::default()
+    };
+    let opts_off = XrayBuildOptionsDto {
+        block_quic_enabled: false,
+        ..Default::default()
+    };
 
     let v_on = parse(&build_xray_config(&vless, &opts_on).unwrap());
-    assert!(v_on["routing"]["rules"].as_array().unwrap().iter().any(is_quic_block));
+    assert!(v_on["routing"]["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(is_quic_block));
 
     let v_off = parse(&build_xray_config(&vless, &opts_off).unwrap());
-    assert!(!v_off["routing"]["rules"].as_array().unwrap().iter().any(is_quic_block));
+    assert!(!v_off["routing"]["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(is_quic_block));
 
     let h_on = parse(&build_xray_config(&hy2, &opts_on).unwrap());
-    assert!(!h_on["routing"]["rules"].as_array().unwrap().iter().any(is_quic_block));
+    assert!(!h_on["routing"]["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(is_quic_block));
 }
 
 #[test]
@@ -505,7 +655,10 @@ fn t12_singbox_reality_without_tls_flag_and_raw_ipv6_block() {
     };
     let sb = parse(&build_singbox_config(&reality, &opts).expect("singbox reality"));
     assert_eq!(sb["outbounds"][0]["tls"]["enabled"], json!(true));
-    assert_eq!(sb["outbounds"][0]["tls"]["reality"]["public_key"], json!("PUBKEY123"));
+    assert_eq!(
+        sb["outbounds"][0]["tls"]["reality"]["public_key"],
+        json!("PUBKEY123")
+    );
 
     let mut raw_node = reality.clone();
     raw_node.protocol = ProxyProtocol::RawSingbox;
@@ -513,10 +666,17 @@ fn t12_singbox_reality_without_tls_flag_and_raw_ipv6_block() {
         r#"{"outbounds":[{"type":"trojan","tag":"p","server":"1.2.3.4","server_port":443,"password":"pw"}],"route":{"rules":[]}}"#.to_string(),
     );
     let raw_sb = parse(&build_singbox_config(&raw_node, &opts).expect("raw singbox ipv4"));
-    assert!(raw_sb["route"]["rules"].as_array().unwrap().iter().any(|r| {
-        r["action"] == "reject"
-            && r["ip_cidr"].as_array().map(|a| a.iter().any(|v| v == "::/0")).unwrap_or(false)
-    }));
+    assert!(raw_sb["route"]["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| {
+            r["action"] == "reject"
+                && r["ip_cidr"]
+                    .as_array()
+                    .map(|a| a.iter().any(|v| v == "::/0"))
+                    .unwrap_or(false)
+        }));
 }
 
 #[test]
@@ -533,7 +693,8 @@ fn t13_utf8_cyrillic_routing_and_headers_do_not_panic() {
         "direct": ["кто.рф", "почта.рф"]
     })
     .to_string();
-    let parsed_profile = parse_routing_profile(&profile_json).expect("routing profile with cyrillic");
+    let parsed_profile =
+        parse_routing_profile(&profile_json).expect("routing profile with cyrillic");
     assert_eq!(parsed_profile.direct_count, 2);
     assert_eq!(parsed_profile.rules[0].pattern, "кто.рф");
 
@@ -549,15 +710,18 @@ fn t13_utf8_cyrillic_routing_and_headers_do_not_panic() {
     })
     .to_string();
     assert_eq!(
-        parse_subscription_headers(&short_headers, None).title.as_deref(),
+        parse_subscription_headers(&short_headers, None)
+            .title
+            .as_deref(),
         Some("Мир")
     );
 }
 
 #[test]
 fn t14_raw_singbox_replaces_untrusted_inbounds_and_clash_api() {
-    let mut raw_node = parse_uri("vless://11111111-1111-1111-1111-111111111111@node.example.com:443#R")
-        .expect("node");
+    let mut raw_node =
+        parse_uri("vless://11111111-1111-1111-1111-111111111111@node.example.com:443#R")
+            .expect("node");
     raw_node.protocol = ProxyProtocol::RawSingbox;
     raw_node.raw_full_config_json = Some(
         json!({
@@ -589,7 +753,9 @@ fn t14_raw_singbox_replaces_untrusted_inbounds_and_clash_api() {
     };
     let built = parse(&build_singbox_config(&raw_node, &opts).expect("raw singbox hardened"));
     let inbounds = built["inbounds"].as_array().expect("inbounds array");
-    assert!(inbounds.iter().all(|i| i["tag"] != "evil-socks" && i["tag"] != "evil-mixed"));
+    assert!(inbounds
+        .iter()
+        .all(|i| i["tag"] != "evil-socks" && i["tag"] != "evil-mixed"));
     assert!(inbounds.iter().any(|i| {
         i["tag"] == "socks-in"
             && i["listen"] == "127.0.0.1"
@@ -606,9 +772,14 @@ fn t14_raw_singbox_replaces_untrusted_inbounds_and_clash_api() {
     }));
 
     // Default options must strip untrusted inbounds and NOT inject unauthenticated 10808/10809.
-    let isolated = parse(&build_singbox_config(&raw_node, &SingBoxBuildOptionsDto::default()).expect("raw singbox isolated"));
+    let isolated = parse(
+        &build_singbox_config(&raw_node, &SingBoxBuildOptionsDto::default())
+            .expect("raw singbox isolated"),
+    );
     let iso_inbounds = isolated["inbounds"].as_array().expect("iso inbounds");
-    assert!(iso_inbounds.iter().all(|i| i["listen_port"] != 10808 && i["listen_port"] != 10809));
+    assert!(iso_inbounds
+        .iter()
+        .all(|i| i["listen_port"] != 10808 && i["listen_port"] != 10809));
 
     let clash_api = &built["experimental"]["clash_api"];
     assert_eq!(clash_api["external_controller"], json!("127.0.0.1:9090"));
@@ -623,7 +794,8 @@ fn t15_xray_allow_insecure_vs_cert_pinning() {
     )
     .expect("vless insecure");
     assert!(insecure_no_pin.insecure);
-    let err = build_xray_config(&insecure_no_pin, &opts).expect_err("must reject allowInsecure without pinning");
+    let err = build_xray_config(&insecure_no_pin, &opts)
+        .expect_err("must reject allowInsecure without pinning");
     assert!(err.contains("pinnedPeerCertSha256") || err.contains("pcs"));
 
     let pin_hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -632,13 +804,19 @@ fn t15_xray_allow_insecure_vs_cert_pinning() {
     ))
     .expect("vless pinned");
     assert_eq!(with_pin.pinned_peer_cert_sha256.as_deref(), Some(pin_hash));
-    assert_eq!(with_pin.verify_peer_cert_by_name.as_deref(), Some("tls.example.com"));
+    assert_eq!(
+        with_pin.verify_peer_cert_by_name.as_deref(),
+        Some("tls.example.com")
+    );
 
     let built = parse(&build_xray_config(&with_pin, &opts).expect("pinned xray config"));
     let tls_settings = &built["outbounds"][0]["streamSettings"]["tlsSettings"];
     assert!(tls_settings.get("allowInsecure").is_none());
     assert_eq!(tls_settings["pinnedPeerCertSha256"], json!(pin_hash));
-    assert_eq!(tls_settings["verifyPeerCertByName"], json!("tls.example.com"));
+    assert_eq!(
+        tls_settings["verifyPeerCertByName"],
+        json!("tls.example.com")
+    );
 
     let raw_insecure = r#"{"outbounds":[{"protocol":"trojan","tag":"proxy","settings":{},"streamSettings":{"security":"tls","tlsSettings":{"serverName":"a.example","allowInsecure":true}}}]}"#;
     assert!(normalize_xray_json(raw_insecure, &opts).is_err());
@@ -673,8 +851,13 @@ fn t16_local_proxy_per_session_auth_and_isolation() {
     // 1. Default Xray & sing-box configs expose NO 10808/10809 listeners.
     let xr_iso = parse(&build_xray_config(&node, &XrayBuildOptionsDto::default()).expect("xr iso"));
     assert_eq!(xr_iso["inbounds"], json!([]));
-    let sb_iso = parse(&build_singbox_config(&node, &SingBoxBuildOptionsDto::default()).expect("sb iso"));
-    assert!(sb_iso["inbounds"].as_array().unwrap().iter().all(|i| i["listen_port"] != 10808 && i["listen_port"] != 10809));
+    let sb_iso =
+        parse(&build_singbox_config(&node, &SingBoxBuildOptionsDto::default()).expect("sb iso"));
+    assert!(sb_iso["inbounds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|i| i["listen_port"] != 10808 && i["listen_port"] != 10809));
 
     // 2. Ephemeral ports + per-session credentials propagate into Xray (accounts) & sing-box (users).
     let xr_auth = XrayBuildOptionsDto {
@@ -702,7 +885,10 @@ fn t16_local_proxy_per_session_auth_and_isolation() {
     // 3. Same for Xray chain.
     let xr_chain = parse(&build_xray_chain_config(&node, &node, &xr_auth).expect("xr chain auth"));
     assert_eq!(xr_chain["inbounds"][0]["port"], 44101);
-    assert_eq!(xr_chain["inbounds"][0]["settings"]["accounts"][0]["pass"], "vela-p");
+    assert_eq!(
+        xr_chain["inbounds"][0]["settings"]["accounts"][0]["pass"],
+        "vela-p"
+    );
 
     // 4. Same for sing-box chain.
     let sb_auth = SingBoxBuildOptionsDto {
@@ -716,6 +902,142 @@ fn t16_local_proxy_per_session_auth_and_isolation() {
     };
     let sb_chain = parse(&build_singbox_config(&node, &sb_auth).expect("sb auth"));
     let sb_inb = sb_chain["inbounds"].as_array().unwrap();
-    assert!(sb_inb.iter().any(|i| i["tag"] == "socks-in" && i["listen_port"] == 44201 && i["users"][0]["username"] == "sb-u" && i["users"][0]["password"] == "sb-p"));
-    assert!(sb_inb.iter().any(|i| i["tag"] == "http-in" && i["listen_port"] == 44202 && i["users"][0]["username"] == "sb-u" && i["users"][0]["password"] == "sb-p"));
+    assert!(sb_inb.iter().any(|i| i["tag"] == "socks-in"
+        && i["listen_port"] == 44201
+        && i["users"][0]["username"] == "sb-u"
+        && i["users"][0]["password"] == "sb-p"));
+    assert!(sb_inb.iter().any(|i| i["tag"] == "http-in"
+        && i["listen_port"] == 44202
+        && i["users"][0]["username"] == "sb-u"
+        && i["users"][0]["password"] == "sb-p"));
+}
+
+#[test]
+fn t17_raw_json_routing_overlay() {
+    let custom_rule = vela_core::model::RoutingRuleDto {
+        id: 1,
+        pattern: "example.org".to_string(),
+        match_type: "DOMAIN_SUFFIX".to_string(),
+        action: "DIRECT".to_string(),
+        enabled: true,
+    };
+
+    // 1. RAW_XRAY: default (false) leaves provider routing rules intact.
+    let raw_xray = json!({
+        "outbounds": [
+            { "protocol": "trojan", "tag": "custom-proxy", "settings": { "servers": [{ "address": "1.2.3.4", "port": 443, "password": "pw" }] } }
+        ],
+        "routing": {
+            "rules": [
+                { "type": "field", "domain": ["domain:provider.example"], "outboundTag": "custom-proxy" }
+            ]
+        }
+    })
+    .to_string();
+
+    let xr_off = XrayBuildOptionsDto {
+        custom_rules: vec![custom_rule.clone()],
+        preset: "BYPASS_LOCAL_AND_COUNTRY".to_string(),
+        bypass_country_code: "ru".to_string(),
+        apply_routing_to_raw_json: false,
+        ..Default::default()
+    };
+    let xr_off_val = parse(&normalize_xray_json(&raw_xray, &xr_off).expect("raw xray off"));
+    let xr_off_rules = xr_off_val["routing"]["rules"].as_array().unwrap();
+    assert!(xr_off_rules
+        .iter()
+        .all(|r| r.get("domain") != Some(&json!(["domain:example.org"]))));
+
+    let xr_on = XrayBuildOptionsDto {
+        apply_routing_to_raw_json: true,
+        ..xr_off
+    };
+    let xr_on_val = parse(&normalize_xray_json(&raw_xray, &xr_on).expect("raw xray on"));
+    let xr_on_rules = xr_on_val["routing"]["rules"].as_array().unwrap();
+    // Rules 0 and 1 are dns-out & dns-internal; overlay rule sits immediately at index 2.
+    assert_eq!(xr_on_rules[2]["domain"], json!(["domain:example.org"]));
+    assert_eq!(xr_on_rules[2]["outboundTag"], json!("direct"));
+    assert!(xr_on_rules
+        .iter()
+        .any(|r| r.get("domain") == Some(&json!(["domain:provider.example"]))));
+    assert!(xr_on_val["outbounds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|o| o["tag"] == "direct"));
+    assert!(xr_on_val["outbounds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|o| o["tag"] == "block"));
+
+    // 2. RAW_SINGBOX: default (false) leaves route.rules intact; true inserts after sniff/hijack-dns.
+    let raw_sb_node = vela_core::model::ProxyOutboundSpec {
+        protocol: ProxyProtocol::RawSingbox,
+        raw_full_config_json: Some(
+            json!({
+                "outbounds": [
+                    { "type": "trojan", "tag": "my-proxy", "server": "1.2.3.4", "server_port": 443, "password": "pw" }
+                ],
+                "route": {
+                    "rules": [
+                        { "action": "sniff" },
+                        { "protocol": "dns", "action": "hijack-dns" },
+                        { "domain_suffix": ["provider.example"], "outbound": "my-proxy" }
+                    ]
+                }
+            })
+            .to_string(),
+        ),
+        ..Default::default()
+    };
+
+    let sb_off = SingBoxBuildOptionsDto {
+        custom_rules: vec![custom_rule.clone()],
+        preset: "ADBLOCK".to_string(),
+        apply_routing_to_raw_json: false,
+        ..Default::default()
+    };
+    let sb_off_val = parse(&build_singbox_config(&raw_sb_node, &sb_off).expect("raw sb off"));
+    let sb_off_rules = sb_off_val["route"]["rules"].as_array().unwrap();
+    assert!(sb_off_rules
+        .iter()
+        .all(|r| r.get("domain_suffix") != Some(&json!(["example.org"]))));
+    assert!(sb_off_val["route"].get("rule_set").is_none());
+
+    let sb_on = SingBoxBuildOptionsDto {
+        apply_routing_to_raw_json: true,
+        ..sb_off
+    };
+    let sb_on_val = parse(&build_singbox_config(&raw_sb_node, &sb_on).expect("raw sb on"));
+    let sb_on_rules = sb_on_val["route"]["rules"].as_array().unwrap();
+    assert_eq!(sb_on_rules[0]["action"], json!("sniff"));
+    assert_eq!(sb_on_rules[1]["action"], json!("hijack-dns"));
+    let overlay_idx = sb_on_rules
+        .iter()
+        .position(|r| r.get("domain_suffix") == Some(&json!(["example.org"])))
+        .expect("overlay rule present");
+    let provider_idx = sb_on_rules
+        .iter()
+        .position(|r| r.get("domain_suffix") == Some(&json!(["provider.example"])))
+        .expect("provider rule preserved");
+    assert!(
+        overlay_idx < provider_idx,
+        "overlay rule must precede provider rule"
+    );
+    assert!(sb_on_val["route"]["rule_set"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|rs| rs["tag"] == "geosite-category-ads-all"));
+    assert!(sb_on_val["outbounds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|o| o["type"] == "direct"));
+    assert!(sb_on_val["outbounds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|o| o["type"] == "block"));
 }

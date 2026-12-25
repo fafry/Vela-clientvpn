@@ -64,7 +64,11 @@ fn read_arg(env: &mut JNIEnv, arg: &JString) -> String {
 /// Same as [`read_arg`] but yields `None` for null / blank input.
 fn read_optional_arg(env: &mut JNIEnv, arg: &JString) -> Option<String> {
     let value = read_arg(env, arg);
-    if value.trim().is_empty() { None } else { Some(value) }
+    if value.trim().is_empty() {
+        None
+    } else {
+        Some(value)
+    }
 }
 
 fn to_jstring(env: &mut JNIEnv, response: String) -> jstring {
@@ -95,7 +99,10 @@ pub extern "system" fn Java_com_velavpn_client_core_nativebridge_RustCoreBridge_
     let headers_str = read_arg(&mut env, &headers_json);
     let fallback_opt = read_optional_arg(&mut env, &fallback_title);
     let response = envelope_guard(|| {
-        Ok::<_, String>(parse_subscription_headers(&headers_str, fallback_opt.as_deref()))
+        Ok::<_, String>(parse_subscription_headers(
+            &headers_str,
+            fallback_opt.as_deref(),
+        ))
     });
     to_jstring(&mut env, response)
 }
@@ -164,8 +171,8 @@ pub extern "system" fn Java_com_velavpn_client_core_nativebridge_RustCoreBridge_
     let node_raw = read_arg(&mut env, &node_json);
     let options_raw = read_arg(&mut env, &options_json);
     let response = envelope_guard(|| {
-        let spec: ProxyOutboundSpec = serde_json::from_str(&node_raw)
-            .map_err(|e| format!("invalid node json: {}", e))?;
+        let spec: ProxyOutboundSpec =
+            serde_json::from_str(&node_raw).map_err(|e| format!("invalid node json: {}", e))?;
         let opts: XrayBuildOptionsDto = if options_raw.trim().is_empty() {
             Default::default()
         } else {
@@ -187,8 +194,8 @@ pub extern "system" fn Java_com_velavpn_client_core_nativebridge_RustCoreBridge_
     let node_raw = read_arg(&mut env, &node_json);
     let options_raw = read_arg(&mut env, &options_json);
     let response = envelope_guard(|| {
-        let spec: ProxyOutboundSpec = serde_json::from_str(&node_raw)
-            .map_err(|e| format!("invalid node json: {}", e))?;
+        let spec: ProxyOutboundSpec =
+            serde_json::from_str(&node_raw).map_err(|e| format!("invalid node json: {}", e))?;
         let opts: SingBoxBuildOptionsDto = if options_raw.trim().is_empty() {
             Default::default()
         } else {
@@ -208,9 +215,7 @@ pub extern "system" fn Java_com_velavpn_client_core_nativebridge_RustCoreBridge_
     timestamp_ms: jlong,
 ) -> jstring {
     let line_str = read_arg(&mut env, &line);
-    let response = envelope_guard(|| {
-        Ok::<_, String>(parse_xray_log_line(&line_str, timestamp_ms))
-    });
+    let response = envelope_guard(|| Ok::<_, String>(parse_xray_log_line(&line_str, timestamp_ms)));
     to_jstring(&mut env, response)
 }
 
@@ -222,9 +227,8 @@ pub extern "system" fn Java_com_velavpn_client_core_nativebridge_RustCoreBridge_
     timestamp_ms: jlong,
 ) -> jstring {
     let json_str = read_arg(&mut env, &json);
-    let response = envelope_guard(|| {
-        Ok::<_, String>(parse_singbox_connections(&json_str, timestamp_ms))
-    });
+    let response =
+        envelope_guard(|| Ok::<_, String>(parse_singbox_connections(&json_str, timestamp_ms)));
     to_jstring(&mut env, response)
 }
 

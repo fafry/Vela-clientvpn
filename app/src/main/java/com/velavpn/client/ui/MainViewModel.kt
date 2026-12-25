@@ -30,6 +30,11 @@ import com.velavpn.client.core.backup.VelaBackupDto
 import com.velavpn.client.core.connections.ConnectionEvent
 import com.velavpn.client.core.connections.ConnectionTracker
 import com.velavpn.client.core.connections.SingBoxConnectionsPoller
+import com.velavpn.client.core.update.AvailableUpdate
+import com.velavpn.client.core.update.UpdateCheckResult
+import com.velavpn.client.core.update.UpdateChecker
+import com.velavpn.client.core.update.UpdateDownloadState
+import com.velavpn.client.core.update.UpdateDownloader
 import com.velavpn.client.core.subscription.ProxyOutboundSpec
 import com.velavpn.client.core.subscription.SubscriptionRepository
 import com.velavpn.client.core.subscription.SubscriptionSyncWorker
@@ -109,6 +114,12 @@ data class MainUiState(
     val blockQuicEnabled: Boolean = false,
     val localProxyShareEnabled: Boolean = false,
     val killSwitchEnabled: Boolean = false,
+    val applyRoutingToRawJson: Boolean = false,
+    val autoCheckUpdatesEnabled: Boolean = true,
+    val availableUpdate: AvailableUpdate? = null,
+    val isCheckingUpdate: Boolean = false,
+    val updateDownloadState: UpdateDownloadState = UpdateDownloadState.Idle,
+    val updateStatusMessage: String? = null,
     val routingRules: ImmutableList<RoutingRuleEntity> = persistentListOf(),
     val routingPreset: RoutingPreset = RoutingPreset.ALL_VPN,
     val bypassCountryCode: String = "ru",
@@ -190,6 +201,12 @@ private data class LocalPrefsUiState(
     val blockQuicEnabled: Boolean = false,
     val localProxyShareEnabled: Boolean = false,
     val killSwitchEnabled: Boolean = false,
+    val applyRoutingToRawJson: Boolean = false,
+    val autoCheckUpdatesEnabled: Boolean = true,
+    val availableUpdate: AvailableUpdate? = null,
+    val isCheckingUpdate: Boolean = false,
+    val updateDownloadState: UpdateDownloadState = UpdateDownloadState.Idle,
+    val updateStatusMessage: String? = null,
     val routingPreset: RoutingPreset = RoutingPreset.ALL_VPN,
     val bypassCountryCode: String = "ru",
     val splitTunnelMode: SplitTunnelMode = SplitTunnelMode.EXCLUDE_SELECTED,
@@ -251,6 +268,8 @@ class MainViewModel @Inject constructor(
     private val ruleSetManager: RuleSetManager,
     private val xrayAssetManager: XrayAssetManager,
     private val connectionsPoller: SingBoxConnectionsPoller,
+    private val updateChecker: UpdateChecker,
+    private val updateDownloader: UpdateDownloader,
     private val json: Json,
 ) : ViewModel() {
 
@@ -259,6 +278,7 @@ class MainViewModel @Inject constructor(
     val connectionsGrouped: StateFlow<Boolean> = ConnectionTracker.groupByDomain
 
     private var lastAutoPingMs: Long = 0L
+    private var updateDownloadJob: kotlinx.coroutines.Job? = null
 
     private val localPrefs = MutableStateFlow(
         LocalPrefsUiState(
@@ -300,6 +320,8 @@ class MainViewModel @Inject constructor(
             blockQuicEnabled = prefsStore.blockQuicEnabled,
             localProxyShareEnabled = prefsStore.localProxyShareEnabled,
             killSwitchEnabled = prefsStore.killSwitchEnabled,
+            applyRoutingToRawJson = prefsStore.applyRoutingToRawJson,
+            autoCheckUpdatesEnabled = prefsStore.autoCheckUpdatesEnabled,
             geoAssetsUpdatedAtMs = prefsStore.geoAssetsUpdatedAtMs,
             geoSource = prefsStore.geoSource,
             customGeoIpUrl = prefsStore.customGeoIpUrl,
@@ -352,6 +374,12 @@ class MainViewModel @Inject constructor(
             blockQuicEnabled = local.blockQuicEnabled,
             localProxyShareEnabled = local.localProxyShareEnabled,
             killSwitchEnabled = local.killSwitchEnabled,
+            applyRoutingToRawJson = local.applyRoutingToRawJson,
+            autoCheckUpdatesEnabled = local.autoCheckUpdatesEnabled,
+            availableUpdate = local.availableUpdate,
+            isCheckingUpdate = local.isCheckingUpdate,
+            updateDownloadState = local.updateDownloadState,
+            updateStatusMessage = local.updateStatusMessage,
             routingRules = rules.toImmutableList(),
             routingPreset = local.routingPreset,
             bypassCountryCode = local.bypassCountryCode,
@@ -416,6 +444,9 @@ class MainViewModel @Inject constructor(
         viewModelScope.launch {
             if (prefsStore.autoUpdateOnStart) {
                 repo.refreshAllSubscriptions()
+            }
+            if (updateChecker.shouldAutoCheck()) {
+                checkForUpdates(force = false, silent = true)
             }
             if (prefsStore.autoConnectOnStart) {
                 VpnIpcBridge.hydrateFromPersistedState(appContext)
@@ -896,6 +927,150 @@ class MainViewModel @Inject constructor(
         localPrefs.update { it.copy(routingPreset = preset) }
     }
 
+    fun setApplyRoutingToRawJson(enabled: Boolean) {
+        prefsStore.applyRoutingToRawJson = enabled
+        localPrefs.update { it.copy(applyRoutingToRawJson = enabled) }
+    }
+
+    fun setAutoCheckUpdatesEnabled(enabled: Boolean) {
+        prefsStore.autoCheckUpdatesEnabled = enabled
+        localPrefs.update { it.copy(autoCheckUpdatesEnabled = enabled) }
+    }
+
+    fun checkForUpdates(force: Boolean = true, silent: Boolean = false) {
+        if (localPrefs.value.isCheckingUpdate) return
+        viewModelScope.launch {
+            localPrefs.update {
+                it.copy(
+                    isCheckingUpdate = true,
+                    updateStatusMessage = if (silent) it.updateStatusMessage else "Проверка обновлений...",
+                )
+            }
+            when (val res = updateChecker.checkForUpdates(force = force)) {
+                is UpdateCheckResult.UpdateAvailable -> {
+                    localPrefs.update {
+                        it.copy(
+                            isCheckingUpdate = false,
+                            availableUpdate = res.update,
+                            updateStatusMessage = "Доступна Vela v${res.update.version}",
+                        )
+                    }
+                }
+                UpdateCheckResult.UpToDate -> {
+                    localPrefs.update {
+                        it.copy(
+                            isCheckingUpdate = false,
+                            availableUpdate = null,
+                            updateStatusMessage = if (silent) it.updateStatusMessage else "Установлена актуальная версия",
+                        )
+                    }
+                }
+                UpdateCheckResult.NotModified -> {
+                    localPrefs.update {
+                        it.copy(
+                            isCheckingUpdate = false,
+                            updateStatusMessage = if (silent) it.updateStatusMessage else "Новых релизов нет",
+                        )
+                    }
+                }
+                is UpdateCheckResult.Error -> {
+                    localPrefs.update {
+                        it.copy(
+                            isCheckingUpdate = false,
+                            updateStatusMessage = if (silent) it.updateStatusMessage else "Ошибка проверки: ${res.message}",
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun dismissAvailableUpdate() {
+        localPrefs.update { it.copy(availableUpdate = null, updateDownloadState = UpdateDownloadState.Idle) }
+    }
+
+    fun downloadAndInstallUpdate(update: AvailableUpdate) {
+        updateDownloadJob?.cancel()
+        updateDownloadJob = viewModelScope.launch {
+            localPrefs.update {
+                it.copy(
+                    updateDownloadState = UpdateDownloadState.Downloading(0L, update.apkSizeBytes, "Подготовка..."),
+                    updateStatusMessage = null,
+                )
+            }
+            val res = updateDownloader.downloadAndVerify(
+                update = update,
+                cacheDir = appContext.cacheDir,
+                onProgress = { downloaded, total, label ->
+                    localPrefs.update {
+                        it.copy(
+                            updateDownloadState = UpdateDownloadState.Downloading(downloaded, total, label),
+                        )
+                    }
+                },
+            )
+            res.fold(
+                onSuccess = { (file, sha256) ->
+                    localPrefs.update {
+                        it.copy(
+                            updateDownloadState = UpdateDownloadState.ReadyToInstall(file, sha256),
+                            updateStatusMessage = "SHA-256 проверен. Запуск установщика...",
+                        )
+                    }
+                    val started = runCatching { UpdateDownloader.installApk(appContext, file) }
+                        .getOrDefault(false)
+                    if (!started) {
+                        localPrefs.update {
+                            it.copy(
+                                updateStatusMessage = "Разрешите установку из неизвестных источников для Vela и нажмите «Установить»",
+                            )
+                        }
+                    }
+                },
+                onFailure = { err ->
+                    if (err is CancellationException) {
+                        localPrefs.update {
+                            it.copy(
+                                updateDownloadState = UpdateDownloadState.Idle,
+                                updateStatusMessage = "Загрузка обновления отменена",
+                            )
+                        }
+                    } else {
+                        localPrefs.update {
+                            it.copy(
+                                updateDownloadState = UpdateDownloadState.Error(err.message ?: "Ошибка загрузки"),
+                                updateStatusMessage = "Ошибка обновления: ${err.message}",
+                            )
+                        }
+                    }
+                },
+            )
+        }
+    }
+
+    fun cancelUpdateDownload() {
+        updateDownloadJob?.cancel()
+        updateDownloadJob = null
+        localPrefs.update {
+            it.copy(
+                updateDownloadState = UpdateDownloadState.Idle,
+                updateStatusMessage = "Загрузка обновления отменена",
+            )
+        }
+    }
+
+    fun installDownloadedUpdate() {
+        val ready = localPrefs.value.updateDownloadState as? UpdateDownloadState.ReadyToInstall ?: return
+        val started = runCatching { UpdateDownloader.installApk(appContext, ready.apkFile) }.getOrDefault(false)
+        if (!started) {
+            localPrefs.update {
+                it.copy(
+                    updateStatusMessage = "Разрешите установку из неизвестных источников для Vela и повторите",
+                )
+            }
+        }
+    }
+
     fun setBypassCountryCode(code: String) {
         prefsStore.bypassCountryCode = code
         localPrefs.update { it.copy(bypassCountryCode = code.lowercase()) }
@@ -1345,6 +1520,7 @@ class MainViewModel @Inject constructor(
                 blockQuicEnabled = prefsStore.blockQuicEnabled,
                 localProxyShareEnabled = prefsStore.localProxyShareEnabled,
                 killSwitchEnabled = prefsStore.killSwitchEnabled,
+                applyRoutingToRawJson = prefsStore.applyRoutingToRawJson,
             ),
             chains = chainDtos,
             favoriteNodeKeys = favKeys,
@@ -1421,6 +1597,7 @@ class MainViewModel @Inject constructor(
             prefsStore.blockQuicEnabled = ts.blockQuicEnabled
             prefsStore.localProxyShareEnabled = ts.localProxyShareEnabled
             prefsStore.killSwitchEnabled = ts.killSwitchEnabled
+            prefsStore.applyRoutingToRawJson = ts.applyRoutingToRawJson
             runCatching { RoutingPreset.valueOf(dto.routingPreset) }.getOrNull()?.let { prefsStore.routingPreset = it }
             prefsStore.bypassCountryCode = dto.bypassCountryCode
             runCatching { GeoSource.valueOf(dto.geoSource) }.getOrNull()?.let { prefsStore.geoSource = it }
@@ -1450,6 +1627,7 @@ class MainViewModel @Inject constructor(
                     blockQuicEnabled = prefsStore.blockQuicEnabled,
                     localProxyShareEnabled = prefsStore.localProxyShareEnabled,
                     killSwitchEnabled = prefsStore.killSwitchEnabled,
+                    applyRoutingToRawJson = prefsStore.applyRoutingToRawJson,
                     routingPreset = prefsStore.routingPreset,
                     bypassCountryCode = prefsStore.bypassCountryCode,
                     geoSource = prefsStore.geoSource,

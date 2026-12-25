@@ -63,6 +63,7 @@ data class FailoverContextPayload(
     val updateViaVpnEnabled: Boolean = true,
     val localProxyShareEnabled: Boolean = false,
     val killSwitchEnabled: Boolean = false,
+    val applyRoutingToRawJson: Boolean = false,
     val customRules: List<FailoverRuleDto> = emptyList(),
     val candidates: List<FailoverCandidatePayload> = emptyList(),
 )
@@ -192,6 +193,7 @@ object FailoverRuntimeHelper {
                         customDnsEnabled = ctx.customDnsEnabled,
                         customDnsUrl = ctx.customDnsUrl,
                         blockQuicEnabled = ctx.blockQuicEnabled,
+                        applyRoutingToRawJson = ctx.applyRoutingToRawJson,
                     ),
                 )
             }
@@ -227,6 +229,7 @@ object FailoverRuntimeHelper {
                         enableHttpInbound = proxyCfg.hasHttp,
                         localProxyUsername = proxyCfg.username,
                         localProxyPassword = proxyCfg.password,
+                        applyRoutingToRawJson = ctx.applyRoutingToRawJson,
                     ),
                 )
             }

@@ -5,15 +5,14 @@
 //!   * `build_singbox_chain_config`
 //!   * `parse_routing_profile` / `encode_routing_profile` / `envelope_guard`
 
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use vela_core::config::{build_singbox_chain_config, build_xray_chain_config, extract_proxy_host};
 use vela_core::jni_bridge::envelope_guard;
 use vela_core::model::{
-    ProxyOutboundSpec, ProxyProtocol, RoutingRuleDto, SingBoxBuildOptionsDto,
-    XrayBuildOptionsDto,
+    ProxyOutboundSpec, ProxyProtocol, RoutingRuleDto, SingBoxBuildOptionsDto, XrayBuildOptionsDto,
 };
 use vela_core::routing::{encode_routing_profile, parse_routing_profile};
-use serde_json::{json, Value};
-use std::collections::BTreeMap;
 
 // ---------------------------------------------------------------------------
 // helpers
@@ -47,10 +46,7 @@ fn entry_and_exit() -> (ProxyOutboundSpec, ProxyOutboundSpec) {
 }
 
 fn outbounds(cfg: &Value) -> Vec<Value> {
-    cfg["outbounds"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default()
+    cfg["outbounds"].as_array().cloned().unwrap_or_default()
 }
 
 fn find<'a>(cfg: &'a Value, tag: &str) -> Option<&'a Value> {
@@ -115,7 +111,11 @@ fn b64(input: &str) -> String {
         } else {
             '='
         });
-        out.push(if chunk.len() > 2 { T[(n & 63) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 {
+            T[(n & 63) as usize] as char
+        } else {
+            '='
+        });
     }
     out
 }
@@ -209,10 +209,15 @@ fn xray_dns_outbound_and_port53_rule_and_no_localhost_dns() {
     assert!(find(&cfg, "dns-out").is_some(), "dns-out outbound missing");
 
     // routing.rules[0] intercepts socks-in port 53 -> dns-out
-    let rules = cfg["routing"]["rules"].as_array().expect("routing.rules array");
+    let rules = cfg["routing"]["rules"]
+        .as_array()
+        .expect("routing.rules array");
     assert!(!rules.is_empty(), "routing rules must not be empty");
     let first = &rules[0];
-    assert_eq!(first["inboundTag"].as_array().unwrap()[0], json!("socks-in"));
+    assert_eq!(
+        first["inboundTag"].as_array().unwrap()[0],
+        json!("socks-in")
+    );
     assert_eq!(first["port"], json!(53));
     assert_eq!(first["outboundTag"].as_str(), Some("dns-out"));
 
@@ -262,8 +267,14 @@ fn xray_mux_skipped_for_vision_flows() {
     // Even if only exit has Vision flow, exit must NEVER get mux
     entry.flow = None;
     let (cfg2, _) = xray_chain(&entry, &exit, &opts);
-    assert!(find(&cfg2, "proxy").unwrap()["mux"].is_null(), "exit Vision must NOT have mux");
-    assert!(find(&cfg2, "entry-proxy").unwrap()["mux"].is_object(), "non-vision entry can keep mux");
+    assert!(
+        find(&cfg2, "proxy").unwrap()["mux"].is_null(),
+        "exit Vision must NOT have mux"
+    );
+    assert!(
+        find(&cfg2, "entry-proxy").unwrap()["mux"].is_object(),
+        "non-vision entry can keep mux"
+    );
 }
 
 #[test]
@@ -302,7 +313,10 @@ fn xray_tls_fragment_inserts_fragment_outbound_chain() {
         Some("fragment"),
         "entry-proxy must dial through fragment"
     );
-    assert!(find(&cfg, "fragment").is_some(), "fragment outbound missing");
+    assert!(
+        find(&cfg, "fragment").is_some(),
+        "fragment outbound missing"
+    );
 
     // full chain: proxy -> entry-proxy -> fragment
     assert!(index_of(&cfg, "proxy") < index_of(&cfg, "entry-proxy"));
@@ -372,9 +386,15 @@ fn xray_raw_xray_exit_preserves_raw_stream_settings() {
     let ss = &proxy["streamSettings"];
 
     assert_eq!(ss["network"].as_str(), Some("xhttp"));
-    assert!(ss["xhttpSettings"].is_object(), "xhttpSettings lost on exit");
+    assert!(
+        ss["xhttpSettings"].is_object(),
+        "xhttpSettings lost on exit"
+    );
     assert_eq!(ss["xhttpSettings"]["path"], json!("/raw"));
-    assert_eq!(extract_proxy_host(&raw_out).unwrap_or_default(), "entry.example.com");
+    assert_eq!(
+        extract_proxy_host(&raw_out).unwrap_or_default(),
+        "entry.example.com"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -464,15 +484,21 @@ fn parse_happ_routing_profile_direct_proxy_block() {
 
     assert!(profile.remote_url.is_none());
 
-    let direct: Vec<&str> = profile.rules.iter()
+    let direct: Vec<&str> = profile
+        .rules
+        .iter()
         .filter(|r| r.action.eq_ignore_ascii_case("DIRECT"))
         .map(|r| r.pattern.as_str())
         .collect();
-    let proxy: Vec<&str> = profile.rules.iter()
+    let proxy: Vec<&str> = profile
+        .rules
+        .iter()
         .filter(|r| r.action.eq_ignore_ascii_case("PROXY"))
         .map(|r| r.pattern.as_str())
         .collect();
-    let block: Vec<&str> = profile.rules.iter()
+    let block: Vec<&str> = profile
+        .rules
+        .iter()
         .filter(|r| r.action.eq_ignore_ascii_case("BLOCK"))
         .map(|r| r.pattern.as_str())
         .collect();
@@ -493,8 +519,8 @@ fn vela_routing_profile_round_trips() {
         rule("10.0.0.0/8", "IP_CIDR", "DIRECT"),
     ];
 
-    let encoded = encode_routing_profile("Vela Profile", &rules, "vela")
-        .expect("encode_routing_profile");
+    let encoded =
+        encode_routing_profile("Vela Profile", &rules, "vela").expect("encode_routing_profile");
     assert!(encoded.starts_with("vela://routing/add/"));
 
     let decoded = parse_routing_profile(&encoded).expect("vela profile should parse");
@@ -507,7 +533,11 @@ fn vela_routing_profile_round_trips() {
                 && r.match_type == expected.match_type
                 && r.action == expected.action
         });
-        assert!(found.is_some(), "missing round-tripped rule: {:?}", expected);
+        assert!(
+            found.is_some(),
+            "missing round-tripped rule: {:?}",
+            expected
+        );
     }
 }
 

@@ -17,19 +17,9 @@ fn bracket_re() -> &'static Regex {
 }
 
 const COMPOUND_SUFFIXES: &[&str] = &[
-    "co.uk", "org.uk", "ac.uk", "gov.uk",
-    "com.ru", "org.ru", "net.ru", "msk.ru", "spb.ru", "pp.ru",
-    "com.au", "net.au", "org.au",
-    "co.jp", "ne.jp",
-    "co.kr",
-    "com.br",
-    "com.tr",
-    "com.ua", "org.ua",
-    "co.il",
-    "com.cn", "net.cn", "org.cn",
-    "com.tw",
-    "com.sg",
-    "com.hk",
+    "co.uk", "org.uk", "ac.uk", "gov.uk", "com.ru", "org.ru", "net.ru", "msk.ru", "spb.ru",
+    "pp.ru", "com.au", "net.au", "org.au", "co.jp", "ne.jp", "co.kr", "com.br", "com.tr", "com.ua",
+    "org.ua", "co.il", "com.cn", "net.cn", "org.cn", "com.tw", "com.sg", "com.hk",
 ];
 
 /// True for IPv4 literals and anything containing `:` (IPv6).
@@ -52,7 +42,8 @@ pub fn extract_root_domain(raw_host: &str) -> String {
                 if colon_idx > 0 {
                     let tail = &cleaned[colon_idx + 1..];
                     let head = &cleaned[..colon_idx];
-                    let looks_like_port = !tail.is_empty() && tail.chars().all(|c| c.is_ascii_digit());
+                    let looks_like_port =
+                        !tail.is_empty() && tail.chars().all(|c| c.is_ascii_digit());
                     let looks_like_ipv6 = head.chars().filter(|c| *c == ':').count() >= 1;
                     if looks_like_port && !looks_like_ipv6 {
                         cleaned = head.to_string();

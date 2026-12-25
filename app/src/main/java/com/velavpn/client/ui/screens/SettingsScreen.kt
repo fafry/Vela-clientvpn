@@ -50,6 +50,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.velavpn.client.core.update.AvailableUpdate
+import com.velavpn.client.core.update.UpdateDownloadState
 import com.velavpn.client.data.prefs.CoreStrategy
 import com.velavpn.client.data.prefs.GeoSource
 import com.velavpn.client.data.prefs.PingMode
@@ -107,6 +109,16 @@ fun SettingsScreen(
     installedApps: List<InstalledAppItem>,
     lastCrashText: String?,
     logs: List<String>,
+    autoCheckUpdatesEnabled: Boolean = true,
+    availableUpdate: AvailableUpdate? = null,
+    isCheckingUpdate: Boolean = false,
+    updateDownloadState: UpdateDownloadState = UpdateDownloadState.Idle,
+    updateStatusMessage: String? = null,
+    onToggleAutoCheckUpdates: (Boolean) -> Unit = {},
+    onCheckForUpdates: () -> Unit = {},
+    onDownloadAndInstallUpdate: (AvailableUpdate) -> Unit = {},
+    onCancelUpdateDownload: () -> Unit = {},
+    onInstallDownloadedUpdate: () -> Unit = {},
     onSelectUserAgent: (String) -> Unit,
     onToggleSendHeaders: (Boolean) -> Unit,
     onToggleAutoUpdate: (Boolean) -> Unit,
@@ -273,7 +285,18 @@ fun SettingsScreen(
                         onClearLastCrash = onClearLastCrash,
                     )
 
-                    SettingsSubscreen.ABOUT -> AboutSubscreen()
+                    SettingsSubscreen.ABOUT -> AboutSubscreen(
+                        autoCheckUpdatesEnabled = autoCheckUpdatesEnabled,
+                        availableUpdate = availableUpdate,
+                        isCheckingUpdate = isCheckingUpdate,
+                        updateDownloadState = updateDownloadState,
+                        updateStatusMessage = updateStatusMessage,
+                        onToggleAutoCheckUpdates = onToggleAutoCheckUpdates,
+                        onCheckForUpdates = onCheckForUpdates,
+                        onDownloadAndInstallUpdate = onDownloadAndInstallUpdate,
+                        onCancelUpdateDownload = onCancelUpdateDownload,
+                        onInstallDownloadedUpdate = onInstallDownloadedUpdate,
+                    )
                 }
             }
         }

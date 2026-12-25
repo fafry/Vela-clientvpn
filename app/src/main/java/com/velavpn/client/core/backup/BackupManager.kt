@@ -71,6 +71,7 @@ data class BackupTunnelSettingsDto(
     val blockQuicEnabled: Boolean = false,
     val localProxyShareEnabled: Boolean = false,
     val killSwitchEnabled: Boolean = false,
+    val applyRoutingToRawJson: Boolean = false,
 )
 
 @Serializable

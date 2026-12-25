@@ -33,6 +33,8 @@
 -keep class com.velavpn.client.core.backup.BackupRestoreSummary { *; }
 -keep class com.velavpn.client.core.vpn.LocalProxyConfig { *; }
 -keep class com.velavpn.client.core.vpn.RuleSetMetadata { *; }
+-keep class com.velavpn.client.core.update.GitHubReleaseDto { *; }
+-keep class com.velavpn.client.core.update.GitHubAssetDto { *; }
 -keep class com.velavpn.client.core.connections.ConnectionEvent { *; }
 -keepclassmembers enum com.velavpn.client.** {
     public static **[] values();

@@ -48,6 +48,7 @@ data class BuildConfigOptions(
     val enableHttpInbound: Boolean = false,
     val localProxyUsername: String? = null,
     val localProxyPassword: String? = null,
+    val applyRoutingToRawJson: Boolean = false,
 )
 
 object ConfigBuilder {
@@ -120,7 +121,8 @@ object ConfigBuilder {
                 put("inbounds", buildSafeInbounds(options))
             }.let(::JsonObject)
             val enriched = injectClashApiIntoExperimental(hardened).let { obj ->
-                if (options.ipType == IpType.IPV4) ensureRawIpv6Block(obj) else obj
+                val withOverlay = if (options.applyRoutingToRawJson) applyVelaOverlayToRawSingBox(obj, options) else obj
+                if (options.ipType == IpType.IPV4) ensureRawIpv6Block(withOverlay) else withOverlay
             }
             return json.encodeToString(enriched)
         }
@@ -422,6 +424,128 @@ object ConfigBuilder {
             put("secret", generateClashApiSecret())
         }
         map["experimental"] = JsonObject(exp)
+        return JsonObject(map)
+    }
+
+    private fun applyVelaOverlayToRawSingBox(
+        root: JsonObject,
+        options: BuildConfigOptions,
+    ): JsonObject {
+        val map = root.toMutableMap()
+        val country = options.bypassCountryCode.trim().lowercase().ifBlank { "ru" }
+        val utilityTypes = setOf("direct", "block", "dns", "selector", "urltest")
+        val outbounds = (map["outbounds"] as? JsonArray)?.mapNotNull { it as? JsonObject }?.toMutableList()
+            ?: mutableListOf()
+        val proxyTag = outbounds
+            .firstOrNull { (it["type"] as? JsonPrimitive)?.contentOrNull?.lowercase() !in utilityTypes }
+            ?.let { (it["tag"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { t -> t.isNotEmpty() } }
+            ?: PROXY_TAG
+        val directTag = outbounds
+            .firstOrNull { (it["type"] as? JsonPrimitive)?.contentOrNull.equals("direct", ignoreCase = true) }
+            ?.let { (it["tag"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { t -> t.isNotEmpty() } }
+            ?: DIRECT_TAG
+        if (outbounds.none { (it["tag"] as? JsonPrimitive)?.contentOrNull == directTag }) {
+            outbounds.add(buildJsonObject { put("type", "direct"); put("tag", directTag) })
+        }
+        if (outbounds.none { (it["type"] as? JsonPrimitive)?.contentOrNull.equals("block", ignoreCase = true) }) {
+            outbounds.add(buildJsonObject { put("type", "block"); put("tag", BLOCK_TAG) })
+        }
+        map["outbounds"] = JsonArray(outbounds)
+
+        val overlayRules = mutableListOf<JsonObject>()
+        val neededRuleSets = linkedSetOf<String>()
+        options.customRules
+            .filter { it.enabled && it.pattern.isNotBlank() }
+            .forEach { rule ->
+                if (isGeoRuleSetPattern(rule.pattern)) {
+                    neededRuleSets.add(geoRuleSetTag(rule.pattern))
+                }
+                val r = customRule(rule).toMutableMap()
+                val ob = (r["outbound"] as? JsonPrimitive)?.contentOrNull
+                if (ob == PROXY_TAG) r["outbound"] = JsonPrimitive(proxyTag)
+                if (ob == DIRECT_TAG) r["outbound"] = JsonPrimitive(directTag)
+                overlayRules.add(JsonObject(r))
+            }
+        if (options.routingProfilesEnabled) {
+            when (options.preset) {
+                RoutingPreset.BYPASS_LOCAL_AND_COUNTRY -> {
+                    val gs = "geosite-$country"
+                    val gi = "geoip-$country"
+                    neededRuleSets.add(gs)
+                    neededRuleSets.add(gi)
+                    overlayRules.add(buildJsonObject { put("ip_is_private", true); put("outbound", directTag) })
+                    overlayRules.add(
+                        buildJsonObject {
+                            putJsonArray("rule_set") { add(JsonPrimitive(gs)); add(JsonPrimitive(gi)) }
+                            put("outbound", directTag)
+                        },
+                    )
+                }
+                RoutingPreset.ADBLOCK -> {
+                    val ads = "geosite-category-ads-all"
+                    neededRuleSets.add(ads)
+                    overlayRules.add(
+                        buildJsonObject {
+                            putJsonArray("rule_set") { add(JsonPrimitive(ads)) }
+                            put("action", "reject")
+                        },
+                    )
+                }
+                RoutingPreset.ALL_VPN -> Unit
+            }
+        }
+        if (overlayRules.isEmpty() && neededRuleSets.isEmpty()) return root
+
+        val route = (map["route"] as? JsonObject)?.toMutableMap() ?: mutableMapOf()
+        if (overlayRules.isNotEmpty()) {
+            val rules = (route["rules"] as? JsonArray)?.toMutableList() ?: mutableListOf()
+            var insertAt = 0
+            rules.forEachIndexed { idx, elem ->
+                val obj = elem as? JsonObject ?: return@forEachIndexed
+                val action = (obj["action"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                val proto = (obj["protocol"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                if (action.equals("sniff", ignoreCase = true) ||
+                    action.equals("hijack-dns", ignoreCase = true) ||
+                    proto.equals("dns", ignoreCase = true)
+                ) {
+                    insertAt = idx + 1
+                }
+            }
+            overlayRules.forEachIndexed { offset, ruleObj ->
+                rules.add(insertAt + offset, ruleObj)
+            }
+            route["rules"] = JsonArray(rules)
+        }
+        if (neededRuleSets.isNotEmpty()) {
+            val ruleSets = (route["rule_set"] as? JsonArray)?.mapNotNull { it as? JsonObject }?.toMutableList()
+                ?: mutableListOf()
+            neededRuleSets.forEach { tag ->
+                if (ruleSets.none { (it["tag"] as? JsonPrimitive)?.contentOrNull == tag }) {
+                    val path = options.ruleSetPaths[tag]
+                    ruleSets.add(
+                        buildJsonObject {
+                            put("tag", tag)
+                            if (!path.isNullOrBlank() && !path.startsWith("http")) {
+                                put("type", "local")
+                                put("path", path)
+                            } else {
+                                put("type", "remote")
+                                val defaultUrl = if (tag.startsWith("geoip-")) {
+                                    "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/$tag.srs"
+                                } else {
+                                    "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/$tag.srs"
+                                }
+                                put("url", if (path.isNullOrBlank()) defaultUrl else path)
+                                put("download_detour", directTag)
+                            }
+                            put("format", "binary")
+                        },
+                    )
+                }
+            }
+            route["rule_set"] = JsonArray(ruleSets)
+        }
+        map["route"] = JsonObject(route)
         return JsonObject(map)
     }
 

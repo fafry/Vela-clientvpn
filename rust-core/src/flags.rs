@@ -21,68 +21,168 @@ type TagEntry = (&'static [&'static str], &'static str);
 const TAG_MAP: &[TagEntry] = &[
     (
         &[
-            "DE", "DEU", "GERMANY", "DEUTSCHLAND", "FRANKFURT", "BERLIN", "MUNICH", "HAMBURG",
-            "ГЕРМАН", "ФРАНКФУРТ", "БЕРЛИН", "МЮНХЕН",
+            "DE",
+            "DEU",
+            "GERMANY",
+            "DEUTSCHLAND",
+            "FRANKFURT",
+            "BERLIN",
+            "MUNICH",
+            "HAMBURG",
+            "ГЕРМАН",
+            "ФРАНКФУРТ",
+            "БЕРЛИН",
+            "МЮНХЕН",
         ],
         "DE",
     ),
     (
         &[
-            "NL", "NLD", "NETHERLANDS", "NETHERLAND", "HOLLAND", "AMSTERDAM", "ROTTERDAM",
-            "НИДЕРЛАНД", "ГОЛЛАНД", "АМСТЕРДАМ",
+            "NL",
+            "NLD",
+            "NETHERLANDS",
+            "NETHERLAND",
+            "HOLLAND",
+            "AMSTERDAM",
+            "ROTTERDAM",
+            "НИДЕРЛАНД",
+            "ГОЛЛАНД",
+            "АМСТЕРДАМ",
         ],
         "NL",
     ),
     (
         &[
-            "US", "USA", "UNITED STATES", "AMERICA", "NEW YORK", "LOS ANGELES", "MIAMI",
-            "CHICAGO", "DALLAS", "SEATTLE", "ASHBURN", "SILICON", "США", "АМЕРИК", "ШТАТ",
-            "НЬЮ", "МАЙАМИ", "ЧИКАГО",
+            "US",
+            "USA",
+            "UNITED STATES",
+            "AMERICA",
+            "NEW YORK",
+            "LOS ANGELES",
+            "MIAMI",
+            "CHICAGO",
+            "DALLAS",
+            "SEATTLE",
+            "ASHBURN",
+            "SILICON",
+            "США",
+            "АМЕРИК",
+            "ШТАТ",
+            "НЬЮ",
+            "МАЙАМИ",
+            "ЧИКАГО",
         ],
         "US",
     ),
     (
-        &["FI", "FIN", "FINLAND", "HELSINKI", "ФИНЛЯНД", "ХЕЛЬСИНК", "ФИНСК"],
+        &[
+            "FI",
+            "FIN",
+            "FINLAND",
+            "HELSINKI",
+            "ФИНЛЯНД",
+            "ХЕЛЬСИНК",
+            "ФИНСК",
+        ],
         "FI",
     ),
     (
         &[
-            "GB", "GBR", "UK", "UNITED KINGDOM", "BRITAIN", "ENGLAND", "LONDON", "MANCHESTER",
-            "ВЕЛИКОБРИТАН", "БРИТАН", "АНГЛИ", "ЛОНДОН",
+            "GB",
+            "GBR",
+            "UK",
+            "UNITED KINGDOM",
+            "BRITAIN",
+            "ENGLAND",
+            "LONDON",
+            "MANCHESTER",
+            "ВЕЛИКОБРИТАН",
+            "БРИТАН",
+            "АНГЛИ",
+            "ЛОНДОН",
         ],
         "GB",
     ),
     (
         &[
-            "RU", "RUS", "RUSSIA", "MOSCOW", "SAINT PETERSBURG", "РОССИ", "МОСКВ", "ПИТЕР",
-            "ПЕТЕРБУРГ", "НОВОСИБИРСК",
+            "RU",
+            "RUS",
+            "RUSSIA",
+            "MOSCOW",
+            "SAINT PETERSBURG",
+            "РОССИ",
+            "МОСКВ",
+            "ПИТЕР",
+            "ПЕТЕРБУРГ",
+            "НОВОСИБИРСК",
         ],
         "RU",
     ),
     (
-        &["FR", "FRA", "FRANCE", "PARIS", "LYON", "MARSEILLE", "ФРАНЦ", "ПАРИЖ"],
+        &[
+            "FR",
+            "FRA",
+            "FRANCE",
+            "PARIS",
+            "LYON",
+            "MARSEILLE",
+            "ФРАНЦ",
+            "ПАРИЖ",
+        ],
         "FR",
     ),
     (
-        &["JP", "JPN", "JAPAN", "TOKYO", "OSAKA", "ЯПОНИ", "ТОКИО", "ОСАК"],
+        &[
+            "JP",
+            "JPN",
+            "JAPAN",
+            "TOKYO",
+            "OSAKA",
+            "ЯПОНИ",
+            "ТОКИО",
+            "ОСАК",
+        ],
         "JP",
     ),
     (&["SG", "SGP", "SINGAPORE", "СИНГАПУР"], "SG"),
     (
         &[
-            "PL", "POL", "POLAND", "WARSAW", "WARSZAWA", "KRAKOW", "ПОЛЬШ", "ВАРШАВ", "КРАКОВ",
+            "PL",
+            "POL",
+            "POLAND",
+            "WARSAW",
+            "WARSZAWA",
+            "KRAKOW",
+            "ПОЛЬШ",
+            "ВАРШАВ",
+            "КРАКОВ",
         ],
         "PL",
     ),
     (
         &[
-            "TR", "TUR", "TURKEY", "TURKIYE", "ISTANBUL", "ANKARA", "ТУРЦИ", "СТАМБУЛ", "АНКАР",
+            "TR",
+            "TUR",
+            "TURKEY",
+            "TURKIYE",
+            "ISTANBUL",
+            "ANKARA",
+            "ТУРЦИ",
+            "СТАМБУЛ",
+            "АНКАР",
         ],
         "TR",
     ),
     (
         &[
-            "KZ", "KAZ", "KAZAKHSTAN", "ALMATY", "ASTANA", "КАЗАХСТАН", "АЛМАТ", "АСТАН",
+            "KZ",
+            "KAZ",
+            "KAZAKHSTAN",
+            "ALMATY",
+            "ASTANA",
+            "КАЗАХСТАН",
+            "АЛМАТ",
+            "АСТАН",
         ],
         "KZ",
     ),
@@ -96,81 +196,190 @@ const TAG_MAP: &[TagEntry] = &[
         "LT",
     ),
     (
-        &["SE", "SWE", "SWEDEN", "STOCKHOLM", "ШВЕЦИ", "ШВЕД", "СТОКГОЛЬМ"],
+        &[
+            "SE",
+            "SWE",
+            "SWEDEN",
+            "STOCKHOLM",
+            "ШВЕЦИ",
+            "ШВЕД",
+            "СТОКГОЛЬМ",
+        ],
         "SE",
     ),
     (
         &[
-            "CH", "CHE", "SWITZERLAND", "ZURICH", "GENEVA", "ШВЕЙЦАР", "ЦЮРИХ", "ЖЕНЕВ",
+            "CH",
+            "CHE",
+            "SWITZERLAND",
+            "ZURICH",
+            "GENEVA",
+            "ШВЕЙЦАР",
+            "ЦЮРИХ",
+            "ЖЕНЕВ",
         ],
         "CH",
     ),
     (
         &[
-            "CA", "CAN", "CANADA", "TORONTO", "VANCOUVER", "MONTREAL", "КАНАД", "ТОРОНТО",
-            "ВАНКУВЕР", "МОНРЕАЛ",
+            "CA",
+            "CAN",
+            "CANADA",
+            "TORONTO",
+            "VANCOUVER",
+            "MONTREAL",
+            "КАНАД",
+            "ТОРОНТО",
+            "ВАНКУВЕР",
+            "МОНРЕАЛ",
         ],
         "CA",
     ),
-    (
-        &["HK", "HKG", "HONG KONG", "HONGKONG", "ГОНКОНГ"],
-        "HK",
-    ),
+    (&["HK", "HKG", "HONG KONG", "HONGKONG", "ГОНКОНГ"], "HK"),
     (
         &[
-            "AE", "ARE", "UAE", "UNITED ARAB EMIRATES", "DUBAI", "ABU DHABI", "ОАЭ", "ЭМИРАТ",
+            "AE",
+            "ARE",
+            "UAE",
+            "UNITED ARAB EMIRATES",
+            "DUBAI",
+            "ABU DHABI",
+            "ОАЭ",
+            "ЭМИРАТ",
             "ДУБАЙ",
         ],
         "AE",
     ),
     (&["NO", "NOR", "NORWAY", "OSLO", "НОРВЕГ", "ОСЛО"], "NO"),
-    (&["DK", "DNK", "DENMARK", "COPENHAGEN", "ДАНИ", "КОПЕНГАГЕН"], "DK"),
+    (
+        &["DK", "DNK", "DENMARK", "COPENHAGEN", "ДАНИ", "КОПЕНГАГЕН"],
+        "DK",
+    ),
     (
         &[
-            "ES", "ESP", "SPAIN", "MADRID", "BARCELONA", "ИСПАНИ", "МАДРИД", "БАРСЕЛОН",
+            "ES",
+            "ESP",
+            "SPAIN",
+            "MADRID",
+            "BARCELONA",
+            "ИСПАНИ",
+            "МАДРИД",
+            "БАРСЕЛОН",
         ],
         "ES",
     ),
     (
         &[
-            "IT", "ITA", "ITALY", "MILAN", "MILANO", "ROME", "ROMA", "ИТАЛИ", "МИЛАН", "РИМ",
+            "IT",
+            "ITA",
+            "ITALY",
+            "MILAN",
+            "MILANO",
+            "ROME",
+            "ROMA",
+            "ИТАЛИ",
+            "МИЛАН",
+            "РИМ",
         ],
         "IT",
     ),
     (
-        &["AT", "AUT", "AUSTRIA", "VIENNA", "WIEN", "АВСТРИ", "ВЕНА", "ВЕНЫ"],
+        &[
+            "AT",
+            "AUT",
+            "AUSTRIA",
+            "VIENNA",
+            "WIEN",
+            "АВСТРИ",
+            "ВЕНА",
+            "ВЕНЫ",
+        ],
         "AT",
     ),
-    (&["CZ", "CZE", "CZECH", "CZECHIA", "PRAGUE", "ЧЕХИ", "ПРАГ"], "CZ"),
-    (&["UA", "UKR", "UKRAINE", "KYIV", "KIEV", "УКРАИН", "КИЕВ"], "UA"),
     (
-        &["BY", "BLR", "BELARUS", "MINSK", "БЕЛАРУС", "БЕЛОРУС", "МИНСК"],
+        &["CZ", "CZE", "CZECH", "CZECHIA", "PRAGUE", "ЧЕХИ", "ПРАГ"],
+        "CZ",
+    ),
+    (
+        &["UA", "UKR", "UKRAINE", "KYIV", "KIEV", "УКРАИН", "КИЕВ"],
+        "UA",
+    ),
+    (
+        &[
+            "BY",
+            "BLR",
+            "BELARUS",
+            "MINSK",
+            "БЕЛАРУС",
+            "БЕЛОРУС",
+            "МИНСК",
+        ],
         "BY",
     ),
-    (&["MD", "MDA", "MOLDOVA", "CHISINAU", "МОЛДОВ", "КИШИН"], "MD"),
-    (&["RO", "ROU", "ROMANIA", "BUCHAREST", "РУМЫН", "БУХАРЕСТ"], "RO"),
+    (
+        &["MD", "MDA", "MOLDOVA", "CHISINAU", "МОЛДОВ", "КИШИН"],
+        "MD",
+    ),
+    (
+        &["RO", "ROU", "ROMANIA", "BUCHAREST", "РУМЫН", "БУХАРЕСТ"],
+        "RO",
+    ),
     (&["BG", "BGR", "BULGARIA", "SOFIA", "БОЛГАР", "СОФИЯ"], "BG"),
-    (&["RS", "SRB", "SERBIA", "BELGRADE", "СЕРБИ", "БЕЛГРАД"], "RS"),
+    (
+        &["RS", "SRB", "SERBIA", "BELGRADE", "СЕРБИ", "БЕЛГРАД"],
+        "RS",
+    ),
     (&["IL", "ISR", "ISRAEL", "TEL AVIV", "ИЗРАИЛ", "ТЕЛЬ"], "IL"),
     (&["KR", "KOR", "KOREA", "SEOUL", "КОРЕ", "СЕУЛ"], "KR"),
     (&["TW", "TWN", "TAIWAN", "TAIPEI", "ТАЙВАН", "ТАЙБ"], "TW"),
     (&["BR", "BRA", "BRAZIL", "SAO PAULO", "БРАЗИЛ"], "BR"),
     (
-        &["IN", "IND", "INDIA", "MUMBAI", "DELHI", "ИНДИ", "МУМБА", "ДЕЛИ"],
+        &[
+            "IN",
+            "IND",
+            "INDIA",
+            "MUMBAI",
+            "DELHI",
+            "ИНДИ",
+            "МУМБА",
+            "ДЕЛИ",
+        ],
         "IN",
     ),
     (
         &[
-            "AU", "AUS", "AUSTRALIA", "SYDNEY", "MELBOURNE", "АВСТРАЛИ", "СИДНЕ", "МЕЛЬБУРН",
+            "AU",
+            "AUS",
+            "AUSTRALIA",
+            "SYDNEY",
+            "MELBOURNE",
+            "АВСТРАЛИ",
+            "СИДНЕ",
+            "МЕЛЬБУРН",
         ],
         "AU",
     ),
-    (&["IE", "IRL", "IRELAND", "DUBLIN", "ИРЛАНД", "ДУБЛИН"], "IE"),
-    (&["PT", "PRT", "PORTUGAL", "LISBON", "ПОРТУГАЛ", "ЛИССАБОН"], "PT"),
+    (
+        &["IE", "IRL", "IRELAND", "DUBLIN", "ИРЛАНД", "ДУБЛИН"],
+        "IE",
+    ),
+    (
+        &["PT", "PRT", "PORTUGAL", "LISBON", "ПОРТУГАЛ", "ЛИССАБОН"],
+        "PT",
+    ),
     (&["GR", "GRC", "GREECE", "ATHENS", "ГРЕЦИ", "АФИН"], "GR"),
-    (&["HU", "HUN", "HUNGARY", "BUDAPEST", "ВЕНГР", "БУДАПЕШТ"], "HU"),
-    (&["GE", "GEO", "GEORGIA", "TBILISI", "ГРУЗИ", "ТБИЛИС"], "GE"),
-    (&["AM", "ARM", "ARMENIA", "YEREVAN", "АРМЕНИ", "ЕРЕВАН"], "AM"),
+    (
+        &["HU", "HUN", "HUNGARY", "BUDAPEST", "ВЕНГР", "БУДАПЕШТ"],
+        "HU",
+    ),
+    (
+        &["GE", "GEO", "GEORGIA", "TBILISI", "ГРУЗИ", "ТБИЛИС"],
+        "GE",
+    ),
+    (
+        &["AM", "ARM", "ARMENIA", "YEREVAN", "АРМЕНИ", "ЕРЕВАН"],
+        "AM",
+    ),
 ];
 
 static SPLIT_RE: OnceLock<Regex> = OnceLock::new();
@@ -219,14 +428,14 @@ pub fn resolve_country_flag(name: &str) -> CountryFlagResult {
     }
 
     let upper = name.to_uppercase();
-    let tokens: Vec<&str> = split_re()
-        .split(&upper)
-        .filter(|t| !t.is_empty())
-        .collect();
+    let tokens: Vec<&str> = split_re().split(&upper).filter(|t| !t.is_empty()).collect();
 
     // Pass 1: long tags matched as substring.
     for (tags, code) in TAG_MAP {
-        if tags.iter().any(|t| t.chars().count() >= 4 && upper.contains(*t)) {
+        if tags
+            .iter()
+            .any(|t| t.chars().count() >= 4 && upper.contains(*t))
+        {
             return flag_for(code);
         }
     }
@@ -274,7 +483,11 @@ pub fn decode_base64_flexible(input: &str) -> Option<Vec<u8>> {
     base64::engine::general_purpose::STANDARD
         .decode(&padded)
         .ok()
-        .or_else(|| base64::engine::general_purpose::STANDARD_NO_PAD.decode(trimmed).ok())
+        .or_else(|| {
+            base64::engine::general_purpose::STANDARD_NO_PAD
+                .decode(trimmed)
+                .ok()
+        })
 }
 
 /// Mirrors `java.net.URLDecoder.decode(value, "UTF-8")`.
@@ -395,8 +608,7 @@ pub fn parse_subscription_headers(
         web_page_url: header_str(&headers, "profile-web-page-url")
             .map(|v| v.trim().to_string())
             .filter(|v| !v.is_empty()),
-        announce: decode_header(header_str(&headers, "announce"))
-            .filter(|a| !a.trim().is_empty()),
+        announce: decode_header(header_str(&headers, "announce")).filter(|a| !a.trim().is_empty()),
         is_encrypted: false,
     }
 }
@@ -415,7 +627,8 @@ mod tests {
 
     #[test]
     fn parses_headers() {
-        let json = r#"{"Profile-Title": "base64:SGVsbG8=", "Subscription-Userinfo": "upload=1; total=2"}"#;
+        let json =
+            r#"{"Profile-Title": "base64:SGVsbG8=", "Subscription-Userinfo": "upload=1; total=2"}"#;
         let meta = parse_subscription_headers(json, Some("fb"));
         assert_eq!(meta.title.as_deref(), Some("Hello"));
         assert_eq!(meta.total_bytes, 2);
