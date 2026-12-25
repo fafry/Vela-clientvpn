@@ -1041,3 +1041,112 @@ fn t17_raw_json_routing_overlay() {
         .iter()
         .any(|o| o["type"] == "block"));
 }
+
+#[test]
+fn t18_dns_presets_doq_and_fakeip() {
+    let vless = parse_uri(
+        "vless://11111111-1111-1111-1111-111111111111@node.example.com:443?security=tls&sni=node.example.com#Node",
+    )
+    .expect("parse vless");
+
+    // 1. DEFAULT preserves existing Xray and sing-box DNS config (no fakeip)
+    let xr_def = parse(&build_xray_config(&vless, &XrayBuildOptionsDto::default()).unwrap());
+    assert_eq!(
+        xr_def["dns"]["servers"],
+        json!(["https://1.1.1.1/dns-query", "tcp://8.8.8.8"])
+    );
+    let sb_def = parse(&build_singbox_config(&vless, &SingBoxBuildOptionsDto::default()).unwrap());
+    assert!(sb_def["dns"]["servers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|s| s["type"] != json!("fakeip")));
+
+    // 2. Xray with QUAD9_DOH and CLOUDFLARE_DOQ (maps DoQ -> DoH safely without +local leaks)
+    let xr_q9 = parse(
+        &build_xray_config(
+            &vless,
+            &XrayBuildOptionsDto {
+                dns_preset: "QUAD9_DOH".to_string(),
+                ..Default::default()
+            },
+        )
+        .unwrap(),
+    );
+    assert_eq!(
+        xr_q9["dns"]["servers"][0],
+        json!("https://dns.quad9.net/dns-query")
+    );
+    let xr_doq = parse(
+        &build_xray_config(
+            &vless,
+            &XrayBuildOptionsDto {
+                dns_preset: "CLOUDFLARE_DOQ".to_string(),
+                ..Default::default()
+            },
+        )
+        .unwrap(),
+    );
+    assert_eq!(
+        xr_doq["dns"]["servers"][0],
+        json!("https://cloudflare-dns.com/dns-query")
+    );
+
+    // 3. sing-box with CLOUDFLARE_DOQ + fakeip (IPv4 only omits inet6_range; IPV4_IPV6 adds fc00::/18)
+    let sb_doq_v4 = parse(
+        &build_singbox_config(
+            &vless,
+            &SingBoxBuildOptionsDto {
+                dns_preset: "CLOUDFLARE_DOQ".to_string(),
+                fake_ip_enabled: true,
+                ip_type: "IPV4".to_string(),
+                ..Default::default()
+            },
+        )
+        .unwrap(),
+    );
+    let remote_v4 = sb_doq_v4["dns"]["servers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["tag"] == "remote-dns")
+        .unwrap();
+    assert_eq!(remote_v4["type"], json!("quic"));
+    assert_eq!(remote_v4["server"], json!("dns.cloudflare.com"));
+    assert_eq!(remote_v4["server_port"], json!(853));
+    let fakeip_v4 = sb_doq_v4["dns"]["servers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["tag"] == "fakeip-dns")
+        .unwrap();
+    assert_eq!(fakeip_v4["type"], json!("fakeip"));
+    assert_eq!(fakeip_v4["inet4_range"], json!("198.18.0.0/15"));
+    assert!(fakeip_v4.get("inet6_range").is_none());
+
+    let sb_doq_dual = parse(
+        &build_singbox_config(
+            &vless,
+            &SingBoxBuildOptionsDto {
+                dns_preset: "ADGUARD_DOQ".to_string(),
+                fake_ip_enabled: true,
+                ip_type: "IPV4_IPV6".to_string(),
+                preset: "BYPASS_LOCAL_AND_COUNTRY".to_string(),
+                bypass_country_code: "ru".to_string(),
+                ..Default::default()
+            },
+        )
+        .unwrap(),
+    );
+    let fakeip_dual = sb_doq_dual["dns"]["servers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["tag"] == "fakeip-dns")
+        .unwrap();
+    assert_eq!(fakeip_dual["inet6_range"], json!("fc00::/18"));
+    let dns_rules = sb_doq_dual["dns"]["rules"].as_array().unwrap();
+    assert_eq!(dns_rules[0]["server"], json!("local-dns"));
+    assert_eq!(dns_rules[1]["server"], json!("fakeip-dns"));
+    assert_eq!(sb_doq_dual["route"]["rules"][0]["action"], json!("sniff"));
+}

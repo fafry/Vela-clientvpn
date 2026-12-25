@@ -306,7 +306,10 @@ private fun VelaRootScreen(
                 ipType = state.ipType,
                 customDnsEnabled = state.customDnsEnabled,
                 customDnsUrl = state.customDnsUrl,
+                dnsPreset = state.dnsPreset,
+                fakeIpEnabled = state.fakeIpEnabled,
                 autoFailoverEnabled = state.autoFailoverEnabled,
+                stallDetectionEnabled = state.stallDetectionEnabled,
                 xrayTunEngine = state.xrayTunEngine,
                 velaTunStackMode = state.velaTunStackMode,
                 blockQuicEnabled = state.blockQuicEnabled,
@@ -344,8 +347,16 @@ private fun VelaRootScreen(
             onTogglePause = { viewModel.toggleConnectionsPaused() },
             onToggleGroupByDomain = { viewModel.toggleConnectionsGrouped(it) },
             onClear = { viewModel.clearConnections() },
-            onAddDomainRule = { pattern, matchType, action ->
-                viewModel.addRoutingRule(pattern, matchType, action)
+            onAddDomainRule = { pattern, _, action ->
+                val quickAction = when (action) {
+                    com.velavpn.client.data.db.RoutingAction.DIRECT ->
+                        com.velavpn.client.core.connections.QuickRuleAction.DIRECT
+                    com.velavpn.client.data.db.RoutingAction.PROXY ->
+                        com.velavpn.client.core.connections.QuickRuleAction.PROXY
+                    com.velavpn.client.data.db.RoutingAction.BLOCK ->
+                        com.velavpn.client.core.connections.QuickRuleAction.BLOCK
+                }
+                viewModel.addOrMoveQuickRoutingRule(pattern, quickAction)
             },
             onReconnectVpn = { viewModel.reconnectIfActive() },
         )
@@ -406,8 +417,11 @@ private fun VelaRootScreen(
             label = "mainTabTransition",
         ) { tab ->
             when (tab) {
-                0 -> HomeScreen(
+                0 -> {
+                    val speedHistory by viewModel.speedHistory.collectAsStateWithLifecycle()
+                    HomeScreen(
                     state = state,
+                    speedHistory = speedHistory,
                     onToggleConnect = onToggleConnect,
                     onPauseVpn = { viewModel.pauseVpn() },
                     onStopVpn = { viewModel.stopVpn() },
@@ -436,6 +450,7 @@ private fun VelaRootScreen(
                     onDownloadUpdate = { viewModel.downloadAndInstallUpdate(it) },
                     onDismissUpdateBanner = { viewModel.dismissAvailableUpdate() },
                 )
+                }
                 1 -> ServersScreen(
                     state = state,
                     onSelectNode = { viewModel.selectNode(it) },
@@ -472,6 +487,13 @@ private fun VelaRootScreen(
                     hy2DefaultDownMbps = state.hy2DefaultDownMbps,
                     geoAssetsUpdatedAtMs = state.geoAssetsUpdatedAtMs,
                     isUpdatingGeoAssets = state.isUpdatingGeoAssets,
+                    autoUpdateGeoEnabled = state.autoUpdateGeoEnabled,
+                    lastGeoAutoSyncAtMs = state.lastGeoAutoSyncAtMs,
+                    onToggleAutoUpdateGeo = { viewModel.setAutoUpdateGeoEnabled(it) },
+                    monthlyTrafficMonth = state.monthlyTrafficMonth,
+                    monthlyUplinkBytes = state.monthlyUplinkBytes,
+                    monthlyDownlinkBytes = state.monthlyDownlinkBytes,
+                    onResetMonthlyTraffic = { viewModel.resetMonthlyTraffic() },
                     geoSource = state.geoSource,
                     customGeoIpUrl = state.customGeoIpUrl,
                     customGeoSiteUrl = state.customGeoSiteUrl,

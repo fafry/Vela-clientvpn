@@ -29,6 +29,8 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -160,14 +162,21 @@ fun LiveConnectionsScreen(
             showReconnectBanner = true
             scope.launch {
                 snackbarHostState.currentSnackbarData?.dismiss()
-                val res = snackbarHostState.showSnackbar(
-                    message = label,
-                    actionLabel = "Применить",
-                    duration = SnackbarDuration.Long,
-                )
-                if (res == SnackbarResult.ActionPerformed) {
-                    onReconnectVpn()
-                    showReconnectBanner = false
+                if (vpnStatus == VpnStatus.CONNECTED) {
+                    val res = snackbarHostState.showSnackbar(
+                        message = label,
+                        actionLabel = "Применить сейчас",
+                        duration = SnackbarDuration.Long,
+                    )
+                    if (res == SnackbarResult.ActionPerformed) {
+                        onReconnectVpn()
+                        showReconnectBanner = false
+                    }
+                } else {
+                    snackbarHostState.showSnackbar(
+                        message = label,
+                        duration = SnackbarDuration.Short,
+                    )
                 }
             }
         }
@@ -363,8 +372,11 @@ fun LiveConnectionsScreen(
                 containerColor = VelaSurface,
                 contentColor = VelaText,
             ) {
-                val root = DomainUtils.extractRootDomain(current.host)
-                val isIp = DomainUtils.isIpAddress(current.host)
+                val root = remember(current.host) { DomainUtils.extractRootDomain(current.host) }
+                val isIp = remember(current.host) { DomainUtils.isIpAddress(current.host) }
+                val hasSubdomain = !isIp && !root.equals(current.host, ignoreCase = true)
+                var useRootDomain by remember(current.id) { mutableStateOf(hasSubdomain) }
+                val effectiveTarget = if (hasSubdomain && useRootDomain) root else current.host
                 val matchType = if (isIp) RoutingMatchType.IP_CIDR else RoutingMatchType.DOMAIN_SUFFIX
 
                 Column(
@@ -391,41 +403,53 @@ fun LiveConnectionsScreen(
                         style = MaterialTheme.typography.labelMedium,
                         color = VelaMuted,
                     )
+
+                    if (hasSubdomain) {
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = !useRootDomain,
+                                onClick = { useRootDomain = false },
+                                label = { Text("Точный хост", fontSize = 12.sp) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = VelaEmerald.copy(alpha = 0.16f),
+                                    selectedLabelColor = VelaEmerald,
+                                ),
+                            )
+                            FilterChip(
+                                selected = useRootDomain,
+                                onClick = { useRootDomain = true },
+                                label = { Text("Домен: $root", fontSize = 12.sp) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = VelaEmerald.copy(alpha = 0.16f),
+                                    selectedLabelColor = VelaEmerald,
+                                ),
+                            )
+                        }
+                    }
+
                     Spacer(Modifier.height(10.dp))
                     VelaDivider()
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(6.dp))
 
-                    if (!isIp && root != current.host) {
-                        SheetActionRow("Базовый домен в Direct ($root)") {
-                            triggerRuleAdded(root, RoutingMatchType.DOMAIN_SUFFIX, RoutingAction.DIRECT, "$root → Direct")
-                            selectedEvent = null
-                        }
-                        SheetActionRow("Точный домен в Direct (${current.host})") {
-                            triggerRuleAdded(current.host, RoutingMatchType.DOMAIN_SUFFIX, RoutingAction.DIRECT, "${current.host} → Direct")
-                            selectedEvent = null
-                        }
-                    } else {
-                        SheetActionRow("Direct в 1 тап ($root)") {
-                            triggerRuleAdded(root, matchType, RoutingAction.DIRECT, "$root → Direct")
-                            selectedEvent = null
-                        }
+                    SheetActionRow("Всегда напрямую (Direct) — $effectiveTarget") {
+                        triggerRuleAdded(effectiveTarget, matchType, RoutingAction.DIRECT, "$effectiveTarget → Direct")
+                        selectedEvent = null
                     }
-
+                    SheetActionRow("Всегда через VPN (Proxy) — $effectiveTarget") {
+                        triggerRuleAdded(effectiveTarget, matchType, RoutingAction.PROXY, "$effectiveTarget → Proxy")
+                        selectedEvent = null
+                    }
+                    SheetActionRow("Заблокировать (Block) — $effectiveTarget") {
+                        triggerRuleAdded(effectiveTarget, matchType, RoutingAction.BLOCK, "$effectiveTarget → Block")
+                        selectedEvent = null
+                    }
                     VelaDivider()
-
-                    SheetActionRow("Proxy") {
-                        triggerRuleAdded(root, matchType, RoutingAction.PROXY, "$root → Proxy")
-                        selectedEvent = null
-                    }
-                    SheetActionRow("Блокировать") {
-                        triggerRuleAdded(root, matchType, RoutingAction.BLOCK, "$root → Block")
-                        selectedEvent = null
-                    }
-                    SheetActionRow("Копировать хост") {
-                        clipboard.setText(AnnotatedString(current.host))
+                    SheetActionRow("Скопировать ($effectiveTarget)") {
+                        clipboard.setText(AnnotatedString(effectiveTarget))
                         selectedEvent = null
                         scope.launch {
-                            snackbarHostState.showSnackbar("Скопировано: ${current.host}")
+                            snackbarHostState.showSnackbar("Скопировано: $effectiveTarget")
                         }
                     }
                     Spacer(Modifier.height(16.dp))

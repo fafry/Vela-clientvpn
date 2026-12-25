@@ -78,6 +78,15 @@ object VpnRuntimeState {
     private val _totalTxBytes = MutableStateFlow(0L)
     val totalTxBytes: StateFlow<Long> = _totalTxBytes.asStateFlow()
 
+    private val _monthlyTrafficMonth = MutableStateFlow("")
+    val monthlyTrafficMonth: StateFlow<String> = _monthlyTrafficMonth.asStateFlow()
+
+    private val _monthlyRxBytes = MutableStateFlow(0L)
+    val monthlyRxBytes: StateFlow<Long> = _monthlyRxBytes.asStateFlow()
+
+    private val _monthlyTxBytes = MutableStateFlow(0L)
+    val monthlyTxBytes: StateFlow<Long> = _monthlyTxBytes.asStateFlow()
+
     private val _lastError = MutableStateFlow<String?>(null)
     val lastError: StateFlow<String?> = _lastError.asStateFlow()
 
@@ -146,6 +155,12 @@ object VpnRuntimeState {
     fun updateSystemVpnFlags(alwaysOn: Boolean, lockdownEnabled: Boolean) {
         _isAlwaysOn.value = alwaysOn
         _isLockdownEnabled.value = lockdownEnabled
+    }
+
+    fun updateMonthlyTraffic(month: String, uplinkBytes: Long, downlinkBytes: Long) {
+        _monthlyTrafficMonth.value = month
+        _monthlyTxBytes.value = uplinkBytes.coerceAtLeast(0L)
+        _monthlyRxBytes.value = downlinkBytes.coerceAtLeast(0L)
     }
 
     fun updateStatus(

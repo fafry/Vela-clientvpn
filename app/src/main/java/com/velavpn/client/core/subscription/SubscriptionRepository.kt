@@ -132,6 +132,34 @@ class SubscriptionRepository @Inject constructor(
         }
     }
 
+    /**
+     * Adds or moves [rawTarget] into [action], deleting any conflicting duplicate rules
+     * matching the same normalized pattern across other match types/actions.
+     */
+    suspend fun addOrMoveQuickRoutingRule(
+        rawTarget: String,
+        action: com.velavpn.client.core.connections.QuickRuleAction,
+    ): com.velavpn.client.core.connections.QuickRoutingRuleHelper.NormalizedTarget? {
+        val normalized = com.velavpn.client.core.connections.QuickRoutingRuleHelper.normalizeTarget(rawTarget)
+            ?: return null
+        val allRules = routingRuleDao.getAllOnce()
+        val (updatedList, toDelete) = com.velavpn.client.core.connections.QuickRoutingRuleHelper.applyQuickRule(
+            existingRules = allRules,
+            rawTarget = normalized.pattern,
+            action = action,
+        ) ?: return null
+        val targetRule = updatedList.firstOrNull() ?: return null
+        for (dup in toDelete) {
+            routingRuleDao.delete(dup)
+        }
+        if (targetRule.id > 0L) {
+            routingRuleDao.update(targetRule)
+        } else {
+            routingRuleDao.insert(targetRule)
+        }
+        return normalized
+    }
+
     suspend fun toggleRoutingRule(rule: RoutingRuleEntity) {
         routingRuleDao.update(rule.copy(enabled = !rule.enabled))
     }

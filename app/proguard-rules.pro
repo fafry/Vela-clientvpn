@@ -41,6 +41,7 @@
     public static final android.os.Parcelable$Creator CREATOR;
 }
 -keep class com.velavpn.client.core.backup.BackupManualNodeDto { *; }
+-keep class com.velavpn.client.core.backup.BackupTunnelSettingsDto { *; }
 -keep class com.velavpn.client.core.backup.VelaBackupDto { *; }
 -keep class com.velavpn.client.core.backup.VelaEncryptedBackupDto { *; }
 -keep class com.velavpn.client.core.backup.BackupRestoreMode { *; }

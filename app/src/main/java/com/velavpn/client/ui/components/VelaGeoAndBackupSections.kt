@@ -85,6 +85,9 @@ fun GeoManagerSectionCard(
     ruleSetCount: Int,
     geoAssetsUpdatedAtMs: Long,
     isUpdatingGeoAssets: Boolean,
+    autoUpdateGeoEnabled: Boolean = true,
+    lastGeoAutoSyncAtMs: Long = 0L,
+    onToggleAutoUpdateGeo: (Boolean) -> Unit = {},
     onSelectGeoSource: (GeoSource) -> Unit,
     onUpdateCustomGeoUrls: (String, String) -> Unit,
     onUpdateGeoAssets: () -> Unit,
@@ -197,8 +200,30 @@ fun GeoManagerSectionCard(
                         fontFeatureSettings = VELA_TNUM,
                     ),
                 )
+                if (lastGeoAutoSyncAtMs > 0L) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "Автообновление: " + SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
+                            .format(Date(lastGeoAutoSyncAtMs)),
+                        style = TextStyle(
+                            color = VelaMuted,
+                            fontSize = 11.sp,
+                            fontFeatureSettings = VELA_TNUM,
+                        ),
+                    )
+                }
             }
         }
+
+        Spacer(Modifier.height(10.dp))
+        SettingsSwitchRow(
+            icon = Icons.Rounded.Language,
+            iconTint = VelaEmerald,
+            title = "Автообновление Geo/SRS по Wi-Fi",
+            subtitle = "Раз в 7 дней при зарядке / нормальном заряде батареи",
+            checked = autoUpdateGeoEnabled,
+            onCheckedChange = onToggleAutoUpdateGeo,
+        )
 
         Spacer(Modifier.height(12.dp))
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {

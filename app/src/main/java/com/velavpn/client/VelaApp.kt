@@ -4,10 +4,12 @@ import android.app.Application
 import android.content.Context
 import androidx.hilt.work.HiltWorkerFactory
 import androidx.work.Configuration
+import com.velavpn.client.core.vpn.GeoAssetSyncWorker
 import com.velavpn.client.core.vpn.LogSource
 import com.velavpn.client.core.vpn.ProcessHelper
 import com.velavpn.client.core.vpn.VpnIpcBridge
 import com.velavpn.client.core.vpn.VpnRuntimeState
+import com.velavpn.client.data.prefs.AppPrefsStore
 import dagger.hilt.android.HiltAndroidApp
 import java.io.File
 import java.text.SimpleDateFormat
@@ -21,6 +23,9 @@ class VelaApp : Application(), Configuration.Provider {
     @Inject
     lateinit var workerFactory: HiltWorkerFactory
 
+    @Inject
+    lateinit var prefsStore: AppPrefsStore
+
     override val workManagerConfiguration: Configuration
         get() = Configuration.Builder()
             .setWorkerFactory(workerFactory)
@@ -33,6 +38,9 @@ class VelaApp : Application(), Configuration.Provider {
         if (ProcessHelper.isMainProcess(this)) {
             VpnIpcBridge.registerMainProcessReceiver(this)
             loadLastCrashReport()
+            runCatching {
+                GeoAssetSyncWorker.syncSchedule(this, prefsStore.autoUpdateGeoEnabled)
+            }
         }
     }
 

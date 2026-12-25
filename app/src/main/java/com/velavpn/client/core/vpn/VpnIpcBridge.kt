@@ -82,6 +82,9 @@ object VpnIpcBridge {
     private const val EXTRA_DOWN_BYTES = "down_bytes"
     private const val EXTRA_UP_BPS = "up_bps"
     private const val EXTRA_DOWN_BPS = "down_bps"
+    private const val EXTRA_MONTHLY_MONTH = "monthly_month"
+    private const val EXTRA_MONTHLY_UP = "monthly_up"
+    private const val EXTRA_MONTHLY_DOWN = "monthly_down"
 
     private const val EXTRA_LOG_LINE = "log_line"
     private const val EXTRA_CONN_HOST = "conn_host"
@@ -297,6 +300,9 @@ object VpnIpcBridge {
                     putExtra(EXTRA_DOWN_BYTES, stats.downlinkBytes)
                     putExtra(EXTRA_UP_BPS, stats.uplinkBps)
                     putExtra(EXTRA_DOWN_BPS, stats.downlinkBps)
+                    putExtra(EXTRA_MONTHLY_MONTH, VpnRuntimeState.monthlyTrafficMonth.value)
+                    putExtra(EXTRA_MONTHLY_UP, VpnRuntimeState.monthlyTxBytes.value)
+                    putExtra(EXTRA_MONTHLY_DOWN, VpnRuntimeState.monthlyRxBytes.value)
                 }
                 ctx.sendBroadcast(intent)
             }
@@ -389,6 +395,14 @@ object VpnIpcBridge {
                                 downlinkBps = intent.getLongExtra(EXTRA_DOWN_BPS, 0L),
                             )
                         )
+                        val m = intent.getStringExtra(EXTRA_MONTHLY_MONTH).orEmpty()
+                        if (m.isNotEmpty()) {
+                            VpnRuntimeState.updateMonthlyTraffic(
+                                month = m,
+                                uplinkBytes = intent.getLongExtra(EXTRA_MONTHLY_UP, 0L),
+                                downlinkBytes = intent.getLongExtra(EXTRA_MONTHLY_DOWN, 0L),
+                            )
+                        }
                     }
                     ACTION_IPC_LOG -> {
                         val line = intent.getStringExtra(EXTRA_LOG_LINE) ?: return

@@ -69,6 +69,65 @@ class RuleSetManager @Inject constructor(
     fun listCachedRuleSets(): List<File> =
         cacheDir.listFiles { f -> f.isFile && f.name.endsWith(".srs") }?.toList().orEmpty()
 
+    /**
+     * Re-downloads all currently cached `.srs` rule-sets using [activeClient] and
+     * structural SRS validation, preserving existing valid files on per-file errors.
+     */
+    suspend fun refreshCachedRuleSets(): Result<Int> = withContext(Dispatchers.IO) {
+        val tags = listCachedRuleSets()
+            .map { it.name.removeSuffix(".srs") }
+            .filter { isValidRuleSetTag(it) }
+            .distinct()
+        if (tags.isEmpty()) return@withContext Result.success(0)
+        var updatedCount = 0
+        var lastError: Throwable? = null
+        val cacheRoot = cacheDir.canonicalFile
+        val client = activeClient()
+        for (tag in tags) {
+            try {
+                val url = remoteUrlForTag(tag)
+                val req = Request.Builder().url(url).build()
+                val call = client.newCall(req)
+                executeCancellable(call).use { resp ->
+                    if (!resp.isSuccessful) {
+                        throw IOException("HTTP ${resp.code} refreshing $tag")
+                    }
+                    val bytes = BoundedHttpReader.readResponseBytesLimited(
+                        response = resp,
+                        maxBytes = MAX_SRS_BYTES.toLong(),
+                        label = tag,
+                    )
+                    if (!isValidSrsBytes(bytes)) {
+                        throw IllegalStateException("Invalid SRS format for $tag")
+                    }
+                    val target = File(cacheRoot, "$tag.srs").canonicalFile
+                    val tmp = File(cacheRoot, "$tag.srs.tmp").canonicalFile
+                    if (target.parentFile != cacheRoot || tmp.parentFile != cacheRoot) {
+                        throw SecurityException("Invalid SRS path for $tag")
+                    }
+                    try {
+                        tmp.writeBytes(bytes)
+                        replaceAtomically(tmp, target)
+                        writeRuleSetMetadata(target, bytes, source = url)
+                        updatedCount++
+                    } catch (t: Throwable) {
+                        tmp.delete()
+                        throw t
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                lastError = t
+            }
+        }
+        if (updatedCount == 0 && lastError != null) {
+            Result.failure(lastError!!)
+        } else {
+            Result.success(updatedCount)
+        }
+    }
+
     fun importLocalSrs(fileName: String, bytes: ByteArray): Result<File> = runCatching {
         require(bytes.size >= MIN_SRS_BYTES) { "Файл .srs слишком мал (${bytes.size} байт)" }
         require(isValidSrsBytes(bytes)) { "Файл .srs повреждён или имеет неподдерживаемый формат" }

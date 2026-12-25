@@ -81,6 +81,12 @@ fn parse_custom_dns(raw_url: &str) -> Option<ParsedDnsTarget> {
             port: uri.port().unwrap_or(853),
             path: None,
         }),
+        "quic" => Some(ParsedDnsTarget {
+            dns_type: "quic".to_string(),
+            host,
+            port: uri.port().unwrap_or(853),
+            path: None,
+        }),
         _ => None,
     }
 }
@@ -882,7 +888,19 @@ pub fn build_singbox_config(
         }
     }
 
-    let custom_remote_dns = if options.custom_dns_enabled {
+    let preset_dns_url = match options.dns_preset.trim().to_ascii_uppercase().as_str() {
+        "CLOUDFLARE_DOH" => Some("https://cloudflare-dns.com/dns-query"),
+        "GOOGLE_DOH" => Some("https://dns.google/dns-query"),
+        "QUAD9_DOH" => Some("https://dns.quad9.net/dns-query"),
+        "ADGUARD_DOH" => Some("https://dns.adguard-dns.com/dns-query"),
+        "CLOUDFLARE_DOQ" => Some("quic://dns.cloudflare.com:853"),
+        "ADGUARD_DOQ" => Some("quic://dns.adguard-dns.com:853"),
+        _ => None,
+    };
+    let custom_remote_dns = if let Some(url) = preset_dns_url {
+        parse_custom_dns(url)
+    } else if options.custom_dns_enabled || options.dns_preset.trim().eq_ignore_ascii_case("CUSTOM")
+    {
         parse_custom_dns(&options.custom_dns_url)
     } else {
         None
@@ -938,12 +956,14 @@ pub fn build_singbox_config(
         servers.push(Value::Object(remote));
     }
     if options.fake_ip_enabled {
-        servers.push(json!({
-            "tag": "fakeip-dns",
-            "type": "fakeip",
-            "inet4_range": "198.18.0.0/15",
-            "inet6_range": "fc00::/18"
-        }));
+        let mut fakeip = Map::new();
+        fakeip.insert("tag".to_string(), json!("fakeip-dns"));
+        fakeip.insert("type".to_string(), json!("fakeip"));
+        fakeip.insert("inet4_range".to_string(), json!("198.18.0.0/15"));
+        if !options.ip_type.trim().eq_ignore_ascii_case(IP_TYPE_IPV4) {
+            fakeip.insert("inet6_range".to_string(), json!("fc00::/18"));
+        }
+        servers.push(Value::Object(fakeip));
     }
     dns.insert("servers".to_string(), Value::Array(servers));
 

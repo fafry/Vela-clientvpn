@@ -112,6 +112,16 @@ class VelaVpnService : VpnService() {
     private val lifecycleMutex = Mutex()
     private val stateGeneration = AtomicLong(0L)
     private val failoverSelector = AutoFailoverSelector()
+    private val stallDetector = StallDetector()
+    private val stallProbeMutex = Mutex()
+    private val trafficLock = Any()
+    private var lastObservedSessionUp: Long = 0L
+    private var lastObservedSessionDown: Long = 0L
+    private var pendingMonthlyUp: Long = 0L
+    private var pendingMonthlyDown: Long = 0L
+    private var lastMonthlyFlushMs: Long = 0L
+    private var stallProbeJob: Job? = null
+    @Volatile private var activeStallDetectionEnabled: Boolean = true
     private val cachedLargeIcon by lazy { resolveLargeIcon() }
     private val proxyHostDnsCache = ConcurrentHashMap<String, Pair<String, Long>>()
     private val proxyHostDnsTtlMs = 15L * 60L * 1000L
@@ -266,8 +276,7 @@ class VelaVpnService : VpnService() {
         val killSwitchEnabled = intent.getBooleanExtra(EXTRA_KILL_SWITCH_ENABLED, false)
         val localProxyConfig = intent.getStringExtra(EXTRA_LOCAL_PROXY_JSON)?.let { raw ->
             runCatching {
-                Json { ignoreUnknownKeys = true }
-                    .decodeFromString(LocalProxyConfig.serializer(), raw)
+                localProxyJson.decodeFromString(LocalProxyConfig.serializer(), raw)
             }.getOrNull()
         } ?: LocalProxySession.DISABLED
 
@@ -609,6 +618,16 @@ class VelaVpnService : VpnService() {
                 if (myGen != stateGeneration.get()) return@launch
 
                 acquireWakeLockIfEnabled(wakeLockEnabled)
+                flushPendingMonthlyTraffic(force = true)
+                synchronized(trafficLock) {
+                    lastObservedSessionUp = 0L
+                    lastObservedSessionDown = 0L
+                }
+                stallDetector.reset()
+                stallProbeJob?.cancel()
+                stallProbeJob = null
+                activeStallDetectionEnabled = runCatching { entryPoint().prefsStore().stallDetectionEnabled }
+                    .getOrDefault(true)
                 activeTunnelMode = tunnelMode
                 activeIpType = ipType
                 activeSplitMode = splitMode
@@ -887,6 +906,7 @@ class VelaVpnService : VpnService() {
                 downlinkBps = downlinkBps,
             )
             VpnRuntimeState.updateTraffic(stats)
+            recordSessionTrafficAndCheckStall(stats, myGen)
             if (showSpeedInNotification && VpnRuntimeState.status.value == VpnStatus.CONNECTED) {
                 runCatching {
                     updateNotification(
@@ -984,6 +1004,165 @@ class VelaVpnService : VpnService() {
                 }
             }
         }
+    }
+
+    private fun recordSessionTrafficAndCheckStall(stats: CoreTrafficStats, myGen: Long) {
+        val now = System.currentTimeMillis()
+        var shouldFlush = false
+        synchronized(trafficLock) {
+            if (stats.uplinkBytes < lastObservedSessionUp) {
+                lastObservedSessionUp = 0L
+            }
+            if (stats.downlinkBytes < lastObservedSessionDown) {
+                lastObservedSessionDown = 0L
+            }
+            val dUp = (stats.uplinkBytes - lastObservedSessionUp).coerceAtLeast(0L)
+            val dDown = (stats.downlinkBytes - lastObservedSessionDown).coerceAtLeast(0L)
+            lastObservedSessionUp = stats.uplinkBytes.coerceAtLeast(0L)
+            lastObservedSessionDown = stats.downlinkBytes.coerceAtLeast(0L)
+            pendingMonthlyUp += dUp
+            pendingMonthlyDown += dDown
+            if ((pendingMonthlyUp > 0L || pendingMonthlyDown > 0L) &&
+                now - lastMonthlyFlushMs >= MONTHLY_FLUSH_INTERVAL_MS
+            ) {
+                shouldFlush = true
+            }
+        }
+        if (shouldFlush) {
+            flushPendingMonthlyTraffic(force = false)
+        }
+
+        val pm = getSystemService(POWER_SERVICE) as? PowerManager
+        val isInteractive = pm?.isInteractive ?: true
+        val statusNow = VpnRuntimeState.status.value
+        val action = stallDetector.onTrafficSample(
+            nowMs = now,
+            enabled = activeStallDetectionEnabled,
+            isConnected = statusNow == VpnStatus.CONNECTED,
+            isKillSwitchBlocking = statusNow == VpnStatus.RECONNECTING_BLOCKED,
+            isScreenInteractive = isInteractive,
+            uplinkBytes = stats.uplinkBytes,
+            downlinkBytes = stats.downlinkBytes,
+        )
+        if (action == StallDetector.StallAction.RUN_PROBE) {
+            launchStallProbeSequence(myGen, stats.uplinkBytes, stats.downlinkBytes)
+        }
+    }
+
+    private fun flushPendingMonthlyTraffic(force: Boolean) {
+        val dUp: Long
+        val dDown: Long
+        val now = System.currentTimeMillis()
+        synchronized(trafficLock) {
+            if (pendingMonthlyUp <= 0L && pendingMonthlyDown <= 0L) return
+            if (!force && now - lastMonthlyFlushMs < MONTHLY_FLUSH_INTERVAL_MS) return
+            dUp = pendingMonthlyUp
+            dDown = pendingMonthlyDown
+            pendingMonthlyUp = 0L
+            pendingMonthlyDown = 0L
+            lastMonthlyFlushMs = now
+        }
+        runCatching {
+            val prefs = entryPoint().prefsStore()
+            val month = com.velavpn.client.data.prefs.AppPrefsStore.currentYearMonth(now)
+            val (totalUp, totalDown) = prefs.recordMonthlyTraffic(dUp, dDown, month)
+            VpnRuntimeState.updateMonthlyTraffic(month, totalUp, totalDown)
+        }
+    }
+
+    private fun launchStallProbeSequence(myGen: Long, initialUp: Long, initialDown: Long) {
+        if (stallProbeJob?.isActive == true) return
+        stallProbeJob = serviceScope.launch {
+            stallProbeMutex.withLock {
+                if (myGen != stateGeneration.get() || VpnRuntimeState.status.value != VpnStatus.CONNECTED) {
+                    return@withLock
+                }
+                VpnRuntimeState.appendLog(
+                    "Stall suspected (uplink advancing, downlink flat); running active probe",
+                    LogSource.APP,
+                )
+                val firstOk = runActiveTunnelProbe()
+                val firstAction = stallDetector.recordProbeResult(
+                    nowMs = System.currentTimeMillis(),
+                    probeSucceeded = firstOk,
+                    uplinkBytes = initialUp,
+                    downlinkBytes = initialDown,
+                )
+                if (firstAction == StallDetector.StallAction.NONE) {
+                    return@withLock
+                }
+                if (firstAction == StallDetector.StallAction.SCHEDULE_RETRY_PROBE) {
+                    VpnRuntimeState.appendLog(
+                        "Stall probe #1 failed; retrying in ${stallDetector.recommendedRetryDelayMs() / 1000L}s",
+                        LogSource.APP,
+                    )
+                    delay(stallDetector.recommendedRetryDelayMs())
+                    if (myGen != stateGeneration.get() || VpnRuntimeState.status.value != VpnStatus.CONNECTED) {
+                        return@withLock
+                    }
+                    val secondOk = runActiveTunnelProbe()
+                    val secondAction = stallDetector.recordProbeResult(
+                        nowMs = System.currentTimeMillis(),
+                        probeSucceeded = secondOk,
+                        uplinkBytes = lastObservedSessionUp,
+                        downlinkBytes = lastObservedSessionDown,
+                    )
+                    if (secondAction == StallDetector.StallAction.RECOVER_STALL) {
+                        recoverFromConfirmedStall(myGen)
+                    }
+                } else if (firstAction == StallDetector.StallAction.RECOVER_STALL) {
+                    recoverFromConfirmedStall(myGen)
+                }
+            }
+        }
+    }
+
+    private suspend fun runActiveTunnelProbe(): Boolean {
+        return if (activeCoreType == CoreType.XRAY &&
+            activeXrayTunEngine == XrayTunEngine.VELA_TUN &&
+            !activeHasLocalProxy &&
+            !lastConfigJson.isNullOrBlank()
+        ) {
+            val worker = boundWorker ?: return false
+            runCatching {
+                worker.measureDelay(lastConfigJson, "https://www.gstatic.com/generate_204") > 0L
+            }.getOrDefault(false)
+        } else {
+            FailoverRuntimeHelper.probeThroughLocalProxy(activeTunnelMode, timeoutMs = 4_000)
+        }
+    }
+
+    private suspend fun recoverFromConfirmedStall(myGen: Long) {
+        if (myGen != stateGeneration.get()) return
+        val cooldownSec = stallDetector.currentCooldownRemainingMs(System.currentTimeMillis()) / 1000L
+        VpnRuntimeState.appendLog(
+            "Stall confirmed (2 failed probes); recovering (autoFailover=$activeAutoFailover, cooldown=${cooldownSec}s)",
+            LogSource.APP,
+        )
+        if (activeAutoFailover && (activeFailoverContext?.candidates?.size ?: 0) > 1) {
+            runSingleFailoverProbe("stall_detected", forceSwitch = true)
+            return
+        }
+        val cfg = lastConfigJson ?: return
+        startVpnTunnel(
+            configJson = cfg,
+            nodeId = lastNodeId,
+            nodeName = lastNodeName,
+            coreType = lastCoreType,
+            splitMode = lastSplitMode,
+            splitPackages = lastSplitPackages,
+            tunnelMode = lastTunnelMode,
+            ipType = lastIpType,
+            showSpeedInNotification = lastShowSpeed,
+            wakeLockEnabled = lastWakeLock,
+            autoFailoverEnabled = lastAutoFailover,
+            autoSelectMode = lastAutoSelectMode,
+            failoverContextJson = lastFailoverContextJson,
+            xrayTunEngine = lastXrayTunEngine,
+            velaTunStack = lastVelaTunStack,
+            killSwitchEnabled = lastKillSwitchEnabled,
+            localProxyConfig = lastLocalProxyConfig,
+        )
     }
 
     private fun stopWorkerOnlyLocked() {
@@ -1281,33 +1460,23 @@ class VelaVpnService : VpnService() {
         }
     }.getOrDefault(false)
 
-    private suspend fun runSingleFailoverProbe(reason: String) {
+    private suspend fun runSingleFailoverProbe(reason: String, forceSwitch: Boolean = false) {
         failoverMutex.withLock {
             if (!activeAutoFailover || VpnRuntimeState.status.value != VpnStatus.CONNECTED) return
             val ctx = activeFailoverContext ?: return
-            val probeOk = if (activeCoreType == CoreType.XRAY &&
-                activeXrayTunEngine == XrayTunEngine.VELA_TUN &&
-                !activeHasLocalProxy &&
-                !lastConfigJson.isNullOrBlank()
-            ) {
-                val worker = boundWorker
-                if (worker != null) {
-                    runCatching {
-                        worker.measureDelay(lastConfigJson, "https://www.gstatic.com/generate_204") > 0L
-                    }.getOrDefault(false)
-                } else {
-                    false
-                }
+            val shouldSwitch = if (forceSwitch) {
+                true
             } else {
-                FailoverRuntimeHelper.probeThroughLocalProxy(activeTunnelMode, timeoutMs = 4000)
-            }
-            val hasDeviceInternet = hasUnderlyingDeviceInternet()
-            val shouldSwitch = failoverSelector.recordProbeResult(probeOk, hasDeviceInternet)
-            if (!probeOk) {
-                VpnRuntimeState.appendLog(
-                    "Watchdog probe failed ($reason, internet=$hasDeviceInternet, streak=${failoverSelector.failures}/2)",
-                    LogSource.APP,
-                )
+                val probeOk = runActiveTunnelProbe()
+                val hasDeviceInternet = hasUnderlyingDeviceInternet()
+                val res = failoverSelector.recordProbeResult(probeOk, hasDeviceInternet)
+                if (!probeOk) {
+                    VpnRuntimeState.appendLog(
+                        "Watchdog probe failed ($reason, internet=$hasDeviceInternet, streak=${failoverSelector.failures}/2)",
+                        LogSource.APP,
+                    )
+                }
+                res
             }
             if (!shouldSwitch) return
 
@@ -1460,6 +1629,10 @@ class VelaVpnService : VpnService() {
     }
 
     private suspend fun cleanupWorkerAndTunLocked() {
+        stallProbeJob?.cancel()
+        stallProbeJob = null
+        stallDetector.reset()
+        flushPendingMonthlyTraffic(force = true)
         stopWorkerOnlyLocked()
         unbindWorkerLocked()
         // Strict lifecycle order: stop worker core/tun2socks BEFORE closing host ParcelFileDescriptor
@@ -1625,6 +1798,9 @@ class VelaVpnService : VpnService() {
         pauseJob?.cancel()
         pauseJob = null
         failoverWatchdogJob?.cancel()
+        stallProbeJob?.cancel()
+        stallProbeJob = null
+        flushPendingMonthlyTraffic(force = true)
         unregisterNetworkCallback()
         releaseWakeLock()
         runCatching {
@@ -1858,9 +2034,11 @@ class VelaVpnService : VpnService() {
         const val DEFAULT_TUN_MTU = 1400
         const val DEFAULT_TUN_IPV4 = "10.0.0.1"
         const val DEFAULT_TUN_IPV6 = "fdfe:dcba:9876::1"
+        private const val MONTHLY_FLUSH_INTERVAL_MS = 30_000L
         private const val CHANNEL_ID = "vela_vpn_tunnel"
         const val NOTIFICATION_ID = 2001
         private val IPV4_LITERAL_REGEX = Regex("^\\d{1,3}(\\.\\d{1,3}){3}$")
+        private val localProxyJson = Json { ignoreUnknownKeys = true }
 
         fun workerClassFor(coreType: CoreType): Class<out BaseVpnWorkerService> = when (coreType) {
             CoreType.SING_BOX -> SingBoxWorkerService::class.java

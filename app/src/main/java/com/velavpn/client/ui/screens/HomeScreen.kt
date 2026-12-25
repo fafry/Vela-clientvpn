@@ -16,6 +16,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -93,8 +94,10 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import com.velavpn.client.ui.SpeedSample
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -147,6 +150,7 @@ import kotlin.math.ceil
 @Composable
 fun HomeScreen(
     state: MainUiState,
+    speedHistory: List<SpeedSample> = emptyList(),
     onToggleConnect: () -> Unit,
     onPauseVpn: () -> Unit,
     onStopVpn: () -> Unit,
@@ -223,6 +227,7 @@ fun HomeScreen(
 
             HeroZone(
                 state = state,
+                speedHistory = speedHistory,
                 allNodes = allNodes,
                 activeSubTitle = activeSubGroup?.subscription?.title,
                 onToggleConnect = onToggleConnect,
@@ -453,6 +458,7 @@ private fun VelaHomeTopBar(
 @Composable
 private fun HeroZone(
     state: MainUiState,
+    speedHistory: List<SpeedSample>,
     allNodes: List<ServerNodeEntity>,
     activeSubTitle: String?,
     onToggleConnect: () -> Unit,
@@ -615,7 +621,12 @@ private fun HeroZone(
             fontWeight = FontWeight.SemiBold,
         )
 
-        HeroLiveMetrics(status = status)
+        HeroLiveMetrics(
+            status = status,
+            speedHistory = speedHistory,
+            monthlyRxBytes = state.monthlyDownlinkBytes,
+            monthlyTxBytes = state.monthlyUplinkBytes,
+        )
 
         val errText = state.lastError.orEmpty().trim()
         AnimatedVisibility(visible = (status == VpnStatus.ERROR || status == VpnStatus.RECONNECTING_BLOCKED) && errText.isNotEmpty()) {
@@ -778,12 +789,19 @@ private fun HeroZone(
 }
 
 @Composable
-private fun HeroLiveMetrics(status: VpnStatus) {
+private fun HeroLiveMetrics(
+    status: VpnStatus,
+    speedHistory: List<SpeedSample>,
+    monthlyRxBytes: Long,
+    monthlyTxBytes: Long,
+) {
     if (status != VpnStatus.CONNECTED) return
 
     val connectedSinceMs by VpnRuntimeState.connectedSinceMs.collectAsStateWithLifecycle()
     val rxBytesPerSec by VpnRuntimeState.rxBytesPerSec.collectAsStateWithLifecycle()
     val txBytesPerSec by VpnRuntimeState.txBytesPerSec.collectAsStateWithLifecycle()
+    val totalRxBytes by VpnRuntimeState.totalRxBytes.collectAsStateWithLifecycle()
+    val totalTxBytes by VpnRuntimeState.totalTxBytes.collectAsStateWithLifecycle()
 
     var elapsedSec by remember { mutableLongStateOf(0L) }
     LaunchedEffect(status, connectedSinceMs) {
@@ -799,7 +817,9 @@ private fun HeroLiveMetrics(status: VpnStatus) {
     }
 
     Column(
-        modifier = Modifier.padding(top = 6.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(
@@ -816,6 +836,116 @@ private fun HeroLiveMetrics(status: VpnStatus) {
             fontSize = 13.sp,
             style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = VELA_TNUM),
         )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = "Сессия: ${formatTrafficBytes(totalRxBytes + totalTxBytes)} · Месяц: ${formatTrafficBytes(monthlyRxBytes + monthlyTxBytes)}",
+            color = VelaMuted,
+            fontSize = 11.sp,
+            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = VELA_TNUM),
+        )
+        if (speedHistory.size >= 2) {
+            Spacer(Modifier.height(10.dp))
+            LiveSpeedSparkline(
+                samples = speedHistory,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun LiveSpeedSparkline(
+    samples: List<SpeedSample>,
+    modifier: Modifier = Modifier,
+) {
+    val peakBps = remember(samples) {
+        samples.maxOfOrNull { maxOf(it.downBytesPerSec, it.upBytesPerSec) }?.coerceAtLeast(1024L) ?: 1024L
+    }
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(VelaSurface)
+            .border(1.dp, VelaBorder, RoundedCornerShape(14.dp))
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "↓ Download   ↑ Upload",
+                color = VelaMuted,
+                fontSize = 10.sp,
+            )
+            Text(
+                text = "Пик: ${VelaVpnService.formatRate(peakBps)}",
+                color = VelaEmerald,
+                fontSize = 10.sp,
+                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = VELA_TNUM),
+            )
+        }
+        Spacer(Modifier.height(4.dp))
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(56.dp),
+        ) {
+            val w = size.width
+            val h = size.height
+            val n = samples.size
+            if (n < 2 || w <= 0f || h <= 0f) return@Canvas
+            val maxVal = peakBps.toFloat().coerceAtLeast(1f)
+            val stepX = w / (n - 1).coerceAtLeast(1)
+
+            fun buildSmoothPath(selector: (SpeedSample) -> Long): Pair<Path, Path> {
+                val line = Path()
+                val fill = Path()
+                var prevX = 0f
+                var prevY = h - (selector(samples[0]).toFloat() / maxVal).coerceIn(0f, 1f) * (h - 4f) - 2f
+                line.moveTo(prevX, prevY)
+                fill.moveTo(prevX, h)
+                fill.lineTo(prevX, prevY)
+                for (i in 1 until n) {
+                    val x = i * stepX
+                    val y = h - (selector(samples[i]).toFloat() / maxVal).coerceIn(0f, 1f) * (h - 4f) - 2f
+                    val cx = (prevX + x) * 0.5f
+                    line.cubicTo(cx, prevY, cx, y, x, y)
+                    fill.cubicTo(cx, prevY, cx, y, x, y)
+                    prevX = x
+                    prevY = y
+                }
+                fill.lineTo(w, h)
+                fill.close()
+                return line to fill
+            }
+
+            val (downLine, downFill) = buildSmoothPath { it.downBytesPerSec }
+            val (upLine, upFill) = buildSmoothPath { it.upBytesPerSec }
+
+            drawPath(
+                path = downFill,
+                brush = Brush.verticalGradient(listOf(VelaEmerald.copy(alpha = 0.28f), Color.Transparent)),
+            )
+            drawPath(
+                path = upFill,
+                brush = Brush.verticalGradient(listOf(VelaBlue.copy(alpha = 0.20f), Color.Transparent)),
+            )
+            drawPath(path = downLine, color = VelaEmerald, style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round))
+            drawPath(path = upLine, color = VelaBlue, style = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round))
+        }
+    }
+}
+
+private fun formatTrafficBytes(bytes: Long): String {
+    val safe = bytes.coerceAtLeast(0L)
+    return when {
+        safe >= 1024L * 1024L * 1024L -> String.format(java.util.Locale.US, "%.2f ГБ", safe / (1024.0 * 1024.0 * 1024.0))
+        safe >= 1024L * 1024L -> String.format(java.util.Locale.US, "%.1f МБ", safe / (1024.0 * 1024.0))
+        safe >= 1024L -> String.format(java.util.Locale.US, "%.0f КБ", safe / 1024.0)
+        else -> "$safe Б"
     }
 }
 

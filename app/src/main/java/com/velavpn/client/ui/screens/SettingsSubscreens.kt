@@ -344,6 +344,10 @@ internal fun ConnectionSubscreen(
     hy2DefaultDownMbps: Int,
     autoFailoverEnabled: Boolean,
     autoConnectOnStart: Boolean,
+    monthlyTrafficMonth: String = "",
+    monthlyUplinkBytes: Long = 0L,
+    monthlyDownlinkBytes: Long = 0L,
+    onResetMonthlyTraffic: () -> Unit = {},
     onSelectCoreStrategy: (CoreStrategy) -> Unit,
     onUpdateHy2SpeedLimits: (Int, Int) -> Unit,
     onToggleAutoFailover: (Boolean) -> Unit,
@@ -474,7 +478,35 @@ internal fun ConnectionSubscreen(
                     Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = VelaMuted)
                 },
             )
+            VelaDivider()
+            val monthLabel = monthlyTrafficMonth.ifBlank { "текущий месяц" }
+            val monthTotal = formatBytesShort(monthlyDownlinkBytes + monthlyUplinkBytes)
+            SettingsRow(
+                icon = Icons.Rounded.CleaningServices,
+                iconTint = VelaAmber,
+                title = "Трафик за месяц ($monthLabel)",
+                subtitle = "↓ ${formatBytesShort(monthlyDownlinkBytes)} · ↑ ${formatBytesShort(monthlyUplinkBytes)} · всего $monthTotal",
+                onClick = onResetMonthlyTraffic,
+                trailing = {
+                    Text(
+                        text = "Сбросить",
+                        color = VelaAmber,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                },
+            )
         }
+    }
+}
+
+private fun formatBytesShort(bytes: Long): String {
+    val safe = bytes.coerceAtLeast(0L)
+    return when {
+        safe >= 1024L * 1024L * 1024L -> String.format(java.util.Locale.US, "%.2f ГБ", safe / (1024.0 * 1024.0 * 1024.0))
+        safe >= 1024L * 1024L -> String.format(java.util.Locale.US, "%.1f МБ", safe / (1024.0 * 1024.0))
+        safe >= 1024L -> String.format(java.util.Locale.US, "%.0f КБ", safe / 1024.0)
+        else -> "$safe Б"
     }
 }
 
@@ -651,6 +683,9 @@ internal fun PingSubscreen(
 internal fun GeoRoutingSubscreen(
     geoAssetsUpdatedAtMs: Long,
     isUpdatingGeoAssets: Boolean,
+    autoUpdateGeoEnabled: Boolean = true,
+    lastGeoAutoSyncAtMs: Long = 0L,
+    onToggleAutoUpdateGeo: (Boolean) -> Unit = {},
     geoSource: GeoSource,
     customGeoIpUrl: String,
     customGeoSiteUrl: String,
@@ -680,6 +715,9 @@ internal fun GeoRoutingSubscreen(
             ruleSetCount = ruleSetCount,
             geoAssetsUpdatedAtMs = geoAssetsUpdatedAtMs,
             isUpdatingGeoAssets = isUpdatingGeoAssets,
+            autoUpdateGeoEnabled = autoUpdateGeoEnabled,
+            lastGeoAutoSyncAtMs = lastGeoAutoSyncAtMs,
+            onToggleAutoUpdateGeo = onToggleAutoUpdateGeo,
             onSelectGeoSource = onSelectGeoSource,
             onUpdateCustomGeoUrls = onUpdateCustomGeoUrls,
             onUpdateGeoAssets = onUpdateGeoAssets,

@@ -5,6 +5,7 @@ import com.velavpn.client.data.db.RoutingRuleEntity
 import com.velavpn.client.data.prefs.CoreStrategy
 import com.velavpn.client.data.prefs.CoreType
 import com.velavpn.client.data.prefs.DnsMode
+import com.velavpn.client.data.prefs.DnsPreset
 import com.velavpn.client.data.prefs.IpType
 import com.velavpn.client.data.prefs.RoutingPreset
 import com.velavpn.client.data.prefs.TunnelMode
@@ -45,6 +46,7 @@ data class FailoverContextPayload(
     val routingPreset: String = "ALL_VPN",
     val bypassCountryCode: String = "ru",
     val dnsMode: String = "DOH",
+    val dnsPreset: String = "DEFAULT",
     val fakeIpEnabled: Boolean = false,
     val routingProfilesEnabled: Boolean = true,
     val muxEnabled: Boolean = false,
@@ -118,6 +120,10 @@ object FailoverRuntimeHelper {
         runCatching { DnsMode.valueOf(name?.trim()?.uppercase() ?: "DOH") }
             .getOrDefault(DnsMode.DOH)
 
+    private fun resolveDnsPreset(name: String?): DnsPreset =
+        runCatching { DnsPreset.valueOf(name?.trim()?.uppercase() ?: "DEFAULT") }
+            .getOrDefault(DnsPreset.DEFAULT)
+
     private fun resolveIpType(name: String?): IpType =
         runCatching { IpType.valueOf(name?.trim()?.uppercase() ?: "IPV4") }
             .getOrDefault(IpType.IPV4)
@@ -141,6 +147,7 @@ object FailoverRuntimeHelper {
         val preset = resolvePreset(ctx.routingPreset)
         val tunnelMode = resolveTunnelMode(ctx.tunnelMode)
         val dnsMode = resolveDnsMode(ctx.dnsMode)
+        val dnsPreset = resolveDnsPreset(ctx.dnsPreset)
         val ipType = resolveIpType(ctx.ipType)
         val country = ctx.bypassCountryCode.trim().lowercase().ifBlank { "ru" }
         val rules = ctx.customRules.map {
@@ -180,6 +187,7 @@ object FailoverRuntimeHelper {
                         preset = preset,
                         bypassCountryCode = country,
                         dnsMode = dnsMode,
+                        dnsPreset = dnsPreset,
                         fakeDnsEnabled = ctx.fakeIpEnabled,
                         tlsFragmentEnabled = ctx.tlsFragmentEnabled,
                         fragmentPackets = ctx.tlsFragmentPackets,
@@ -211,6 +219,7 @@ object FailoverRuntimeHelper {
                         preset = preset,
                         bypassCountryCode = country,
                         dnsMode = dnsMode,
+                        dnsPreset = dnsPreset,
                         fakeIpEnabled = ctx.fakeIpEnabled,
                         hy2DefaultUpMbps = ctx.hy2DefaultUpMbps,
                         hy2DefaultDownMbps = ctx.hy2DefaultDownMbps,

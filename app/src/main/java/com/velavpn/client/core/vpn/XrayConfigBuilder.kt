@@ -7,6 +7,7 @@ import com.velavpn.client.data.db.RoutingAction
 import com.velavpn.client.data.db.RoutingMatchType
 import com.velavpn.client.data.db.RoutingRuleEntity
 import com.velavpn.client.data.prefs.DnsMode
+import com.velavpn.client.data.prefs.DnsPreset
 import com.velavpn.client.data.prefs.IpType
 import com.velavpn.client.data.prefs.RoutingPreset
 import kotlinx.serialization.encodeToString
@@ -33,6 +34,7 @@ data class XrayBuildOptions(
     val preset: RoutingPreset = RoutingPreset.ALL_VPN,
     val bypassCountryCode: String = "ru",
     val dnsMode: DnsMode = DnsMode.DOH,
+    val dnsPreset: DnsPreset = DnsPreset.DEFAULT,
     val fakeDnsEnabled: Boolean = false,
     val tlsFragmentEnabled: Boolean = false,
     val fragmentPackets: String = "tlshello",
@@ -636,15 +638,21 @@ object XrayConfigBuilder {
 
     private fun dnsServersArray(options: XrayBuildOptions): JsonArray = buildJsonArray {
         if (options.fakeDnsEnabled) add(JsonPrimitive("fakedns"))
-        val custom = options.customDnsUrl.trim()
-        val customValid = options.customDnsEnabled && custom.isNotEmpty() && isValidXrayDnsAddress(custom)
-        if (options.customDnsEnabled && custom.isNotEmpty() && !customValid) {
-            VpnRuntimeState.appendLog("Custom DNS '$custom' is invalid; using $FALLBACK_DNS", LogSource.XRAY)
-        }
-        if (customValid) {
-            add(JsonPrimitive(custom))
+        val presetUrl = options.dnsPreset.xrayUrl.takeIf { it.isNotBlank() }
+        if (presetUrl != null) {
+            add(JsonPrimitive(presetUrl))
         } else {
-            add(JsonPrimitive(FALLBACK_DNS))
+            val custom = options.customDnsUrl.trim()
+            val shouldUseCustom = options.customDnsEnabled || options.dnsPreset == DnsPreset.CUSTOM
+            val customValid = shouldUseCustom && custom.isNotEmpty() && isValidXrayDnsAddress(custom)
+            if (shouldUseCustom && custom.isNotEmpty() && !customValid) {
+                VpnRuntimeState.appendLog("Custom DNS '$custom' is invalid; using $FALLBACK_DNS", LogSource.XRAY)
+            }
+            if (customValid) {
+                add(JsonPrimitive(custom))
+            } else {
+                add(JsonPrimitive(FALLBACK_DNS))
+            }
         }
         add(JsonPrimitive("tcp://8.8.8.8"))
     }

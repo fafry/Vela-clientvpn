@@ -65,10 +65,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import com.velavpn.client.core.vpn.AlwaysOnVpnPolicy
+import com.velavpn.client.core.vpn.DnsConfigValidator
+import com.velavpn.client.data.prefs.DnsPreset
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -108,7 +112,10 @@ data class TunnelSettingsDraft(
     val ipType: IpType,
     val customDnsEnabled: Boolean,
     val customDnsUrl: String,
+    val dnsPreset: DnsPreset = DnsPreset.DEFAULT,
+    val fakeIpEnabled: Boolean = false,
     val autoFailoverEnabled: Boolean = true,
+    val stallDetectionEnabled: Boolean = true,
     val xrayTunEngine: XrayTunEngine = XrayTunEngine.VELA_TUN,
     val velaTunStackMode: VelaTunStackMode = VelaTunStackMode.GVISOR,
     val blockQuicEnabled: Boolean = false,
@@ -119,7 +126,7 @@ data class TunnelSettingsDraft(
     val isLockdownEnabled: Boolean = false,
 )
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun TunnelSettingsScreen(
     initial: TunnelSettingsDraft,
@@ -377,25 +384,63 @@ fun TunnelSettingsScreen(
                 VelaDivider()
                 Spacer(Modifier.height(10.dp))
 
-                SettingsSwitchRow(
-                    icon = Icons.Rounded.Dns,
-                    iconTint = VelaBlue,
-                    title = "Кастомный DNS",
-                    subtitle = "Собственный DoH (https://…) или DoT (tls://…)",
-                    checked = draft.customDnsEnabled,
-                    onCheckedChange = {
-                        draft = draft.copy(customDnsEnabled = it)
-                    },
+                val dnsError = remember(draft.dnsPreset, draft.customDnsEnabled, draft.customDnsUrl) {
+                    if (draft.dnsPreset == DnsPreset.CUSTOM || (draft.customDnsEnabled && draft.customDnsUrl.isNotBlank())) {
+                        val res = DnsConfigValidator.validate(draft.customDnsUrl)
+                        if (res.isValid) null else res.errorMessage
+                    } else null
+                }
+                Text(
+                    text = "DNS и FakeIP",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = VelaText,
                 )
+                Spacer(Modifier.height(8.dp))
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    DnsPreset.entries.forEach { preset ->
+                        val selected = draft.dnsPreset == preset
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (selected) VelaEmerald.copy(alpha = 0.14f) else VelaSurfaceHigh)
+                                .border(
+                                    width = 1.dp,
+                                    color = if (selected) VelaEmerald else VelaBorder,
+                                    shape = RoundedCornerShape(10.dp),
+                                )
+                                .clickable {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    draft = draft.copy(
+                                        dnsPreset = preset,
+                                        customDnsEnabled = preset == DnsPreset.CUSTOM,
+                                    )
+                                }
+                                .padding(horizontal = 11.dp, vertical = 7.dp),
+                        ) {
+                            Text(
+                                text = preset.label,
+                                fontSize = 12.sp,
+                                color = if (selected) VelaEmerald else VelaMuted,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            )
+                        }
+                    }
+                }
 
-                AnimatedVisibility(visible = draft.customDnsEnabled) {
-                    Column(modifier = Modifier.padding(top = 6.dp)) {
+                AnimatedVisibility(visible = draft.dnsPreset == DnsPreset.CUSTOM || draft.customDnsEnabled) {
+                    Column(modifier = Modifier.padding(top = 8.dp)) {
                         OutlinedTextField(
                             value = draft.customDnsUrl,
-                            onValueChange = { draft = draft.copy(customDnsUrl = it) },
-                            label = { Text("Адрес DoH / DoT сервера") },
-                            placeholder = { Text("https://dns.quad9.net/dns-query") },
+                            onValueChange = { draft = draft.copy(customDnsUrl = it, customDnsEnabled = true) },
+                            label = { Text("Адрес DoH / DoQ / DoT / IP") },
+                            placeholder = { Text("https://dns.quad9.net/dns-query или quic://dns.cloudflare.com:853") },
                             singleLine = true,
+                            isError = dnsError != null,
+                            supportingText = dnsError?.let { msg -> { Text(msg, color = VelaRed) } },
                             textStyle = MaterialTheme.typography.bodyMedium.copy(
                                 color = VelaText,
                                 fontFeatureSettings = VELA_TNUM,
@@ -415,6 +460,18 @@ fun TunnelSettingsScreen(
                         )
                     }
                 }
+
+                Spacer(Modifier.height(10.dp))
+                SettingsSwitchRow(
+                    icon = Icons.Rounded.Dns,
+                    iconTint = VelaBlue,
+                    title = "FakeIP (sing-box)",
+                    subtitle = "Мгновенный резолв через виртуальный пул 198.18.0.0/15 (и fc00::/18 для IPv6); прямой трафик РФ и sniff сохраняются",
+                    checked = draft.fakeIpEnabled,
+                    onCheckedChange = {
+                        draft = draft.copy(fakeIpEnabled = it)
+                    },
+                )
             }
 
             // ── 3. Indicators & performance ───────────────────────────────────
@@ -457,6 +514,21 @@ fun TunnelSettingsScreen(
                     checked = draft.autoFailoverEnabled,
                     onCheckedChange = {
                         draft = draft.copy(autoFailoverEnabled = it)
+                    },
+                )
+
+                Spacer(Modifier.height(10.dp))
+                VelaDivider()
+                Spacer(Modifier.height(10.dp))
+
+                SettingsSwitchRow(
+                    icon = Icons.Rounded.Speed,
+                    iconTint = VelaBlue,
+                    title = "Детектор зависания (Stall Detection)",
+                    subtitle = "Отслеживает отправку без ответа и автоматически перезапускает/переключает туннель после 2 неудачных проб",
+                    checked = draft.stallDetectionEnabled,
+                    onCheckedChange = {
+                        draft = draft.copy(stallDetectionEnabled = it)
                     },
                 )
 

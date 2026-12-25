@@ -65,6 +65,8 @@ data class BackupTunnelSettingsDto(
     val ipType: String = "IPV4",
     val customDnsEnabled: Boolean = false,
     val customDnsUrl: String = "",
+    val dnsPreset: String = "DEFAULT",
+    val fakeIpEnabled: Boolean = false,
     val autoFailoverEnabled: Boolean = true,
     val xrayTunEngine: String = "VELA_TUN",
     val velaTunStackMode: String = "GVISOR",

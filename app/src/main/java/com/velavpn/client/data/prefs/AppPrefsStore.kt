@@ -57,6 +57,21 @@ enum class DnsMode {
     DOT,
 }
 
+enum class DnsPreset(
+    val label: String,
+    val singBoxUrl: String,
+    val xrayUrl: String,
+) {
+    DEFAULT("По умолчанию", "", ""),
+    CLOUDFLARE_DOH("Cloudflare DoH", "https://cloudflare-dns.com/dns-query", "https://cloudflare-dns.com/dns-query"),
+    GOOGLE_DOH("Google DoH", "https://dns.google/dns-query", "https://dns.google/dns-query"),
+    QUAD9_DOH("Quad9 DoH", "https://dns.quad9.net/dns-query", "https://dns.quad9.net/dns-query"),
+    ADGUARD_DOH("AdGuard DoH", "https://dns.adguard-dns.com/dns-query", "https://dns.adguard-dns.com/dns-query"),
+    CLOUDFLARE_DOQ("Cloudflare DoQ", "quic://dns.cloudflare.com:853", "https://cloudflare-dns.com/dns-query"),
+    ADGUARD_DOQ("AdGuard DoQ", "quic://dns.adguard-dns.com:853", "https://dns.adguard-dns.com/dns-query"),
+    CUSTOM("Свой URL", "", ""),
+}
+
 enum class CoreType(val label: String) {
     SING_BOX("sing-box"),
     XRAY("Xray"),
@@ -281,6 +296,12 @@ class AppPrefsStore @Inject constructor(
         }.getOrDefault(DnsMode.DOH)
         set(value) = prefs.edit().putString(KEY_DNS_MODE, value.name).apply()
 
+    var dnsPreset: DnsPreset
+        get() = runCatching {
+            DnsPreset.valueOf(prefs.getString(KEY_DNS_PRESET, DnsPreset.DEFAULT.name)!!)
+        }.getOrDefault(DnsPreset.DEFAULT)
+        set(value) = prefs.edit().putString(KEY_DNS_PRESET, value.name).apply()
+
     var customDnsEnabled: Boolean
         get() = prefs.getBoolean(KEY_CUSTOM_DNS_ENABLED, false)
         set(value) = prefs.edit().putBoolean(KEY_CUSTOM_DNS_ENABLED, value).apply()
@@ -370,6 +391,68 @@ class AppPrefsStore @Inject constructor(
     var hy2DefaultDownMbps: Int
         get() = prefs.getInt(KEY_HY2_DOWN_MBPS, 150).coerceIn(1, 2000)
         set(value) = prefs.edit().putInt(KEY_HY2_DOWN_MBPS, value.coerceIn(1, 2000)).apply()
+
+    var autoUpdateGeoEnabled: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_UPDATE_GEO_ENABLED, true)
+        set(value) = prefs.edit().putBoolean(KEY_AUTO_UPDATE_GEO_ENABLED, value).apply()
+
+    var lastGeoAutoSyncAtMs: Long
+        get() = prefs.getLong(KEY_LAST_GEO_AUTO_SYNC_AT, 0L)
+        set(value) = prefs.edit().putLong(KEY_LAST_GEO_AUTO_SYNC_AT, value).apply()
+
+    var stallDetectionEnabled: Boolean
+        get() = prefs.getBoolean(KEY_STALL_DETECTION_ENABLED, true)
+        set(value) = prefs.edit().putBoolean(KEY_STALL_DETECTION_ENABLED, value).apply()
+
+    var monthlyTrafficMonth: String
+        get() = prefs.getString(KEY_MONTHLY_TRAFFIC_MONTH, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_MONTHLY_TRAFFIC_MONTH, value).apply()
+
+    var monthlyUplinkBytes: Long
+        get() = prefs.getLong(KEY_MONTHLY_UPLINK_BYTES, 0L).coerceAtLeast(0L)
+        set(value) = prefs.edit().putLong(KEY_MONTHLY_UPLINK_BYTES, value.coerceAtLeast(0L)).apply()
+
+    var monthlyDownlinkBytes: Long
+        get() = prefs.getLong(KEY_MONTHLY_DOWNLINK_BYTES, 0L).coerceAtLeast(0L)
+        set(value) = prefs.edit().putLong(KEY_MONTHLY_DOWNLINK_BYTES, value.coerceAtLeast(0L)).apply()
+
+    @Synchronized
+    fun recordMonthlyTraffic(
+        deltaUp: Long,
+        deltaDown: Long,
+        currentMonth: String = currentYearMonth(),
+    ): Pair<Long, Long> {
+        val safeUp = deltaUp.coerceAtLeast(0L)
+        val safeDown = deltaDown.coerceAtLeast(0L)
+        val storedMonth = monthlyTrafficMonth
+        val baseUp = if (storedMonth == currentMonth) monthlyUplinkBytes else 0L
+        val baseDown = if (storedMonth == currentMonth) monthlyDownlinkBytes else 0L
+        val nextUp = baseUp + safeUp
+        val nextDown = baseDown + safeDown
+        prefs.edit()
+            .putString(KEY_MONTHLY_TRAFFIC_MONTH, currentMonth)
+            .putLong(KEY_MONTHLY_UPLINK_BYTES, nextUp)
+            .putLong(KEY_MONTHLY_DOWNLINK_BYTES, nextDown)
+            .apply()
+        return nextUp to nextDown
+    }
+
+    @Synchronized
+    fun getMonthlyTrafficForMonth(currentMonth: String = currentYearMonth()): Pair<Long, Long> {
+        if (monthlyTrafficMonth != currentMonth) {
+            return 0L to 0L
+        }
+        return monthlyUplinkBytes to monthlyDownlinkBytes
+    }
+
+    @Synchronized
+    fun resetMonthlyTraffic(currentMonth: String = currentYearMonth()) {
+        prefs.edit()
+            .putString(KEY_MONTHLY_TRAFFIC_MONTH, currentMonth)
+            .putLong(KEY_MONTHLY_UPLINK_BYTES, 0L)
+            .putLong(KEY_MONTHLY_DOWNLINK_BYTES, 0L)
+            .apply()
+    }
 
     var geoAssetsUpdatedAtMs: Long
         get() = prefs.getLong(KEY_GEO_UPDATED_AT, 0L)
@@ -501,8 +584,8 @@ class AppPrefsStore @Inject constructor(
         editor.apply()
     }
 
-    private companion object {
-        const val PREFS_FILE_NAME = "vela_vpn_secure_prefs"
+    companion object {
+        private const val PREFS_FILE_NAME = "vela_vpn_secure_prefs"
         const val KEY_HWID = "device_hwid_sha256"
         const val KEY_USER_AGENT = "sub_user_agent"
         const val DEFAULT_USER_AGENT = "Vela/1.0 (Android)"
@@ -516,6 +599,13 @@ class AppPrefsStore @Inject constructor(
         const val KEY_BYPASS_COUNTRY = "bypass_country_code"
         const val KEY_FAKE_IP = "fake_ip_enabled"
         const val KEY_DNS_MODE = "dns_mode"
+        const val KEY_DNS_PRESET = "dns_preset"
+        const val KEY_AUTO_UPDATE_GEO_ENABLED = "auto_update_geo_enabled"
+        const val KEY_LAST_GEO_AUTO_SYNC_AT = "last_geo_auto_sync_at_ms"
+        const val KEY_STALL_DETECTION_ENABLED = "stall_detection_enabled"
+        const val KEY_MONTHLY_TRAFFIC_MONTH = "monthly_traffic_month"
+        const val KEY_MONTHLY_UPLINK_BYTES = "monthly_uplink_bytes"
+        const val KEY_MONTHLY_DOWNLINK_BYTES = "monthly_downlink_bytes"
         const val KEY_CUSTOM_DNS_ENABLED = "custom_dns_enabled"
         const val KEY_CUSTOM_DNS_URL = "custom_dns_url"
         const val KEY_PING_MODE = "ping_mode"
@@ -555,5 +645,10 @@ class AppPrefsStore @Inject constructor(
         const val KEY_UPDATE_CHECK_ETAG = "update_check_etag"
         const val KEY_LAST_UPDATE_CHECK_AT = "last_update_check_at_ms"
         const val KEY_SUB_DEC_KEY_PREFIX = "sub_dec_key_"
+
+        fun currentYearMonth(nowMs: Long = System.currentTimeMillis()): String {
+            val fmt = java.text.SimpleDateFormat("yyyy-MM", java.util.Locale.US)
+            return fmt.format(java.util.Date(nowMs))
+        }
     }
 }

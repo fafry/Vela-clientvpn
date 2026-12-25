@@ -29,7 +29,10 @@ import com.velavpn.client.core.backup.BackupTunnelSettingsDto
 import com.velavpn.client.core.backup.VelaBackupDto
 import com.velavpn.client.core.connections.ConnectionEvent
 import com.velavpn.client.core.connections.ConnectionTracker
+import com.velavpn.client.core.connections.QuickRuleAction
 import com.velavpn.client.core.connections.SingBoxConnectionsPoller
+import com.velavpn.client.core.vpn.GeoAssetSyncWorker
+import com.velavpn.client.data.prefs.DnsPreset
 import com.velavpn.client.core.update.AvailableUpdate
 import com.velavpn.client.core.update.UpdateCheckResult
 import com.velavpn.client.core.update.UpdateChecker
@@ -95,6 +98,12 @@ import kotlinx.serialization.json.Json
 import javax.inject.Inject
 
 @Immutable
+data class SpeedSample(
+    val downBytesPerSec: Long,
+    val upBytesPerSec: Long,
+)
+
+@Immutable
 data class InstalledAppItem(
     val packageName: String,
     val label: String,
@@ -138,7 +147,14 @@ data class MainUiState(
     val serverSortMode: ServerSortMode = ServerSortMode.SUBSCRIPTION_ORDER,
     val hideUnreachableServers: Boolean = false,
     val dnsMode: DnsMode = DnsMode.DOH,
+    val dnsPreset: DnsPreset = DnsPreset.DEFAULT,
     val fakeIpEnabled: Boolean = false,
+    val autoUpdateGeoEnabled: Boolean = true,
+    val lastGeoAutoSyncAtMs: Long = 0L,
+    val stallDetectionEnabled: Boolean = true,
+    val monthlyTrafficMonth: String = "",
+    val monthlyUplinkBytes: Long = 0L,
+    val monthlyDownlinkBytes: Long = 0L,
     val coreStrategy: CoreStrategy = CoreStrategy.AUTO,
     val tunnelMode: TunnelMode = TunnelMode.TUN_AND_PROXY,
     val routingProfilesEnabled: Boolean = true,
@@ -225,7 +241,14 @@ private data class LocalPrefsUiState(
     val serverSortMode: ServerSortMode = ServerSortMode.SUBSCRIPTION_ORDER,
     val hideUnreachableServers: Boolean = false,
     val dnsMode: DnsMode = DnsMode.DOH,
+    val dnsPreset: DnsPreset = DnsPreset.DEFAULT,
     val fakeIpEnabled: Boolean = false,
+    val autoUpdateGeoEnabled: Boolean = true,
+    val lastGeoAutoSyncAtMs: Long = 0L,
+    val stallDetectionEnabled: Boolean = true,
+    val monthlyTrafficMonth: String = "",
+    val monthlyUplinkBytes: Long = 0L,
+    val monthlyDownlinkBytes: Long = 0L,
     val coreStrategy: CoreStrategy = CoreStrategy.AUTO,
     val tunnelMode: TunnelMode = TunnelMode.TUN_AND_PROXY,
     val routingProfilesEnabled: Boolean = true,
@@ -281,6 +304,9 @@ class MainViewModel @Inject constructor(
     val connectionsPaused: StateFlow<Boolean> = ConnectionTracker.isPaused
     val connectionsGrouped: StateFlow<Boolean> = ConnectionTracker.groupByDomain
 
+    private val _speedHistory = MutableStateFlow<ImmutableList<SpeedSample>>(persistentListOf())
+    val speedHistory: StateFlow<ImmutableList<SpeedSample>> = _speedHistory
+
     private var lastAutoPingMs: Long = 0L
     private var updateDownloadJob: kotlinx.coroutines.Job? = null
 
@@ -303,7 +329,14 @@ class MainViewModel @Inject constructor(
             serverSortMode = prefsStore.serverSortMode,
             hideUnreachableServers = prefsStore.hideUnreachableServers,
             dnsMode = prefsStore.dnsMode,
+            dnsPreset = prefsStore.dnsPreset,
             fakeIpEnabled = prefsStore.fakeIpEnabled,
+            autoUpdateGeoEnabled = prefsStore.autoUpdateGeoEnabled,
+            lastGeoAutoSyncAtMs = prefsStore.lastGeoAutoSyncAtMs,
+            stallDetectionEnabled = prefsStore.stallDetectionEnabled,
+            monthlyTrafficMonth = AppPrefsStore.currentYearMonth(),
+            monthlyUplinkBytes = prefsStore.getMonthlyTrafficForMonth().first,
+            monthlyDownlinkBytes = prefsStore.getMonthlyTrafficForMonth().second,
             coreStrategy = prefsStore.coreStrategy,
             tunnelMode = prefsStore.tunnelMode,
             routingProfilesEnabled = prefsStore.routingProfilesEnabled,
@@ -402,7 +435,14 @@ class MainViewModel @Inject constructor(
             serverSortMode = local.serverSortMode,
             hideUnreachableServers = local.hideUnreachableServers,
             dnsMode = local.dnsMode,
+            dnsPreset = local.dnsPreset,
             fakeIpEnabled = local.fakeIpEnabled,
+            autoUpdateGeoEnabled = local.autoUpdateGeoEnabled,
+            lastGeoAutoSyncAtMs = local.lastGeoAutoSyncAtMs,
+            stallDetectionEnabled = local.stallDetectionEnabled,
+            monthlyTrafficMonth = local.monthlyTrafficMonth,
+            monthlyUplinkBytes = local.monthlyUplinkBytes,
+            monthlyDownlinkBytes = local.monthlyDownlinkBytes,
             coreStrategy = local.coreStrategy,
             tunnelMode = local.tunnelMode,
             routingProfilesEnabled = local.routingProfilesEnabled,
@@ -450,6 +490,41 @@ class MainViewModel @Inject constructor(
         loadInstalledApps()
         refreshGeoSummary()
         SubscriptionSyncWorker.scheduleGlobalFallback(appContext)
+        viewModelScope.launch {
+            combine(
+                VpnRuntimeState.status,
+                VpnRuntimeState.rxBytesPerSec,
+                VpnRuntimeState.txBytesPerSec,
+            ) { status, rx, tx -> Triple(status, rx, tx) }
+                .collect { (status, rx, tx) ->
+                    if (status == VpnStatus.DISCONNECTED) {
+                        if (_speedHistory.value.isNotEmpty()) {
+                            _speedHistory.value = persistentListOf()
+                        }
+                    } else if (status == VpnStatus.CONNECTED) {
+                        val next = (_speedHistory.value + SpeedSample(rx, tx)).takeLast(60).toImmutableList()
+                        _speedHistory.value = next
+                    }
+                }
+        }
+        viewModelScope.launch {
+            combine(
+                VpnRuntimeState.monthlyTrafficMonth,
+                VpnRuntimeState.monthlyTxBytes,
+                VpnRuntimeState.monthlyRxBytes,
+            ) { month, up, down -> Triple(month, up, down) }
+                .collect { (month, up, down) ->
+                    if (month.isNotEmpty()) {
+                        localPrefs.update {
+                            it.copy(
+                                monthlyTrafficMonth = month,
+                                monthlyUplinkBytes = up,
+                                monthlyDownlinkBytes = down,
+                            )
+                        }
+                    }
+                }
+        }
         viewModelScope.launch {
             if (prefsStore.autoUpdateOnStart) {
                 repo.refreshAllSubscriptions()
@@ -1102,6 +1177,40 @@ class MainViewModel @Inject constructor(
         }
     }
 
+    fun addOrMoveQuickRoutingRule(target: String, action: QuickRuleAction) {
+        viewModelScope.launch {
+            val normalized = repo.addOrMoveQuickRoutingRule(target, action) ?: return@launch
+            if (!prefsStore.routingProfilesEnabled) {
+                prefsStore.routingProfilesEnabled = true
+                localPrefs.update { it.copy(routingProfilesEnabled = true) }
+            }
+            VpnRuntimeState.appendLog(
+                "Quick rule saved: ${normalized.pattern} (${normalized.matchType.name}) -> ${action.routingAction.name}",
+                LogSource.APP,
+            )
+        }
+    }
+
+    fun setAutoUpdateGeoEnabled(enabled: Boolean) {
+        prefsStore.autoUpdateGeoEnabled = enabled
+        localPrefs.update { it.copy(autoUpdateGeoEnabled = enabled) }
+        runCatching { GeoAssetSyncWorker.syncSchedule(appContext, enabled) }
+    }
+
+    fun resetMonthlyTraffic() {
+        val month = AppPrefsStore.currentYearMonth()
+        prefsStore.resetMonthlyTraffic(month)
+        VpnRuntimeState.updateMonthlyTraffic(month, 0L, 0L)
+        localPrefs.update {
+            it.copy(
+                monthlyTrafficMonth = month,
+                monthlyUplinkBytes = 0L,
+                monthlyDownlinkBytes = 0L,
+                statusMessage = "Статистика трафика за $month сброшена",
+            )
+        }
+    }
+
     fun startLiveConnectionsMonitoring() {
         connectionsPoller.start(viewModelScope)
     }
@@ -1174,7 +1283,10 @@ class MainViewModel @Inject constructor(
             prev.ipType != draft.ipType ||
             prev.customDnsEnabled != draft.customDnsEnabled ||
             prev.customDnsUrl != draft.customDnsUrl ||
+            prev.dnsPreset != draft.dnsPreset ||
+            prev.fakeIpEnabled != draft.fakeIpEnabled ||
             prev.autoFailoverEnabled != draft.autoFailoverEnabled ||
+            prev.stallDetectionEnabled != draft.stallDetectionEnabled ||
             prev.xrayTunEngine != draft.xrayTunEngine ||
             prev.velaTunStackMode != draft.velaTunStackMode ||
             prev.blockQuicEnabled != draft.blockQuicEnabled ||
@@ -1193,7 +1305,10 @@ class MainViewModel @Inject constructor(
         prefsStore.ipType = draft.ipType
         prefsStore.customDnsEnabled = draft.customDnsEnabled
         prefsStore.customDnsUrl = draft.customDnsUrl
+        prefsStore.dnsPreset = draft.dnsPreset
+        prefsStore.fakeIpEnabled = draft.fakeIpEnabled
         prefsStore.autoFailoverEnabled = draft.autoFailoverEnabled
+        prefsStore.stallDetectionEnabled = draft.stallDetectionEnabled
         prefsStore.xrayTunEngine = draft.xrayTunEngine
         prefsStore.velaTunStackMode = draft.velaTunStackMode
         prefsStore.blockQuicEnabled = draft.blockQuicEnabled
@@ -1215,7 +1330,10 @@ class MainViewModel @Inject constructor(
                 ipType = draft.ipType,
                 customDnsEnabled = draft.customDnsEnabled,
                 customDnsUrl = draft.customDnsUrl,
+                dnsPreset = draft.dnsPreset,
+                fakeIpEnabled = draft.fakeIpEnabled,
                 autoFailoverEnabled = draft.autoFailoverEnabled,
+                stallDetectionEnabled = draft.stallDetectionEnabled,
                 xrayTunEngine = draft.xrayTunEngine,
                 velaTunStackMode = draft.velaTunStackMode,
                 blockQuicEnabled = draft.blockQuicEnabled,
@@ -1525,6 +1643,8 @@ class MainViewModel @Inject constructor(
                 ipType = prefsStore.ipType.name,
                 customDnsEnabled = prefsStore.customDnsEnabled,
                 customDnsUrl = prefsStore.customDnsUrl,
+                dnsPreset = prefsStore.dnsPreset.name,
+                fakeIpEnabled = prefsStore.fakeIpEnabled,
                 autoFailoverEnabled = prefsStore.autoFailoverEnabled,
                 xrayTunEngine = prefsStore.xrayTunEngine.name,
                 velaTunStackMode = prefsStore.velaTunStackMode.name,
@@ -1598,6 +1718,8 @@ class MainViewModel @Inject constructor(
             prefsStore.muxEnabled = ts.muxEnabled
             prefsStore.customDnsEnabled = ts.customDnsEnabled
             prefsStore.customDnsUrl = ts.customDnsUrl
+            runCatching { DnsPreset.valueOf(ts.dnsPreset) }.getOrNull()?.let { prefsStore.dnsPreset = it }
+            prefsStore.fakeIpEnabled = ts.fakeIpEnabled
             prefsStore.autoFailoverEnabled = ts.autoFailoverEnabled
             runCatching { com.velavpn.client.data.prefs.XrayTunEngine.valueOf(ts.xrayTunEngine) }.getOrNull()?.let {
                 prefsStore.xrayTunEngine = it
@@ -1632,6 +1754,8 @@ class MainViewModel @Inject constructor(
                     muxEnabled = prefsStore.muxEnabled,
                     customDnsEnabled = prefsStore.customDnsEnabled,
                     customDnsUrl = prefsStore.customDnsUrl,
+                    dnsPreset = prefsStore.dnsPreset,
+                    fakeIpEnabled = prefsStore.fakeIpEnabled,
                     autoFailoverEnabled = prefsStore.autoFailoverEnabled,
                     xrayTunEngine = prefsStore.xrayTunEngine,
                     velaTunStackMode = prefsStore.velaTunStackMode,

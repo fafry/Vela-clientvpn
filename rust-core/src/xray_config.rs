@@ -394,13 +394,29 @@ fn is_valid_xray_dns_address(raw: &str) -> bool {
     false
 }
 
+fn resolve_xray_preset_url(preset: &str) -> Option<&'static str> {
+    match preset.trim().to_ascii_uppercase().as_str() {
+        "CLOUDFLARE_DOH" | "CLOUDFLARE_DOQ" => Some("https://cloudflare-dns.com/dns-query"),
+        "GOOGLE_DOH" => Some("https://dns.google/dns-query"),
+        "QUAD9_DOH" => Some("https://dns.quad9.net/dns-query"),
+        "ADGUARD_DOH" | "ADGUARD_DOQ" => Some("https://dns.adguard-dns.com/dns-query"),
+        _ => None,
+    }
+}
+
 fn dns_servers_array(options: &XrayBuildOptionsDto) -> Value {
     let mut servers: Vec<Value> = Vec::with_capacity(3);
     if options.fake_dns_enabled {
         servers.push(json!("fakedns"));
     }
+    let preset_upper = options.dns_preset.trim().to_ascii_uppercase();
     let custom = options.custom_dns_url.trim();
-    if options.custom_dns_enabled && is_valid_xray_dns_address(custom) {
+    if let Some(preset_url) = resolve_xray_preset_url(&preset_upper) {
+        servers.push(json!(preset_url));
+        servers.push(json!("tcp://8.8.8.8"));
+    } else if (options.custom_dns_enabled || preset_upper == "CUSTOM")
+        && is_valid_xray_dns_address(custom)
+    {
         servers.push(json!(custom.to_string()));
         servers.push(json!("tcp://8.8.8.8"));
     } else {

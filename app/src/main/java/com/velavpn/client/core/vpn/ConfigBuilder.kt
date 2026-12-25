@@ -7,6 +7,7 @@ import com.velavpn.client.data.db.RoutingAction
 import com.velavpn.client.data.db.RoutingMatchType
 import com.velavpn.client.data.db.RoutingRuleEntity
 import com.velavpn.client.data.prefs.DnsMode
+import com.velavpn.client.data.prefs.DnsPreset
 import com.velavpn.client.data.prefs.IpType
 import com.velavpn.client.data.prefs.RoutingPreset
 import com.velavpn.client.data.prefs.TunnelMode
@@ -30,6 +31,7 @@ data class BuildConfigOptions(
     val preset: RoutingPreset = RoutingPreset.ALL_VPN,
     val bypassCountryCode: String = "ru",
     val dnsMode: DnsMode = DnsMode.DOH,
+    val dnsPreset: DnsPreset = DnsPreset.DEFAULT,
     val fakeIpEnabled: Boolean = false,
     val hy2DefaultUpMbps: Int = 50,
     val hy2DefaultDownMbps: Int = 150,
@@ -95,6 +97,12 @@ object ConfigBuilder {
                 port = uri.port.takeIf { it > 0 } ?: 853,
                 path = null,
             )
+            "quic" -> ParsedDnsTarget(
+                type = "quic",
+                host = host,
+                port = uri.port.takeIf { it > 0 } ?: 853,
+                path = null,
+            )
             else -> null
         }
     }
@@ -142,8 +150,20 @@ object ConfigBuilder {
                     .forEach { add(geoRuleSetTag(it.pattern)) }
             }
         }.distinct()
-        val customRemoteDns = if (options.customDnsEnabled) parseCustomDns(options.customDnsUrl) else null
-        if (options.customDnsEnabled && options.customDnsUrl.isNotBlank() && customRemoteDns == null) {
+        val customRemoteDns = when (options.dnsPreset) {
+            DnsPreset.CLOUDFLARE_DOH,
+            DnsPreset.GOOGLE_DOH,
+            DnsPreset.QUAD9_DOH,
+            DnsPreset.ADGUARD_DOH,
+            DnsPreset.CLOUDFLARE_DOQ,
+            DnsPreset.ADGUARD_DOQ -> parseCustomDns(options.dnsPreset.singBoxUrl)
+            DnsPreset.CUSTOM -> parseCustomDns(options.customDnsUrl)
+            DnsPreset.DEFAULT -> if (options.customDnsEnabled) parseCustomDns(options.customDnsUrl) else null
+        }
+        if ((options.customDnsEnabled || options.dnsPreset == DnsPreset.CUSTOM) &&
+            options.customDnsUrl.isNotBlank() &&
+            customRemoteDns == null
+        ) {
             VpnRuntimeState.appendLog(
                 "Custom DNS URL '${options.customDnsUrl.trim()}' is not supported by sing-box; falling back to default DNS",
                 LogSource.SING_BOX,
@@ -200,7 +220,9 @@ object ConfigBuilder {
                                     put("tag", "fakeip-dns")
                                     put("type", "fakeip")
                                     put("inet4_range", "198.18.0.0/15")
-                                    put("inet6_range", "fc00::/18")
+                                    if (options.ipType != IpType.IPV4) {
+                                        put("inet6_range", "fc00::/18")
+                                    }
                                 }
                             )
                         }
