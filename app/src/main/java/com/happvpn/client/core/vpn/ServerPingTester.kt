@@ -60,11 +60,18 @@ class ServerPingTester @Inject constructor(
         testUrl: String = DEFAULT_TEST_URL,
         timeoutMs: Int = DEFAULT_TIMEOUT_MS,
     ): Int? = withContext(Dispatchers.IO) {
+        if (!isStatelessPingSupported(spec)) {
+            // Hysteria 2 runs over UDP/QUIC; TCP connect always fails (-1) and falsely marks working nodes unreachable.
+            VpnRuntimeState.appendLog(
+                "Ping skipped for ${spec.name}: Hysteria 2 uses UDP/QUIC (status remains unknown)",
+                LogSource.SING_BOX,
+            )
+            return@withContext null
+        }
         when (mode) {
             PingMode.TCP -> tcpPingMs(spec.host, spec.port, timeoutMs)
             PingMode.URL_TEST -> {
-                val isSingBoxOnly = spec.protocol == ProxyProtocol.HYSTERIA2 ||
-                    spec.protocol == ProxyProtocol.RAW_SINGBOX ||
+                val isSingBoxOnly = spec.protocol == ProxyProtocol.RAW_SINGBOX ||
                     rawFormat.equals("SING_BOX", ignoreCase = true)
                 if (isSingBoxOnly) {
                     // libbox 2.1.6 exposes urlTest only for a running CommandServer group, not stateless configs.
@@ -137,5 +144,8 @@ class ServerPingTester @Inject constructor(
     companion object {
         const val DEFAULT_TEST_URL = "https://www.gstatic.com/generate_204"
         const val DEFAULT_TIMEOUT_MS = 4000
+
+        fun isStatelessPingSupported(spec: ProxyOutboundSpec): Boolean =
+            spec.protocol != ProxyProtocol.HYSTERIA2
     }
 }

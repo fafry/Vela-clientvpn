@@ -203,7 +203,7 @@ object XrayConfigBuilder {
             arr?.mapNotNull { it as? JsonObject }?.firstOrNull { protocolOf(it) !in UTILITY_PROTOCOLS }
         } else null
 
-        val entryMap = (entryRaw ?: proxyOutbound(entrySpec, options)).toMutableMap()
+        val entryMap = (entryRaw?.let(::validateAndSanitizeRawTlsSettings) ?: proxyOutbound(entrySpec, options)).toMutableMap()
         entryMap["tag"] = JsonPrimitive("entry-proxy")
         if (!entrySpec.flow.isNullOrBlank() && entrySpec.protocol == ProxyProtocol.VLESS) {
             entryMap.remove("mux")
@@ -220,7 +220,7 @@ object XrayConfigBuilder {
         entrySs["sockopt"] = JsonObject(entrySockopt)
         entryMap["streamSettings"] = JsonObject(entrySs)
 
-        val exitMap = (exitRaw ?: proxyOutbound(exitSpec, options)).toMutableMap()
+        val exitMap = (exitRaw?.let(::validateAndSanitizeRawTlsSettings) ?: proxyOutbound(exitSpec, options)).toMutableMap()
         exitMap["tag"] = JsonPrimitive("proxy")
         if (!exitSpec.flow.isNullOrBlank() && exitSpec.protocol == ProxyProtocol.VLESS) {
             exitMap.remove("mux")
@@ -399,7 +399,10 @@ object XrayConfigBuilder {
 
         // 3. Keep proxy outbound(s) first so default traffic routes through proxy; ensure dns-out & direct exist.
         val existingOutbounds = (root["outbounds"] as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
-        val proxyOutbounds = existingOutbounds.filter { protocolOf(it) !in UTILITY_PROTOCOLS }.toMutableList()
+        val proxyOutbounds = existingOutbounds
+            .filter { protocolOf(it) !in UTILITY_PROTOCOLS }
+            .map(::validateAndSanitizeRawTlsSettings)
+            .toMutableList()
         val utilityOutbounds = existingOutbounds.filter { protocolOf(it) in UTILITY_PROTOCOLS }
         if (options.muxEnabled && proxyOutbounds.isNotEmpty()) {
             val first = proxyOutbounds[0]
@@ -813,6 +816,26 @@ object XrayConfigBuilder {
         }
     }
 
+    private fun validateAndSanitizeRawTlsSettings(outbound: JsonObject): JsonObject {
+        val ss = outbound["streamSettings"] as? JsonObject ?: return outbound
+        val tls = ss["tlsSettings"] as? JsonObject ?: return outbound
+        val allowInsecure = (tls["allowInsecure"] as? JsonPrimitive)?.contentOrNull?.let {
+            it.equals("true", ignoreCase = true) || it == "1"
+        } ?: false
+        if (!allowInsecure) return outbound
+
+        val hasPcs = (tls["pinnedPeerCertSha256"] as? JsonPrimitive)?.contentOrNull?.isNotBlank() == true
+        val hasVcn = (tls["verifyPeerCertByName"] as? JsonPrimitive)?.contentOrNull?.isNotBlank() == true
+        if (!hasPcs && !hasVcn) {
+            throw IllegalArgumentException(
+                "Узел использует allowInsecure=true без pinnedPeerCertSha256/verifyPeerCertByName, что не поддерживается в Xray 26.3.27 (после 01.06.2026).",
+            )
+        }
+        val cleanTls = tls.toMutableMap().apply { remove("allowInsecure") }
+        val cleanSs = ss.toMutableMap().apply { put("tlsSettings", JsonObject(cleanTls)) }
+        return JsonObject(outbound.toMutableMap().apply { put("streamSettings", JsonObject(cleanSs)) })
+    }
+
     private fun streamSettings(spec: ProxyOutboundSpec, options: XrayBuildOptions): JsonObject =
         buildJsonObject {
             put("network", mapNetwork(spec.network))
@@ -835,11 +858,19 @@ object XrayConfigBuilder {
                 )
             }
             if (spec.tlsEnabled && !reality) {
+                val pcs = spec.pinnedPeerCertSha256?.trim()?.takeIf { it.isNotEmpty() }
+                val vcn = spec.verifyPeerCertByName?.trim()?.takeIf { it.isNotEmpty() }
+                if (spec.insecure && pcs == null && vcn == null) {
+                    throw IllegalArgumentException(
+                        "Узел требует allowInsecure=true без пиннинга сертификата (pcs/vcn), что не поддерживается в Xray 26.3.27 (после 01.06.2026). Укажите pinnedPeerCertSha256/verifyPeerCertByName или используйте sing-box.",
+                    )
+                }
                 put(
                     "tlsSettings",
                     buildJsonObject {
                         put("serverName", spec.sni?.takeIf { it.isNotBlank() } ?: spec.host)
-                        put("allowInsecure", spec.insecure)
+                        if (pcs != null) put("pinnedPeerCertSha256", pcs)
+                        if (vcn != null) put("verifyPeerCertByName", vcn)
                         if (spec.alpn.isNotEmpty()) {
                             put(
                                 "alpn",

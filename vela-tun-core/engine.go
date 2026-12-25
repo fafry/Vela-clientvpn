@@ -108,10 +108,15 @@ func (e *VelaEngine) ResetNetwork() {
 	if e == nil {
 		return
 	}
+	e.lifecycleMu.Lock()
+	defer e.lifecycleMu.Unlock()
+
 	e.mu.Lock()
 	stack := e.tunStack
+	running := e.running
 	e.mu.Unlock()
-	if stack != nil {
+
+	if running && stack != nil {
 		stack.ResetNetwork()
 		if cb := e.getCallback(); cb != nil {
 			cb.OnLog("info", "velatun: ResetNetwork completed")
@@ -146,40 +151,35 @@ func (e *VelaEngine) InitEnvForDelay(assetDir string, memoryLimitMB int32) {
 
 	globalControllersOnce.Do(func() {
 		_ = internet.RegisterDialerController(func(network, address string, conn syscall.RawConn) error {
-			cb := activeCallback()
-			if cb == nil {
-				return nil
-			}
-			var protectOk = true
-			if err := conn.Control(func(fd uintptr) {
-				if !cb.Protect(int32(fd)) {
-					protectOk = false
-				}
-			}); err != nil {
-				return err
-			}
-			if !protectOk {
-				cb.OnLog("warning", fmt.Sprintf("velatun: VpnService.protect failed for dial %s %s", network, address))
-				return fmt.Errorf("velatun: VpnService.protect failed for dial %s %s", network, address)
-			}
-			return nil
+			return protectSocketController("dial", network, address, conn)
 		})
 
 		_ = internet.RegisterListenerController(func(network, address string, conn syscall.RawConn) error {
-			cb := activeCallback()
-			if cb == nil {
-				return nil
-			}
-			_ = conn.Control(func(fd uintptr) {
-				if !cb.Protect(int32(fd)) {
-					cb.OnLog("warning", fmt.Sprintf("velatun: VpnService.protect failed for listener %s %s", network, address))
-				}
-			})
-			return nil
+			return protectSocketController("listener", network, address, conn)
 		})
 
 		commonlog.RegisterHandler(&xrayLogHandler{})
 	})
+}
+
+func protectSocketController(role, network, address string, conn syscall.RawConn) error {
+	cb := activeCallback()
+	if cb == nil {
+		return nil
+	}
+	protectOk := true
+	if err := conn.Control(func(fd uintptr) {
+		if !cb.Protect(int32(fd)) {
+			protectOk = false
+		}
+	}); err != nil {
+		return err
+	}
+	if !protectOk {
+		cb.OnLog("warning", fmt.Sprintf("velatun: VpnService.protect failed for %s %s %s", role, network, address))
+		return fmt.Errorf("velatun: VpnService.protect failed for %s %s %s", role, network, address)
+	}
+	return nil
 }
 
 // InitRuntime configures xray.location.asset, Go GC/memory limits, socket protection, and log forwarding.
@@ -199,23 +199,24 @@ func (h *xrayLogHandler) Handle(msg commonlog.Message) {
 	if msg == nil {
 		return
 	}
-	cb := activeCallback()
-	if cb == nil {
-		return
-	}
 	text := strings.TrimSpace(msg.String())
 	if text == "" {
 		return
 	}
-	level := "info"
 	lower := strings.ToLower(text)
+	if strings.Contains(lower, "[debug]") {
+		return
+	}
+	cb := activeCallback()
+	if cb == nil {
+		return
+	}
+	level := "info"
 	switch {
 	case strings.Contains(lower, "[error]"):
 		level = "error"
 	case strings.Contains(lower, "[warning]"):
 		level = "warning"
-	case strings.Contains(lower, "[debug]"):
-		level = "debug"
 	}
 	cb.OnLog(level, text)
 }
@@ -255,6 +256,8 @@ func (e *VelaEngine) Start(
 		activeEngine.CompareAndSwap(e, nil)
 		return fmt.Errorf("velatun: start xray instance: %w", err)
 	}
+	// core.StartInstance replaces the global Xray log handler; re-register ours right after.
+	commonlog.RegisterHandler(&xrayLogHandler{})
 
 	e.mu.Lock()
 	e.instance = instance

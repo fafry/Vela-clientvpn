@@ -108,27 +108,40 @@ class PlatformInterfaceWrapper(
         }
 
         val cleanPackages = splitPackages.filter { it.isNotBlank() && it != context.packageName }.toSet()
-        if (splitMode == SplitTunnelMode.INCLUDE_ONLY_SELECTED && cleanPackages.isEmpty()) {
+        var allowedApplied = false
+        if (splitMode == SplitTunnelMode.INCLUDE_ONLY_SELECTED && cleanPackages.isNotEmpty()) {
+            // In allow-list mode Android routes only allowed apps; omitting context.packageName prevents loops.
+            var addedCount = 0
+            for (pkg in cleanPackages) {
+                if (runCatching { builder.addAllowedApplication(pkg) }.isSuccess) {
+                    addedCount++
+                }
+            }
+            allowedApplied = addedCount > 0
+            if (!allowedApplied) {
+                VpnRuntimeState.appendLog(
+                    "SplitTunnelMode.INCLUDE_ONLY_SELECTED: none of ${cleanPackages.size} selected apps installed; falling back to excluding Vela only",
+                    LogSource.SING_BOX,
+                )
+            }
+        } else if (splitMode == SplitTunnelMode.INCLUDE_ONLY_SELECTED) {
             VpnRuntimeState.appendLog(
                 "SplitTunnelMode.INCLUDE_ONLY_SELECTED has no selected apps; falling back to excluding Vela only",
                 LogSource.SING_BOX,
             )
         }
-        if (splitMode == SplitTunnelMode.INCLUDE_ONLY_SELECTED && cleanPackages.isNotEmpty()) {
-            // In allow-list mode Android routes only allowed apps; omitting context.packageName prevents loops.
-            for (pkg in cleanPackages) {
-                runCatching { builder.addAllowedApplication(pkg) }
-            }
-        } else {
+        if (!allowedApplied) {
             runCatching { builder.addDisallowedApplication(context.packageName) }
-            for (pkg in cleanPackages) {
-                runCatching { builder.addDisallowedApplication(pkg) }
-            }
-            val excludePkgs = options.excludePackage
-            while (excludePkgs.hasNext()) {
-                val pkg = excludePkgs.next()
-                if (pkg.isNotBlank() && pkg != context.packageName) {
+            if (splitMode != SplitTunnelMode.INCLUDE_ONLY_SELECTED) {
+                for (pkg in cleanPackages) {
                     runCatching { builder.addDisallowedApplication(pkg) }
+                }
+                val excludePkgs = options.excludePackage
+                while (excludePkgs.hasNext()) {
+                    val pkg = excludePkgs.next()
+                    if (pkg.isNotBlank() && pkg != context.packageName) {
+                        runCatching { builder.addDisallowedApplication(pkg) }
+                    }
                 }
             }
         }
@@ -178,28 +191,52 @@ class PlatformInterfaceWrapper(
             ?: return
         unregisterInterfaceCallback()
         val activeNetwork: Network? = cm.activeNetwork
-        reportDefaultInterface(cm, activeNetwork, cm.getLinkProperties(activeNetwork), listener)
-        trackedNetworkHandle = activeNetwork?.networkHandle ?: -1L
+        val activeCaps = activeNetwork?.let { cm.getNetworkCapabilities(it) }
+        val activeNotVpn = activeCaps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) != false
+        if (activeNetwork != null && activeNotVpn) {
+            reportDefaultInterface(cm, activeNetwork, cm.getLinkProperties(activeNetwork), listener)
+            trackedNetworkHandle = activeNetwork.networkHandle
+        } else {
+            trackedNetworkHandle = -1L
+        }
 
-        val request = NetworkRequest.Builder()
-            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-            .build()
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
+                if (!shouldReportNetwork(cm, network)) return
                 trackedNetworkHandle = network.networkHandle
                 reportDefaultInterface(cm, network, cm.getLinkProperties(network), listener)
             }
 
             override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                if (!shouldReportNetwork(cm, network)) return
                 trackedNetworkHandle = network.networkHandle
                 reportDefaultInterface(cm, network, linkProperties, listener)
+            }
+
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                val active = cm.activeNetwork
+                val activeIsNotVpn = active?.let {
+                    cm.getNetworkCapabilities(it)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                } == true
+                if (!isTargetDefaultNetwork(
+                        eventHandle = network.networkHandle,
+                        activeHandle = active?.networkHandle,
+                        isNotVpn = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN),
+                        activeIsNotVpn = activeIsNotVpn,
+                    )
+                ) {
+                    return
+                }
+                trackedNetworkHandle = network.networkHandle
+                reportDefaultInterface(cm, network, cm.getLinkProperties(network), listener)
             }
 
             override fun onLost(network: Network) {
                 if (network.networkHandle == trackedNetworkHandle) {
                     val fallback = cm.activeNetwork
-                    if (fallback != null && fallback.networkHandle != network.networkHandle) {
+                    val fallbackCaps = fallback?.let { cm.getNetworkCapabilities(it) }
+                    val fallbackNotVpn = fallbackCaps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) != false
+                    if (fallback != null && fallback.networkHandle != network.networkHandle && fallbackNotVpn) {
                         trackedNetworkHandle = fallback.networkHandle
                         reportDefaultInterface(cm, fallback, cm.getLinkProperties(fallback), listener)
                     } else {
@@ -210,11 +247,50 @@ class PlatformInterfaceWrapper(
             }
         }
         interfaceCallback = callback
-        runCatching { cm.registerNetworkCallback(request, callback) }
-            .onFailure { err ->
-                interfaceCallback = null
-                VpnRuntimeState.appendLog("DefaultInterfaceMonitor register warning: ${err.message}", LogSource.SING_BOX)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                cm.registerDefaultNetworkCallback(callback)
+            } else {
+                val request = NetworkRequest.Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                    .build()
+                cm.registerNetworkCallback(request, callback)
             }
+        }.onFailure { err ->
+            interfaceCallback = null
+            VpnRuntimeState.appendLog("DefaultInterfaceMonitor register warning: ${err.message}", LogSource.SING_BOX)
+        }
+    }
+
+    private fun shouldReportNetwork(cm: ConnectivityManager, network: Network): Boolean {
+        val caps = cm.getNetworkCapabilities(network)
+        val isNotVpn = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) != false
+        val active = cm.activeNetwork
+        val activeIsNotVpn = active?.let {
+            cm.getNetworkCapabilities(it)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+        } == true
+        return isTargetDefaultNetwork(
+            eventHandle = network.networkHandle,
+            activeHandle = active?.networkHandle,
+            isNotVpn = isNotVpn,
+            activeIsNotVpn = activeIsNotVpn,
+        )
+    }
+
+    companion object {
+        internal fun isTargetDefaultNetwork(
+            eventHandle: Long,
+            activeHandle: Long?,
+            isNotVpn: Boolean,
+            activeIsNotVpn: Boolean = true,
+        ): Boolean {
+            if (!isNotVpn) return false
+            // If cm.activeNetwork currently points to a VPN network (without NOT_VPN),
+            // do not drop physical network callbacks from registerDefaultNetworkCallback.
+            if (activeHandle == null || !activeIsNotVpn) return true
+            return eventHandle == activeHandle
+        }
     }
 
     override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {

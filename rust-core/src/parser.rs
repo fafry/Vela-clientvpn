@@ -393,6 +393,16 @@ fn parse_vless(payload: &str, fragment: Option<&str>, raw_uri: &str) -> Option<P
         tls_enabled: security != "none" && !security.is_empty(),
         sni: query.get("sni").or_else(|| query.get("serverName")).cloned(),
         insecure,
+        pinned_peer_cert_sha256: query
+            .get("pcs")
+            .or_else(|| query.get("pinnedPeerCertSha256"))
+            .filter(|s| !s.trim().is_empty())
+            .cloned(),
+        verify_peer_cert_by_name: query
+            .get("vcn")
+            .or_else(|| query.get("verifyPeerCertByName"))
+            .filter(|s| !s.trim().is_empty())
+            .cloned(),
         fingerprint: query.get("fp").or_else(|| query.get("fingerprint")).cloned(),
         alpn: parse_alpn(query.get("alpn").map(|s| s.as_str())),
         reality_public_key: query.get("pbk").or_else(|| query.get("publicKey")).cloned(),
@@ -493,6 +503,16 @@ fn parse_trojan(payload: &str, fragment: Option<&str>, raw_uri: &str) -> Option<
         ),
         insecure: is_truthy(query.get("allowInsecure").map(|s| s.as_str()))
             || is_truthy(query.get("insecure").map(|s| s.as_str())),
+        pinned_peer_cert_sha256: query
+            .get("pcs")
+            .or_else(|| query.get("pinnedPeerCertSha256"))
+            .filter(|s| !s.trim().is_empty())
+            .cloned(),
+        verify_peer_cert_by_name: query
+            .get("vcn")
+            .or_else(|| query.get("verifyPeerCertByName"))
+            .filter(|s| !s.trim().is_empty())
+            .cloned(),
         fingerprint: query.get("fp").or_else(|| query.get("fingerprint")).cloned(),
         alpn: parse_alpn(query.get("alpn").map(|s| s.as_str())),
         transport_path: query.get("path").cloned(),
@@ -544,6 +564,17 @@ fn parse_vmess(payload: &str, fragment: Option<&str>, raw_uri: &str) -> Option<P
         .or_else(|| fragment.map(|s| s.to_string()))
         .unwrap_or_else(|| format!("{}:{}", host, port));
 
+    let insecure = obj
+        .get("allowInsecure")
+        .or_else(|| obj.get("insecure"))
+        .map(|v| match v {
+            Value::Bool(b) => *b,
+            Value::Number(n) => n.as_i64() == Some(1),
+            Value::String(s) => is_truthy(Some(s.as_str())),
+            _ => false,
+        })
+        .unwrap_or(false);
+
     let spec = ProxyOutboundSpec {
         protocol: ProxyProtocol::Vmess,
         name: display_name(Some(&node_name), &format!("{}:{}", host, port)),
@@ -553,6 +584,15 @@ fn parse_vmess(payload: &str, fragment: Option<&str>, raw_uri: &str) -> Option<P
         network: net,
         tls_enabled,
         sni: json_str(obj, "sni").filter(|s| !s.trim().is_empty()).map(|s| s.to_string()),
+        insecure,
+        pinned_peer_cert_sha256: json_str(obj, "pcs")
+            .or_else(|| json_str(obj, "pinnedPeerCertSha256"))
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.to_string()),
+        verify_peer_cert_by_name: json_str(obj, "vcn")
+            .or_else(|| json_str(obj, "verifyPeerCertByName"))
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.to_string()),
         fingerprint: json_str(obj, "fp").filter(|s| !s.trim().is_empty()).map(|s| s.to_string()),
         alpn: parse_alpn_value(obj.get("alpn")),
         transport_path: json_str(obj, "path").filter(|s| !s.trim().is_empty()).map(|s| s.to_string()),

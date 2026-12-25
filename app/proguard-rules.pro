@@ -26,6 +26,15 @@
 
 # Core VPN, Subscription, Backup, Connections & Native Bridge packages
 -keep class com.happvpn.client.core.** { *; }
+-keep class com.happvpn.client.core.backup.BackupManualNodeDto { *; }
+-keep class com.happvpn.client.core.backup.VelaBackupDto { *; }
+-keep class com.happvpn.client.core.backup.BackupRestoreMode { *; }
+-keep class com.happvpn.client.core.backup.BackupRestoreSummary { *; }
+-keep class com.happvpn.client.core.connections.ConnectionEvent { *; }
+-keepclassmembers enum com.happvpn.client.** {
+    public static **[] values();
+    public static ** valueOf(java.lang.String);
+}
 
 # Room entities, DAOs, database & encrypted prefs
 -keep class com.happvpn.client.data.db.** { *; }

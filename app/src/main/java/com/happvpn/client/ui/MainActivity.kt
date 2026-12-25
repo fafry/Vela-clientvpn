@@ -25,8 +25,16 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -44,9 +52,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.happvpn.client.core.backup.BackupCodec
+import com.happvpn.client.core.subscription.DeepLinkParser
 import com.happvpn.client.core.vpn.VpnStatus
 import com.happvpn.client.data.prefs.TunnelMode
 import com.happvpn.client.ui.components.BackupRestoreModeDialog
@@ -59,7 +72,12 @@ import com.happvpn.client.ui.screens.ServersScreen
 import com.happvpn.client.ui.screens.SettingsScreen
 import com.happvpn.client.ui.screens.TunnelSettingsDraft
 import com.happvpn.client.ui.screens.TunnelSettingsScreen
+import com.happvpn.client.ui.theme.VelaAmber
 import com.happvpn.client.ui.theme.VelaBg
+import com.happvpn.client.ui.theme.VelaEmerald
+import com.happvpn.client.ui.theme.VelaMuted
+import com.happvpn.client.ui.theme.VelaSurface
+import com.happvpn.client.ui.theme.VelaText
 import com.happvpn.client.ui.theme.VelaTheme
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.Dispatchers
@@ -97,6 +115,7 @@ private suspend fun readSafTextWithLimit(
 class MainActivity : ComponentActivity() {
 
     private val viewModel: MainViewModel by viewModels()
+    private var pendingDeepLinkInput by mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -109,7 +128,11 @@ class MainActivity : ComponentActivity() {
         }
         setContent {
             VelaTheme {
-                VelaRootScreen(viewModel)
+                VelaRootScreen(
+                    viewModel = viewModel,
+                    pendingDeepLinkInput = pendingDeepLinkInput,
+                    onConsumePendingDeepLink = { pendingDeepLinkInput = null },
+                )
             }
         }
     }
@@ -121,14 +144,18 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
-        val dataUri = intent?.data?.toString() ?: return
+        val dataUri = intent?.data?.toString()?.takeIf { it.isNotBlank() } ?: return
         intent.data = null
-        viewModel.importInput(dataUri)
+        pendingDeepLinkInput = dataUri
     }
 }
 
 @Composable
-private fun VelaRootScreen(viewModel: MainViewModel) {
+private fun VelaRootScreen(
+    viewModel: MainViewModel,
+    pendingDeepLinkInput: String? = null,
+    onConsumePendingDeepLink: () -> Unit = {},
+) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -480,12 +507,103 @@ private fun VelaRootScreen(viewModel: MainViewModel) {
         }
     }
 
+    if (state.keystoreRecoveryRequired) {
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissKeystoreRecoveryDialog() },
+            containerColor = VelaSurface,
+            titleContentColor = VelaText,
+            textContentColor = VelaText,
+            shape = RoundedCornerShape(18.dp),
+            title = {
+                Text(
+                    text = "Ошибка расшифровки настроек",
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            },
+            text = {
+                Text(
+                    text = "Не удалось открыть EncryptedSharedPreferences (${state.keystoreErrorMessage ?: "Keystore"}). Старый файл сохранён в резервную копию. Сбросить защищённое хранилище и создать новый ключ?",
+                    color = VelaMuted,
+                    fontSize = 13.sp,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { viewModel.confirmResetEncryptedPrefs() }) {
+                    Text("Сбросить", color = VelaAmber, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.dismissKeystoreRecoveryDialog() }) {
+                    Text("Позже", color = VelaMuted)
+                }
+            },
+        )
+    }
+
     pendingRestoreJson?.let { rawJson ->
         BackupRestoreModeDialog(
             onDismiss = { pendingRestoreJson = null },
             onChooseMode = { mode ->
                 pendingRestoreJson = null
                 viewModel.importBackupJson(rawJson, mode)
+            },
+        )
+    }
+
+    pendingDeepLinkInput?.let { rawDeepLink ->
+        val preview = remember(rawDeepLink) { DeepLinkParser.describeForConfirmation(rawDeepLink) }
+        AlertDialog(
+            onDismissRequest = onConsumePendingDeepLink,
+            containerColor = VelaSurface,
+            titleContentColor = VelaText,
+            textContentColor = VelaText,
+            shape = RoundedCornerShape(18.dp),
+            title = {
+                Text(
+                    text = "Подтвердить импорт",
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = preview.typeLabel,
+                        color = VelaEmerald,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = preview.preview,
+                        color = VelaMuted,
+                        fontSize = 12.sp,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                    if (!preview.warning.isNullOrBlank()) {
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = preview.warning,
+                            color = VelaAmber,
+                            fontSize = 12.sp,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onConsumePendingDeepLink()
+                        viewModel.importInput(rawDeepLink)
+                    },
+                ) {
+                    Text("Импортировать", color = VelaEmerald, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onConsumePendingDeepLink) {
+                    Text("Отмена", color = VelaMuted)
+                }
             },
         )
     }

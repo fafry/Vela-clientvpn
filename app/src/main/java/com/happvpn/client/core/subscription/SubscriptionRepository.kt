@@ -6,8 +6,10 @@ import android.util.Base64
 import androidx.room.withTransaction
 import com.happvpn.client.BuildConfig
 import com.happvpn.client.core.backup.BackupCodec
+import com.happvpn.client.core.backup.BackupManualNodeDto
 import com.happvpn.client.core.backup.BackupRestoreMode
 import com.happvpn.client.core.backup.BackupRestoreSummary
+import com.happvpn.client.core.backup.BackupSubscriptionDto
 import com.happvpn.client.core.backup.VelaBackupDto
 import com.happvpn.client.core.nativebridge.RustCoreBridge
 import com.happvpn.client.core.nativebridge.RustCoreBridge.NativeCallOutcome
@@ -323,15 +325,29 @@ class SubscriptionRepository @Inject constructor(
                     "Удалённый URL профиля маршрутизации должен использовать https://"
                 }
                 val req = Request.Builder().url(remoteUrl).build()
-                val body = activeHttpClient().newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code} fetching routing profile")
-                    readBodyLimited(resp, maxBytes = 2 * 1024 * 1024)
+                var body: String? = null
+                var lastErr: Throwable? = null
+                for (client in activeHttpClients()) {
+                    try {
+                        client.newCall(req).execute().use { resp ->
+                            if (!resp.isSuccessful) {
+                                throw IllegalStateException("HTTP ${resp.code} fetching routing profile")
+                            }
+                            body = readBodyLimited(resp, maxBytes = 2 * 1024 * 1024)
+                        }
+                        break
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (t: Throwable) {
+                        lastErr = t
+                    }
                 }
-                when (val inner = RustCoreBridge.parseRoutingProfileOutcome(body)) {
+                val resolvedBody = body ?: throw (lastErr ?: IllegalStateException("Failed to fetch routing profile"))
+                when (val inner = RustCoreBridge.parseRoutingProfileOutcome(resolvedBody)) {
                     is NativeCallOutcome.Success -> inner.value
                         ?: throw IllegalArgumentException("Empty remote routing profile")
                     is NativeCallOutcome.Failure -> throw IllegalArgumentException(inner.error ?: "Invalid remote routing profile")
-                    null -> parseRoutingProfileFallbackKotlin(body)
+                    null -> parseRoutingProfileFallbackKotlin(resolvedBody)
                 }
             } else {
                 profile
@@ -385,105 +401,240 @@ class SubscriptionRepository @Inject constructor(
         return "vela://routing/add/$b64"
     }
 
+    private data class PreparedBackupSub(
+        val dto: BackupSubscriptionDto,
+        val fetched: ParsedSubscription?,
+    )
+
     suspend fun applyBackupRestore(
         dto: VelaBackupDto,
         mode: BackupRestoreMode,
     ): BackupRestoreSummary {
-        var subsRestored = 0
-        var rulesRestored = 0
-        var chainsRestored = 0
+        val existingSubs = subscriptionDao.getSubscriptionsWithNodesOnce()
+        val existingRules = routingRuleDao.getAllOnce()
 
         if (mode == BackupRestoreMode.REPLACE) {
-            subscriptionDao.getSubscriptionsWithNodesOnce().forEach {
-                SubscriptionSyncWorker.cancelForSubscription(context, it.subscription.id)
-            }
-            db.withTransaction {
-                proxyChainDao.deleteAll()
-                routingRuleDao.deleteAll()
-                subscriptionDao.deleteAll()
-            }
-            prefsStore.selectedNodeId = null
-            prefsStore.activeChainId = null
+            val hasAnyContent = dto.subscriptions.isNotEmpty() ||
+                dto.manualNodes.isNotEmpty() ||
+                dto.routingRules.isNotEmpty() ||
+                dto.chains.isNotEmpty()
+            require(hasAnyContent) { "Резервная копия не содержит данных для восстановления" }
         }
 
-        val existingSubs = subscriptionDao.getSubscriptionsWithNodesOnce()
         val subsToAdd = if (mode == BackupRestoreMode.REPLACE) {
-            dto.subscriptions
+            dto.subscriptions.filter { !it.isManualGroup && it.url.startsWith("http", ignoreCase = true) }
         } else {
             BackupCodec.filterNewSubscriptions(
                 existingSubs.map { it.subscription.url }.toSet(),
                 dto.subscriptions,
-            )
-        }
-        for (subDto in subsToAdd) {
-            if (!subDto.isManualGroup && subDto.url.startsWith("http", ignoreCase = true)) {
-                runCatching {
-                    addOrUpdateSubscriptionUrl(subDto.url, isEncrypted = subDto.isEncrypted)
-                    subsRestored++
-                }.onFailure {
-                    runCatching {
-                        subscriptionDao.insert(
-                            SubscriptionEntity(
-                                url = subDto.url,
-                                title = subDto.title.ifBlank { hostFromUrl(subDto.url) },
-                                updateIntervalHours = subDto.updateIntervalHours,
-                                isEncrypted = subDto.isEncrypted,
-                            ),
-                        )
-                        subsRestored++
-                    }
-                }
-            }
+            ).filter { !it.isManualGroup && it.url.startsWith("http", ignoreCase = true) }
         }
 
-        val existingRules = routingRuleDao.getAllOnce()
+        val existingNodes = existingSubs.flatMap { it.nodes }
+        val manualToAdd = if (mode == BackupRestoreMode.REPLACE) {
+            dto.manualNodes
+        } else {
+            BackupCodec.filterNewManualNodes(existingNodes, dto.manualNodes)
+        }
+
         val rulesToAdd = if (mode == BackupRestoreMode.REPLACE) {
             dto.routingRules
         } else {
             BackupCodec.filterNewRoutingRules(existingRules, dto.routingRules)
         }
-        for (r in rulesToAdd) {
-            addRoutingRule(
-                RoutingRuleEntity(
-                    pattern = r.pattern,
-                    matchType = r.matchType,
-                    action = r.action,
-                    enabled = r.enabled,
-                ),
-            )
-            rulesRestored++
+
+        // Prepare/fetch remote subscriptions BEFORE modifying the database so REPLACE never wipes data on failure.
+        val preparedSubs = subsToAdd.map { subDto ->
+            val fetched = runCatching {
+                fetchAndParseSubscriptionWithDiag(
+                    url = subDto.url,
+                    fallbackTitle = subDto.title.ifBlank { hostFromUrl(subDto.url) },
+                ).first
+            }.getOrNull()
+            PreparedBackupSub(subDto, fetched)
         }
 
-        val allNodes = getAllNodes()
-        val existingChains = proxyChainDao.getAllOnce()
-        val existingChainSigs = existingChains.mapNotNull { ch ->
-            val e = allNodes.firstOrNull { it.id == ch.entryNodeId } ?: return@mapNotNull null
-            val x = allNodes.firstOrNull { it.id == ch.exitNodeId } ?: return@mapNotNull null
-            BackupCodec.chainSignature(ch.name, BackupCodec.nodeKey(e.name, e.host, e.port), BackupCodec.nodeKey(x.name, x.host, x.port))
-        }.toSet()
-        val chainsToAdd = if (mode == BackupRestoreMode.REPLACE) {
-            dto.chains
-        } else {
-            BackupCodec.filterNewChains(existingChainSigs, dto.chains)
+        if (mode == BackupRestoreMode.REPLACE &&
+            subsToAdd.isNotEmpty() &&
+            preparedSubs.all { it.fetched == null } &&
+            manualToAdd.isEmpty()
+        ) {
+            throw IllegalStateException("Не удалось загрузить подписки из резервной копии; текущие данные сохранены")
         }
-        for (ch in chainsToAdd) {
-            val entryId = BackupCodec.resolveNodeIdByKey(ch.entryKey, allNodes)
-            val exitId = BackupCodec.resolveNodeIdByKey(ch.exitKey, allNodes)
-            if (entryId != null && exitId != null) {
-                proxyChainDao.insert(
-                    ProxyChainEntity(name = ch.name, entryNodeId = entryId, exitNodeId = exitId),
-                )
-                chainsRestored++
+
+        val oldSubIdsToCancel = if (mode == BackupRestoreMode.REPLACE) {
+            existingSubs.map { it.subscription.id }
+        } else {
+            emptyList()
+        }
+
+        var subsRestored = 0
+        var manualNodesRestored = 0
+        var rulesRestored = 0
+        var chainsRestored = 0
+        val scheduledWorkers = mutableListOf<Pair<Long, Int>>()
+        var restoredFavorites: Set<Long> = emptySet()
+        var firstRestoredNodeId: Long? = null
+
+        db.withTransaction {
+            if (mode == BackupRestoreMode.REPLACE) {
+                proxyChainDao.deleteAll()
+                routingRuleDao.deleteAll()
+                subscriptionDao.deleteAll()
             }
+
+            val now = System.currentTimeMillis()
+            for (prep in preparedSubs) {
+                val subDto = prep.dto
+                val fetched = prep.fetched
+                val interval = fetched?.meta?.updateIntervalHours ?: subDto.updateIntervalHours
+                val subEntity = SubscriptionEntity(
+                    url = subDto.url,
+                    title = fetched?.meta?.title?.ifBlank { null }
+                        ?: subDto.title.ifBlank { hostFromUrl(subDto.url) },
+                    uploadBytes = fetched?.meta?.uploadBytes ?: 0L,
+                    downloadBytes = fetched?.meta?.downloadBytes ?: 0L,
+                    totalBytes = fetched?.meta?.totalBytes ?: 0L,
+                    expireEpochSec = fetched?.meta?.expireEpochSec ?: 0L,
+                    updateIntervalHours = interval,
+                    supportUrl = fetched?.meta?.supportUrl,
+                    webPageUrl = fetched?.meta?.webPageUrl,
+                    announce = fetched?.meta?.announce,
+                    lastUpdatedMs = if (fetched != null) now else 0L,
+                    isEncrypted = subDto.isEncrypted || (fetched?.meta?.isEncrypted == true),
+                    isManualGroup = false,
+                )
+                val insertedId = subscriptionDao.insert(subEntity)
+                if (fetched != null && fetched.nodes.isNotEmpty()) {
+                    val entities = fetched.nodes.mapIndexed { idx, spec ->
+                        specToEntity(insertedId, idx, spec)
+                    }
+                    serverNodeDao.insertAll(entities)
+                }
+                scheduledWorkers.add(insertedId to interval)
+                subsRestored++
+            }
+
+            if (manualToAdd.isNotEmpty()) {
+                val grouped = manualToAdd.groupBy { it.groupTitle.ifBlank { "Imported Links" } }
+                var groupIndex = 0
+                for ((groupTitle, nodes) in grouped) {
+                    val groupUrl = if (groupIndex == 0) {
+                        "local://manual"
+                    } else {
+                        val slug = groupTitle.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-').ifEmpty {
+                            groupIndex.toString()
+                        }
+                        "local://manual/$slug"
+                    }
+                    groupIndex++
+                    val existingManual = subscriptionDao.findByUrl(groupUrl)
+                    val manualSubId = existingManual?.id ?: subscriptionDao.insert(
+                        SubscriptionEntity(
+                            url = groupUrl,
+                            title = groupTitle,
+                            isManualGroup = true,
+                        ),
+                    )
+                    val baseOrder = serverNodeDao.getBySubscription(manualSubId).size
+                    val entities = nodes.mapIndexed { idx, n ->
+                        ServerNodeEntity(
+                            subscriptionId = manualSubId,
+                            name = n.name,
+                            flagEmoji = n.flagEmoji,
+                            countryCode = n.countryCode,
+                            protocol = n.protocol,
+                            host = n.host,
+                            port = n.port,
+                            outboundSpecJson = n.outboundSpecJson,
+                            rawUri = n.rawUri,
+                            sortOrder = baseOrder + idx,
+                            rawFullSingBoxJson = n.rawFullSingBoxJson,
+                            rawFormat = n.rawFormat,
+                            preferredCore = n.preferredCore,
+                        )
+                    }
+                    serverNodeDao.insertAll(entities)
+                    manualNodesRestored += entities.size
+                }
+            }
+
+            for (r in rulesToAdd) {
+                val cleanPattern = r.pattern.trim()
+                if (cleanPattern.isEmpty()) continue
+                val existingRule = routingRuleDao.findByPatternAndType(cleanPattern, r.matchType)
+                if (existingRule != null) {
+                    routingRuleDao.update(
+                        existingRule.copy(
+                            pattern = cleanPattern,
+                            action = r.action,
+                            enabled = r.enabled,
+                        ),
+                    )
+                } else {
+                    routingRuleDao.insert(
+                        RoutingRuleEntity(
+                            pattern = cleanPattern,
+                            matchType = r.matchType,
+                            action = r.action,
+                            enabled = r.enabled,
+                        ),
+                    )
+                }
+                rulesRestored++
+            }
+
+            val allNodes = subscriptionDao.getSubscriptionsWithNodesOnce().flatMap { it.nodes }
+            firstRestoredNodeId = allNodes.firstOrNull()?.id
+            val existingChains = proxyChainDao.getAllOnce()
+            val existingChainSigs = existingChains.mapNotNull { ch ->
+                val e = allNodes.firstOrNull { it.id == ch.entryNodeId } ?: return@mapNotNull null
+                val x = allNodes.firstOrNull { it.id == ch.exitNodeId } ?: return@mapNotNull null
+                BackupCodec.chainSignature(
+                    ch.name,
+                    BackupCodec.nodeKey(e.name, e.host, e.port),
+                    BackupCodec.nodeKey(x.name, x.host, x.port),
+                )
+            }.toSet()
+            val chainsToAdd = if (mode == BackupRestoreMode.REPLACE) {
+                dto.chains
+            } else {
+                BackupCodec.filterNewChains(existingChainSigs, dto.chains)
+            }
+            for (ch in chainsToAdd) {
+                val entryId = BackupCodec.resolveNodeIdByKey(ch.entryKey, allNodes)
+                val exitId = BackupCodec.resolveNodeIdByKey(ch.exitKey, allNodes)
+                if (entryId != null && exitId != null) {
+                    proxyChainDao.insert(
+                        ProxyChainEntity(name = ch.name, entryNodeId = entryId, exitNodeId = exitId),
+                    )
+                    chainsRestored++
+                }
+            }
+
+            restoredFavorites = dto.favoriteNodeKeys.mapNotNull {
+                BackupCodec.resolveNodeIdByKey(it, allNodes)
+            }.toSet()
         }
 
-        val restoredFavorites = dto.favoriteNodeKeys.mapNotNull {
-            BackupCodec.resolveNodeIdByKey(it, allNodes)
-        }.toSet()
-        prefsStore.favoriteNodeIds = if (mode == BackupRestoreMode.REPLACE) {
-            restoredFavorites
+        oldSubIdsToCancel.forEach { SubscriptionSyncWorker.cancelForSubscription(context, it) }
+        scheduledWorkers.forEach { (subId, interval) ->
+            SubscriptionSyncWorker.schedulePeriodicForSubscription(
+                context = context,
+                subscriptionId = subId,
+                intervalHours = interval,
+            )
+        }
+
+        if (mode == BackupRestoreMode.REPLACE) {
+            prefsStore.selectedNodeId = firstRestoredNodeId
+            prefsStore.activeChainId = null
+            prefsStore.favoriteNodeIds = restoredFavorites
         } else {
-            prefsStore.favoriteNodeIds + restoredFavorites
+            if (prefsStore.selectedNodeId == null) {
+                prefsStore.selectedNodeId = firstRestoredNodeId
+            }
+            prefsStore.favoriteNodeIds = prefsStore.favoriteNodeIds + restoredFavorites
         }
 
         return BackupRestoreSummary(
@@ -491,6 +642,7 @@ class SubscriptionRepository @Inject constructor(
             rulesRestored = rulesRestored,
             chainsRestored = chainsRestored,
             favoritesRestored = restoredFavorites.size,
+            manualNodesRestored = manualNodesRestored,
         )
     }
 
@@ -585,6 +737,19 @@ class SubscriptionRepository @Inject constructor(
         all.filter { !it.subscription.isManualGroup }.forEach { item ->
             runCatching { refreshSubscription(item.subscription.id) }
         }
+    }
+
+    suspend fun refreshAllSubscriptionsStrict(): Result<Unit> {
+        val remoteSubs = subscriptionDao.getSubscriptionsWithNodesOnce()
+            .filter { !it.subscription.isManualGroup && it.subscription.url.startsWith("http", ignoreCase = true) }
+        var firstFailure: Throwable? = null
+        for (item in remoteSubs) {
+            val res = refreshSubscription(item.subscription.id)
+            if (res.isFailure && firstFailure == null) {
+                firstFailure = res.exceptionOrNull()
+            }
+        }
+        return if (firstFailure != null) Result.failure(firstFailure) else Result.success(Unit)
     }
 
     private suspend fun saveManualNodes(

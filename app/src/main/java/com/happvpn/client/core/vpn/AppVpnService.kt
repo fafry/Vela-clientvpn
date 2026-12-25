@@ -750,21 +750,34 @@ open class AppVpnService : VpnService() {
         }
 
         val cleanPackages = splitPackages.filter { it.isNotBlank() && it != packageName }.toSet()
-        if (splitMode == SplitTunnelMode.INCLUDE_ONLY_SELECTED && cleanPackages.isEmpty()) {
+        var allowedApplied = false
+        if (splitMode == SplitTunnelMode.INCLUDE_ONLY_SELECTED && cleanPackages.isNotEmpty()) {
+            var addedCount = 0
+            for (pkg in cleanPackages) {
+                if (runCatching { builder.addAllowedApplication(pkg) }.isSuccess) {
+                    addedCount++
+                }
+            }
+            allowedApplied = addedCount > 0
+            if (!allowedApplied) {
+                VpnRuntimeState.appendLog(
+                    "SplitTunnelMode.INCLUDE_ONLY_SELECTED: none of ${cleanPackages.size} selected apps installed; falling back to excluding Vela only",
+                    LogSource.APP,
+                )
+            }
+        } else if (splitMode == SplitTunnelMode.INCLUDE_ONLY_SELECTED) {
             VpnRuntimeState.appendLog(
                 "SplitTunnelMode.INCLUDE_ONLY_SELECTED has no selected apps; falling back to excluding Vela only",
                 LogSource.APP,
             )
         }
-        if (splitMode == SplitTunnelMode.INCLUDE_ONLY_SELECTED && cleanPackages.isNotEmpty()) {
-            for (pkg in cleanPackages) {
-                runCatching { builder.addAllowedApplication(pkg) }
-            }
-        } else {
+        if (!allowedApplied) {
             // Mandatory exclusion of our own app so Xray outbound sockets never loop into TUN.
             runCatching { builder.addDisallowedApplication(packageName) }
-            for (pkg in cleanPackages) {
-                runCatching { builder.addDisallowedApplication(pkg) }
+            if (splitMode != SplitTunnelMode.INCLUDE_ONLY_SELECTED) {
+                for (pkg in cleanPackages) {
+                    runCatching { builder.addDisallowedApplication(pkg) }
+                }
             }
         }
         return runCatching { builder.establish() }.onFailure { err ->
@@ -788,6 +801,21 @@ open class AppVpnService : VpnService() {
             .build()
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
+                val caps = cm.getNetworkCapabilities(network)
+                val isNotVpn = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) != false
+                val active = cm.activeNetwork
+                val activeIsNotVpn = active?.let {
+                    cm.getNetworkCapabilities(it)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                } == true
+                if (!PlatformInterfaceWrapper.isTargetDefaultNetwork(
+                        eventHandle = network.networkHandle,
+                        activeHandle = active?.networkHandle,
+                        isNotVpn = isNotVpn,
+                        activeIsNotVpn = activeIsNotVpn,
+                    )
+                ) {
+                    return
+                }
                 val handle = network.networkHandle
                 if (lastNetworkHandle == -1L) {
                     lastNetworkHandle = handle
@@ -818,7 +846,13 @@ open class AppVpnService : VpnService() {
             }
         }
         networkCallback = cb
-        runCatching { cm.registerNetworkCallback(request, cb) }
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                cm.registerDefaultNetworkCallback(cb)
+            } else {
+                cm.registerNetworkCallback(request, cb)
+            }
+        }
     }
 
     private fun unregisterNetworkCallback() {
@@ -1071,6 +1105,12 @@ open class AppVpnService : VpnService() {
     }
 
     private fun pauseVpnTunnel() {
+        if (activeEngine == null && lastConfigJson == null && xrayTunPfd == null) {
+            VpnRuntimeState.appendLog("Ignoring ACTION_PAUSE on inactive service", LogSource.APP)
+            stopForegroundCompat()
+            stopSelf()
+            return
+        }
         val myGen = stateGeneration.incrementAndGet()
         explicitlyPaused = true
         explicitlyStopped = false
@@ -1481,16 +1521,28 @@ open class AppVpnService : VpnService() {
             }
         }
 
-        fun pauseAllServices(context: Context) {
-            for (svcClass in listOf(SingBoxVpnService::class.java, XrayVpnService::class.java)) {
-                runCatching {
-                    context.startService(
-                        Intent(context, svcClass).apply { action = ACTION_PAUSE }
-                    )
-                }.onFailure { err ->
-                    VpnRuntimeState.appendLog("pauseAllServices warning: ${err.message}", LogSource.APP)
+        fun pauseActiveService(context: Context, activeCore: CoreType? = null) {
+            val resolvedCore = activeCore
+                ?: VpnRuntimeState.activeCore.value
+                ?: VpnIpcBridge.loadPersistedState(context)?.coreType?.let {
+                    runCatching { CoreType.valueOf(it) }.getOrNull()
                 }
+            if (resolvedCore == null) {
+                VpnRuntimeState.appendLog("pauseActiveService: no active core found", LogSource.APP)
+                return
             }
+            val svcClass = serviceClassFor(resolvedCore)
+            runCatching {
+                context.startService(
+                    Intent(context, svcClass).apply { action = ACTION_PAUSE }
+                )
+            }.onFailure { err ->
+                VpnRuntimeState.appendLog("pauseActiveService warning: ${err.message}", LogSource.APP)
+            }
+        }
+
+        fun pauseAllServices(context: Context) {
+            pauseActiveService(context)
         }
 
         fun resumeServiceOrTrampoline(context: Context, coreType: CoreType) {

@@ -6,18 +6,26 @@ import com.happvpn.client.data.prefs.AppPrefsStore
 import com.happvpn.client.data.prefs.GeoSource
 import com.happvpn.client.data.prefs.RoutingPreset
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 /**
  * Manages local `.srs` rule-set files for offline/fast sing-box startup and presets.
@@ -64,21 +72,39 @@ class RuleSetManager @Inject constructor(
         target
     }
 
-    fun getLocalFile(tag: String): File = File(cacheDir, "$tag.srs")
+    fun validateTag(tag: String): String {
+        val normalized = tag.trim().lowercase()
+        require(SAFE_TAG_REGEX.matches(normalized) && !normalized.contains("..")) {
+            "Недопустимый тег rule-set: $tag"
+        }
+        val cacheRoot = cacheDir.canonicalFile
+        val target = File(cacheRoot, "$normalized.srs").canonicalFile
+        require(target.parentFile == cacheRoot) { "Недопустимый путь rule-set для тега: $tag" }
+        return normalized
+    }
+
+    fun getLocalFile(tag: String): File {
+        val safeTag = validateTag(tag)
+        val cacheRoot = cacheDir.canonicalFile
+        val target = File(cacheRoot, "$safeTag.srs").canonicalFile
+        require(target.parentFile == cacheRoot) { "Недопустимый путь rule-set" }
+        return target
+    }
 
     fun hasLocalCache(tag: String): Boolean {
-        val f = getLocalFile(tag)
-        return f.exists() && f.length() > 0L
+        val f = runCatching { getLocalFile(tag) }.getOrNull() ?: return false
+        return f.exists() && f.length() > 128L
     }
 
     fun remoteUrlForTag(tag: String): String {
+        val safeTag = validateTag(tag)
         // SagerNet sing-geosite / sing-geoip publish single-tag .srs files compatible with `rule_set` tags.
         // runetfreedom's geosite.srs is a different bundle layout and does not match tag `geosite-ru`.
         return when {
-            tag.startsWith("geoip-") ->
-                "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/$tag.srs"
+            safeTag.startsWith("geoip-") ->
+                "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/$safeTag.srs"
             else ->
-                "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/$tag.srs"
+                "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/$safeTag.srs"
         }
     }
 
@@ -97,19 +123,42 @@ class RuleSetManager @Inject constructor(
         availableCachedPaths(tags)
     }
 
+    private suspend fun executeCancellable(call: Call): Response =
+        suspendCancellableCoroutine { cont ->
+            cont.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (cont.isActive) cont.resumeWithException(e)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    if (cont.isActive) {
+                        cont.resume(response)
+                    } else {
+                        response.close()
+                    }
+                }
+            })
+        }
+
     suspend fun ensureRuleSetCached(tag: String): Boolean = withContext(Dispatchers.IO) {
-        val target = getLocalFile(tag)
+        val safeTag = runCatching { validateTag(tag) }.getOrNull() ?: return@withContext false
+        val cacheRoot = cacheDir.canonicalFile
+        val target = File(cacheRoot, "$safeTag.srs").canonicalFile
+        if (target.parentFile != cacheRoot) return@withContext false
         if (target.exists() && target.length() > 128L) {
             return@withContext true
         }
-        val url = remoteUrlForTag(tag)
-        runCatching {
+        val url = remoteUrlForTag(safeTag)
+        try {
             val req = Request.Builder().url(url).build()
-            activeClient().newCall(req).execute().use { resp ->
+            val call = activeClient().newCall(req)
+            executeCancellable(call).use { resp ->
                 if (!resp.isSuccessful) return@withContext false
                 val bytes = readBytesLimited(resp) ?: return@withContext false
                 if (bytes.size < 128) return@withContext false
-                val tmp = File(cacheDir, "$tag.srs.tmp")
+                val tmp = File(cacheRoot, "$safeTag.srs.tmp").canonicalFile
+                if (tmp.parentFile != cacheRoot) return@withContext false
                 try {
                     tmp.writeBytes(bytes)
                     replaceAtomically(tmp, target)
@@ -119,7 +168,11 @@ class RuleSetManager @Inject constructor(
                     throw t
                 }
             }
-        }.getOrDefault(false)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     private fun readBytesLimited(
@@ -191,6 +244,12 @@ class RuleSetManager @Inject constructor(
 
     companion object {
         private const val MAX_SRS_BYTES = 20 * 1024 * 1024
+        private val SAFE_TAG_REGEX = Regex("^(geosite|geoip)-[a-z0-9._-]+$")
+
+        fun isValidRuleSetTag(tag: String): Boolean {
+            val normalized = tag.trim().lowercase()
+            return SAFE_TAG_REGEX.matches(normalized) && !normalized.contains("..")
+        }
 
         fun collectNeededRuleSetTags(
             routingProfilesEnabled: Boolean,
@@ -219,9 +278,11 @@ class RuleSetManager @Inject constructor(
     }
 
     fun availableCachedPaths(tags: List<String>): Map<String, String> {
-        return tags.associateWith { tag ->
+        return tags.mapNotNull { raw ->
+            runCatching { validateTag(raw) }.getOrNull()
+        }.associateWith { tag ->
             val file = getLocalFile(tag)
-            if (file.exists() && file.length() > 0L) file.absolutePath else remoteUrlForTag(tag)
+            if (file.exists() && file.length() > 128L) file.absolutePath else remoteUrlForTag(tag)
         }
     }
 }

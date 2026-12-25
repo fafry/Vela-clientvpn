@@ -2,6 +2,7 @@ package com.happvpn.client.core.backup
 
 import com.happvpn.client.data.db.RoutingRuleEntity
 import com.happvpn.client.data.db.ServerNodeEntity
+import java.net.URI
 import java.text.SimpleDateFormat
 import java.util.Locale
 import kotlinx.serialization.Serializable
@@ -57,12 +58,30 @@ data class BackupChainDto(
 )
 
 @Serializable
+data class BackupManualNodeDto(
+    val groupTitle: String = "Imported Links",
+    val name: String,
+    val flagEmoji: String = "\uD83C\uDF10",
+    val countryCode: String = "XX",
+    val protocol: String,
+    val host: String,
+    val port: Int,
+    val outboundSpecJson: String,
+    val rawUri: String = "",
+    val sortOrder: Int = 0,
+    val rawFullSingBoxJson: String? = null,
+    val rawFormat: String? = null,
+    val preferredCore: String? = null,
+)
+
+@Serializable
 data class VelaBackupDto(
     val schemaVersion: Int = 1,
     val appName: String = "Vela",
     val exportedAtMs: Long = 0L,
     val includeSubscriptionUrls: Boolean = true,
     val subscriptions: List<BackupSubscriptionDto> = emptyList(),
+    val manualNodes: List<BackupManualNodeDto> = emptyList(),
     val routingRules: List<BackupRoutingRuleDto> = emptyList(),
     val splitTunnelMode: String = "EXCLUDE_SELECTED",
     val splitTunnelPackages: List<String> = emptyList(),
@@ -82,6 +101,7 @@ data class BackupRestoreSummary(
     val rulesRestored: Int,
     val chainsRestored: Int,
     val favoritesRestored: Int,
+    val manualNodesRestored: Int = 0,
 )
 
 object BackupCodec {
@@ -169,18 +189,61 @@ object BackupCodec {
         return Result.success(dto)
     }
 
+    fun normalizeSubscriptionUrlKey(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isEmpty()) return ""
+        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return trimmed
+        val scheme = uri.scheme?.lowercase()
+        val host = uri.host?.lowercase()
+        if (scheme.isNullOrBlank() || host.isNullOrBlank()) return trimmed
+        return buildString {
+            append(scheme).append("://")
+            uri.rawUserInfo?.takeIf { it.isNotEmpty() }?.let { append(it).append('@') }
+            append(host)
+            if (uri.port != -1) append(':').append(uri.port)
+            append(uri.rawPath.orEmpty())
+            uri.rawQuery?.let { append('?').append(it) }
+            uri.rawFragment?.let { append('#').append(it) }
+        }
+    }
+
     fun filterNewSubscriptions(
         existingUrls: Set<String>,
         incoming: List<BackupSubscriptionDto>,
     ): List<BackupSubscriptionDto> {
         val seen = HashSet<String>(existingUrls.size + incoming.size)
-        existingUrls.forEach { seen.add(it.trim().lowercase()) }
+        existingUrls.forEach {
+            val k = normalizeSubscriptionUrlKey(it)
+            if (k.isNotEmpty()) seen.add(k)
+        }
         val result = ArrayList<BackupSubscriptionDto>(incoming.size)
         for (sub in incoming) {
             val url = sub.url.trim()
             if (url.isEmpty()) continue
-            val key = url.lowercase()
+            val key = normalizeSubscriptionUrlKey(url)
             if (seen.add(key)) result.add(sub)
+        }
+        return result
+    }
+
+    fun filterNewManualNodes(
+        existing: List<ServerNodeEntity>,
+        incoming: List<BackupManualNodeDto>,
+    ): List<BackupManualNodeDto> {
+        val seenUris = HashSet<String>(existing.size)
+        val seenKeys = HashSet<String>(existing.size)
+        for (node in existing) {
+            val u = node.rawUri.trim()
+            if (u.isNotEmpty()) seenUris.add(u)
+            seenKeys.add(nodeKey(node.name, node.host, node.port))
+        }
+        val result = ArrayList<BackupManualNodeDto>(incoming.size)
+        for (node in incoming) {
+            val uri = node.rawUri.trim()
+            val key = nodeKey(node.name, node.host, node.port)
+            if (uri.isNotEmpty() && !seenUris.add(uri)) continue
+            if (!seenKeys.add(key)) continue
+            result.add(node)
         }
         return result
     }

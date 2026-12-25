@@ -344,14 +344,16 @@ object VpnIpcBridge {
                         val host = intent.getStringExtra(EXTRA_CONN_HOST) ?: return
                         val port = intent.getIntExtra(EXTRA_CONN_PORT, 0)
                         val net = intent.getStringExtra(EXTRA_CONN_NET) ?: "tcp"
-                        val out = intent.getStringExtra(EXTRA_CONN_OUT) ?: "tun-in"
+                        val (out, rawTag) = VelaTunCoreEngine.normalizeConnectionRouting(
+                            intent.getStringExtra(EXTRA_CONN_OUT),
+                        )
                         val core = intent.getStringExtra(EXTRA_CONN_CORE) ?: "VelaTUN"
                         ConnectionTracker.record(
                             host = host,
                             port = port,
                             network = net,
                             outbound = out,
-                            rawTag = out,
+                            rawTag = rawTag,
                             core = core,
                         )
                     }

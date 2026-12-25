@@ -383,7 +383,11 @@ fun LiveConnectionsScreen(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = "${current.network} • ${current.outbound} (${current.rawTag}) • ${current.core}",
+                        text = if (current.outbound.equals("UNKNOWN", ignoreCase = true)) {
+                            "${current.network} • Outbound: неизвестен (${current.rawTag}) • ${current.core}"
+                        } else {
+                            "${current.network} • ${current.outbound} (${current.rawTag}) • ${current.core}"
+                        },
                         style = MaterialTheme.typography.labelMedium,
                         color = VelaMuted,
                     )
@@ -558,7 +562,7 @@ private fun ConnectionEventRow(
                     .padding(horizontal = 10.dp, vertical = 5.dp),
             ) {
                 Text(
-                    text = outbound,
+                    text = if (outbound == "UNKNOWN") "НЕИЗВЕСТЕН" else outbound,
                     style = TextStyle(
                         color = routeColor,
                         fontSize = 11.sp,

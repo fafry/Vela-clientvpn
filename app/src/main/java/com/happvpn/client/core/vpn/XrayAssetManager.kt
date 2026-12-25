@@ -9,6 +9,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
+import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -26,8 +27,10 @@ class XrayAssetManager @Inject constructor(
 ) {
     companion object {
         const val MIN_GEO_FILE_BYTES = 10_240L
+        const val MAX_GEO_FILE_BYTES = 64L * 1024L * 1024L
 
-        fun isValidGeoFileBytes(sizeBytes: Long): Boolean = sizeBytes > MIN_GEO_FILE_BYTES
+        fun isValidGeoFileBytes(sizeBytes: Long): Boolean =
+            sizeBytes in (MIN_GEO_FILE_BYTES + 1)..MAX_GEO_FILE_BYTES
 
         fun resolveUrls(
             source: GeoSource,
@@ -38,16 +41,21 @@ class XrayAssetManager @Inject constructor(
                 GeoSource.CUSTOM -> {
                     val ip = customGeoIpUrl.trim()
                     val site = customGeoSiteUrl.trim()
-                    val ipUrl = if (isValidHttpUrl(ip)) ip else GeoSource.RUNETFREEDOM.geoipUrl
-                    val siteUrl = if (isValidHttpUrl(site)) site else GeoSource.RUNETFREEDOM.geositeUrl
+                    if (ip.startsWith("http://", ignoreCase = true) ||
+                        site.startsWith("http://", ignoreCase = true)
+                    ) {
+                        throw IllegalArgumentException("Поддерживается только HTTPS")
+                    }
+                    val ipUrl = if (isValidHttpsUrl(ip)) ip else GeoSource.RUNETFREEDOM.geoipUrl
+                    val siteUrl = if (isValidHttpsUrl(site)) site else GeoSource.RUNETFREEDOM.geositeUrl
                     ipUrl to siteUrl
                 }
                 else -> source.geoipUrl to source.geositeUrl
             }
         }
 
-        private fun isValidHttpUrl(url: String): Boolean =
-            url.isNotBlank() && (url.startsWith("http://") || url.startsWith("https://"))
+        internal fun isValidHttpsUrl(url: String): Boolean =
+            url.isNotBlank() && url.startsWith("https://", ignoreCase = true)
     }
 
     val assetDir: File
@@ -98,7 +106,9 @@ class XrayAssetManager @Inject constructor(
                 VpnRuntimeState.status.value == VpnStatus.CONNECTED,
                 prefsStore.updateViaVpnEnabled,
                 prefsStore.tunnelMode,
-            )
+            ).newBuilder()
+                .callTimeout(120, TimeUnit.SECONDS)
+                .build()
             val (geoIpUrl, geoSiteUrl) = resolveUrls(
                 prefsStore.geoSource,
                 prefsStore.customGeoIpUrl,
@@ -108,40 +118,72 @@ class XrayAssetManager @Inject constructor(
                 "geoip.dat" to geoIpUrl,
                 "geosite.dat" to geoSiteUrl,
             )
+            val downloadedTmps = mutableListOf<Pair<File, File>>()
             var totalBytes = 0L
-            for ((name, url) in files) {
-                VpnRuntimeState.appendLog("Downloading $name from $url...", LogSource.XRAY)
-                val req = Request.Builder().url(url).build()
-                client.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) {
-                        throw IllegalStateException("Failed to download $name: HTTP ${resp.code}")
+            try {
+                for ((name, url) in files) {
+                    if (!isValidHttpsUrl(url)) {
+                        throw IllegalArgumentException("Поддерживается только HTTPS")
                     }
-                    val body = resp.body ?: throw IllegalStateException("Empty body for $name")
-                    val tmp = File(dir, "$name.tmp")
-                    try {
-                        tmp.delete()
-                        body.byteStream().use { input ->
-                            tmp.outputStream().use { output -> input.copyTo(output) }
+                    VpnRuntimeState.appendLog("Downloading $name from $url...", LogSource.XRAY)
+                    val req = Request.Builder().url(url).build()
+                    client.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) {
+                            throw IllegalStateException("Failed to download $name: HTTP ${resp.code}")
                         }
-                        val tmpLen = tmp.length()
-                        if (!isValidGeoFileBytes(tmpLen)) {
-                            tmp.delete()
+                        val body = resp.body ?: throw IllegalStateException("Empty body for $name")
+                        val declaredLen = body.contentLength()
+                        if (declaredLen > MAX_GEO_FILE_BYTES) {
                             throw IllegalStateException(
-                                "Downloaded $name too small: $tmpLen bytes (min $MIN_GEO_FILE_BYTES)",
+                                "Geo file $name exceeds max size ($declaredLen > $MAX_GEO_FILE_BYTES bytes)",
                             )
                         }
-                        val target = File(dir, name)
-                        replaceAtomically(tmp, target)
-                        totalBytes += target.length()
-                        VpnRuntimeState.appendLog(
-                            "Downloaded $name (${target.length()} bytes)",
-                            LogSource.XRAY,
-                        )
-                    } catch (t: Throwable) {
+                        val tmp = File(dir, "$name.tmp")
                         tmp.delete()
-                        throw t
+                        var readBytes = 0L
+                        body.byteStream().use { input ->
+                            tmp.outputStream().use { output ->
+                                val buf = ByteArray(16 * 1024)
+                                while (true) {
+                                    val n = input.read(buf)
+                                    if (n <= 0) break
+                                    readBytes += n
+                                    if (readBytes > MAX_GEO_FILE_BYTES) {
+                                        throw IllegalStateException(
+                                            "Geo file $name exceeded limit ($MAX_GEO_FILE_BYTES bytes)",
+                                        )
+                                    }
+                                    output.write(buf, 0, n)
+                                }
+                            }
+                        }
+                        val tmpLen = tmp.length()
+                        if (tmpLen != readBytes || !isValidGeoFileBytes(tmpLen)) {
+                            tmp.delete()
+                            throw IllegalStateException(
+                                "Downloaded $name invalid size: $tmpLen bytes (read=$readBytes, allowed=${MIN_GEO_FILE_BYTES + 1}..$MAX_GEO_FILE_BYTES)",
+                            )
+                        }
+                        if (declaredLen > 0 && readBytes != declaredLen) {
+                            tmp.delete()
+                            throw IllegalStateException(
+                                "Downloaded $name truncated ($readBytes of $declaredLen bytes)",
+                            )
+                        }
+                        downloadedTmps.add(tmp to File(dir, name))
+                        totalBytes += tmpLen
                     }
                 }
+                for ((tmp, target) in downloadedTmps) {
+                    replaceAtomically(tmp, target)
+                    VpnRuntimeState.appendLog(
+                        "Downloaded ${target.name} (${target.length()} bytes)",
+                        LogSource.XRAY,
+                    )
+                }
+            } catch (t: Throwable) {
+                downloadedTmps.forEach { (tmp, _) -> runCatching { tmp.delete() } }
+                throw t
             }
             val now = System.currentTimeMillis()
             prefsStore.geoAssetsUpdatedAtMs = now

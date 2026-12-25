@@ -270,6 +270,7 @@ fun BackupRestoreSectionCard(
 ) {
     val haptics = LocalHapticFeedback.current
     var includeSubs by remember { mutableStateOf(true) }
+    var showUnencryptedBackupWarning by remember { mutableStateOf(false) }
 
     SettingsSectionCard(title = "Данные и резервная копия") {
         SettingsSwitchRow(
@@ -293,7 +294,11 @@ fun BackupRestoreSectionCard(
             subtitle = "Подписки, правила, Split Tunneling, цепочки и избранное",
             onClick = {
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                onExportBackup(includeSubs)
+                if (includeSubs) {
+                    showUnencryptedBackupWarning = true
+                } else {
+                    onExportBackup(false)
+                }
             }
         )
 
@@ -308,6 +313,55 @@ fun BackupRestoreSectionCard(
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                 onPickRestoreBackupFile()
             }
+        )
+    }
+
+    if (showUnencryptedBackupWarning) {
+        AlertDialog(
+            onDismissRequest = { showUnencryptedBackupWarning = false },
+            containerColor = VelaSurface,
+            titleContentColor = VelaText,
+            textContentColor = VelaText,
+            shape = RoundedCornerShape(18.dp),
+            title = {
+                Text(
+                    text = "Незашифрованная резервная копия",
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            },
+            text = {
+                Text(
+                    text = "Файл резервной копии не зашифрован и содержит URL подписок с токенами доступа (а также параметры узлов). Не передавайте его в публичные чаты или открытые облака.",
+                    color = VelaMuted,
+                    fontSize = 13.sp,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showUnencryptedBackupWarning = false
+                        onExportBackup(true)
+                    },
+                ) {
+                    Text("Экспортировать с URL", color = VelaAmber, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(
+                        onClick = {
+                            showUnencryptedBackupWarning = false
+                            onExportBackup(false)
+                        },
+                    ) {
+                        Text("Без URL", color = VelaEmerald)
+                    }
+                    TextButton(onClick = { showUnencryptedBackupWarning = false }) {
+                        Text("Отмена", color = VelaMuted)
+                    }
+                }
+            },
         )
     }
 }

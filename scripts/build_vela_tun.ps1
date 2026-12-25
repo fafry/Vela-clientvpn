@@ -1,4 +1,5 @@
 param(
+    [switch]$Arm64Only,
     [switch]$AllAbis,
     [string]$ProjectRoot = (Resolve-Path "$PSScriptRoot\..").Path,
     [string]$OutputAar = ""
@@ -147,11 +148,11 @@ try {
     & $javacExe "-d" $classesDir "-source" "1.8" "-target" "1.8" "-bootclasspath" $androidJar $javaFiles
     if ($LASTEXITCODE -ne 0) { throw "javac failed with exit code $LASTEXITCODE" }
 
-    # Compile native shared libraries
+    # Compile native shared libraries (both release ABIs by default; use -Arm64Only for fast dev builds)
     $targets = @(
         @{ Abi = "arm64-v8a"; GoArch = "arm64"; GoArm = ""; Cc = (Join-Path $llvmBin "aarch64-linux-android24-clang.cmd") }
     )
-    if ($AllAbis) {
+    if ($AllAbis -or -not $Arm64Only) {
         $targets += @{ Abi = "armeabi-v7a"; GoArch = "arm"; GoArm = "7"; Cc = (Join-Path $llvmBin "armv7a-linux-androideabi24-clang.cmd") }
     }
 

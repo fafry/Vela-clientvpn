@@ -1,6 +1,7 @@
 param(
+    [switch]$Arm64Only,
     [switch]$AllAbis,
-    [string[]]$Abis = @("arm64-v8a")
+    [string[]]$Abis = @("arm64-v8a", "armeabi-v7a")
 )
 
 $ErrorActionPreference = "Stop"
@@ -10,7 +11,7 @@ $rustDir = Join-Path $repoRoot "rust-core"
 $jniLibsDir = Join-Path $repoRoot "app\src\main\jniLibs"
 
 # Ensure Cargo bin is on PATH
-$cargoBin = Join-Path $env:USERPROFILE ".cargo\bin"
+$cargoBin = if ($env:CARGO_HOME) { Join-Path $env:CARGO_HOME "bin" } else { Join-Path $env:USERPROFILE ".cargo\bin" }
 if (Test-Path $cargoBin) {
     $env:PATH = "$cargoBin;$env:PATH"
 }
@@ -34,6 +35,8 @@ Write-Host "  cargo-ndk: $ndkPlugin"
 # 3. Rust targets
 if ($AllAbis) {
     $Abis = @("arm64-v8a", "armeabi-v7a")
+} elseif ($Arm64Only) {
+    $Abis = @("arm64-v8a")
 }
 
 $installedTargets = (& rustup target list --installed)

@@ -222,15 +222,17 @@ class VelaFeaturesTest {
 
     @Test
     fun `filter helpers deduplicate case-insensitively in merge mode`() {
-        val existingUrls = setOf("HTTPS://Example.com/Sub.txt")
+        val existingUrls = setOf("HTTPS://Example.com/Sub.txt?tok=AbC")
         val incomingSubs = listOf(
-            BackupSubscriptionDto("https://example.com/sub.txt", "dup"),
+            BackupSubscriptionDto("https://example.com/Sub.txt?tok=AbC", "dup"),
+            BackupSubscriptionDto("https://example.com/sub.txt?tok=AbC", "diff_path_case"),
             BackupSubscriptionDto("https://other.com/sub.txt", "new"),
             BackupSubscriptionDto("   ", "blank")
         )
         val subs = BackupCodec.filterNewSubscriptions(existingUrls, incomingSubs)
-        assertEquals(1, subs.size)
-        assertEquals("new", subs[0].title)
+        assertEquals(2, subs.size)
+        assertEquals("diff_path_case", subs[0].title)
+        assertEquals("new", subs[1].title)
 
         val existingRules = listOf(
             com.happvpn.client.data.db.RoutingRuleEntity(

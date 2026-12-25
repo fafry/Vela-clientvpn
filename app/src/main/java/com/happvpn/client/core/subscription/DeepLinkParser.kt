@@ -39,7 +39,10 @@ object DeepLinkParser {
             return ImportInput.RawSingBoxJson(trimmed)
         }
 
-        if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
+        if (trimmed.startsWith("http://", ignoreCase = true)) {
+            return ImportInput.Unknown("Поддерживается только HTTPS")
+        }
+        if (trimmed.startsWith("https://", ignoreCase = true)) {
             return ImportInput.SubscriptionUrl(trimmed)
         }
 
@@ -62,12 +65,75 @@ object DeepLinkParser {
             if (DIRECT_PROXY_SCHEMES.any { decoded.lowercase().contains(it) }) {
                 return ImportInput.DirectLinks(decoded)
             }
-            if (decoded.startsWith("http://", ignoreCase = true) || decoded.startsWith("https://", ignoreCase = true)) {
+            if (decoded.startsWith("http://", ignoreCase = true)) {
+                return ImportInput.Unknown("Поддерживается только HTTPS")
+            }
+            if (decoded.startsWith("https://", ignoreCase = true)) {
                 return ImportInput.SubscriptionUrl(decoded)
             }
         }
 
         return ImportInput.Unknown("Unsupported link or payload format")
+    }
+
+    data class ImportPreview(
+        val typeLabel: String,
+        val preview: String,
+        val warning: String? = null,
+    )
+
+    fun describeForConfirmation(raw: String): ImportPreview {
+        val trimmed = raw.trim()
+        return when (val parsed = parseInput(trimmed)) {
+            is ImportInput.RoutingProfile -> {
+                val lower = trimmed.lowercase()
+                val preview = when {
+                    lower.startsWith("vela://routing/add/") || lower.startsWith("happ://routing/add/") -> {
+                        val payload = trimmed.substringAfter("/add/").trim()
+                        val decoded = runCatching {
+                            String(SubscriptionDecryptor.decodeBase64Flexible(payload), Charsets.UTF_8)
+                        }.getOrNull()
+                        if (!decoded.isNullOrBlank()) {
+                            decoded.take(220) + if (decoded.length > 220) "…" else ""
+                        } else {
+                            trimmed.take(220)
+                        }
+                    }
+                    else -> trimmed.take(220) + if (trimmed.length > 220) "…" else ""
+                }
+                ImportPreview(
+                    typeLabel = "Профиль маршрутизации",
+                    preview = preview,
+                    warning = "Правила маршрутизации могут направлять трафик в обход VPN (Direct) или блокировать домены.",
+                )
+            }
+            is ImportInput.SubscriptionUrl -> ImportPreview(
+                typeLabel = if (parsed.isEncrypted) "Зашифрованная подписка" else "Подписка по URL",
+                preview = parsed.url.take(220) + if (parsed.url.length > 220) "…" else "",
+                warning = "Приложение выполнит запрос по указанному адресу для загрузки серверов.",
+            )
+            is ImportInput.EncryptedPayload -> ImportPreview(
+                typeLabel = "Зашифрованная подписка",
+                preview = parsed.rawPayload.take(160) + if (parsed.rawPayload.length > 160) "…" else "",
+            )
+            is ImportInput.DirectLinks -> {
+                val lines = parsed.rawText.lines().map { it.trim() }.filter { it.isNotEmpty() }
+                val first = lines.firstOrNull().orEmpty().take(120)
+                val preview = if (lines.size > 1) "$first\n(+ ещё ${lines.size - 1})" else first
+                ImportPreview(
+                    typeLabel = "Прокси-узлы (${lines.size})",
+                    preview = preview,
+                )
+            }
+            is ImportInput.RawSingBoxJson -> ImportPreview(
+                typeLabel = "JSON-профиль",
+                preview = parsed.jsonText.take(200) + if (parsed.jsonText.length > 200) "…" else "",
+            )
+            is ImportInput.Unknown -> ImportPreview(
+                typeLabel = "Неизвестная ссылка",
+                preview = "${parsed.reason}\n${trimmed.take(140)}",
+            )
+        }
     }
 
     private fun parseMyVpnScheme(uriStr: String, depth: Int): ImportInput {
@@ -86,10 +152,10 @@ object DeepLinkParser {
         if (lower.startsWith("myvpn://add/")) {
             val afterPrefix = uriStr.substring("myvpn://add/".length)
             val decoded = runCatching { URLDecoder.decode(afterPrefix, "UTF-8") }.getOrDefault(afterPrefix).trim()
-            return if (decoded.startsWith("http://", true) || decoded.startsWith("https://", true)) {
-                ImportInput.SubscriptionUrl(decoded)
-            } else {
-                parseInput(decoded, depth + 1)
+            return when {
+                decoded.startsWith("http://", true) -> ImportInput.Unknown("Поддерживается только HTTPS")
+                decoded.startsWith("https://", true) -> ImportInput.SubscriptionUrl(decoded)
+                else -> parseInput(decoded, depth + 1)
             }
         }
 

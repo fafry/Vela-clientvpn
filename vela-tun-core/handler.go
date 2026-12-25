@@ -22,6 +22,7 @@ import (
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 
+	commonlog "github.com/xtls/xray-core/common/log"
 	xnet "github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/core"
@@ -109,7 +110,7 @@ func (h *tunHandler) NewConnectionEx(
 	}
 	defer outConn.Close()
 
-	h.engine.emitConnEvent("tcp", destination.String(), "tun-in")
+	h.engine.emitConnEvent("tcp", destination.String(), "unknown")
 
 	wrapped := &countingConn{
 		Conn: conn,
@@ -167,7 +168,7 @@ func (h *tunHandler) NewPacketConnectionEx(
 	}
 	defer xrayPktConn.Close()
 
-	h.engine.emitConnEvent("udp", destination.String(), "tun-in")
+	h.engine.emitConnEvent("udp", destination.String(), "unknown")
 
 	countedPkt := &countingPacketConn{
 		PacketConn: conn,
@@ -355,10 +356,10 @@ func parseTunPrefixes(tunAddress string) (v4 []netip.Prefix, v6 []netip.Prefix, 
 		}
 	}
 
+	if len(errs) > 0 {
+		return nil, nil, errors.Join(errs...)
+	}
 	if len(v4) == 0 && len(v6) == 0 {
-		if len(errs) > 0 {
-			return nil, nil, errors.Join(errs...)
-		}
 		return nil, nil, errors.New("velatun: no valid tun address")
 	}
 
@@ -422,6 +423,7 @@ func measureDelayWithConfig(configJson string, testUrl string, timeoutMs int32) 
 		return -1
 	}
 	defer inst.Close()
+	commonlog.RegisterHandler(&xrayLogHandler{})
 
 	u, err := url.Parse(testUrl)
 	if err != nil || u.Hostname() == "" {

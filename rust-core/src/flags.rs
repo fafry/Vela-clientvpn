@@ -330,8 +330,12 @@ fn decode_header(raw: Option<&str>) -> Option<String> {
         return None;
     }
     let value = raw.trim();
-    if value.len() > 7 && value[..7].eq_ignore_ascii_case("base64:") {
-        let payload = value[7..].trim();
+    if let Some(rest) = value
+        .get(..7)
+        .filter(|s| s.eq_ignore_ascii_case("base64:"))
+        .and_then(|_| value.get(7..))
+    {
+        let payload = rest.trim();
         let decoded = decode_base64_flexible(payload)
             .and_then(|bytes| String::from_utf8(bytes).ok())
             .filter(|s| !s.trim().is_empty());

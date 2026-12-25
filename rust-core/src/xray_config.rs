@@ -560,7 +560,38 @@ pub(crate) fn extract_primary_raw_proxy_outbound(
     } else if !is_mux_supported_raw_outbound(&outbound_map) {
         outbound_map.remove("mux");
     }
+    validate_and_sanitize_raw_tls_settings(&mut outbound_map)?;
     Ok(Value::Object(outbound_map))
+}
+
+fn validate_and_sanitize_raw_tls_settings(outbound: &mut Map<String, Value>) -> Result<(), String> {
+    let Some(ss) = outbound.get_mut("streamSettings").and_then(Value::as_object_mut) else {
+        return Ok(());
+    };
+    let Some(tls) = ss.get_mut("tlsSettings").and_then(Value::as_object_mut) else {
+        return Ok(());
+    };
+    let allow_insecure = tls
+        .get("allowInsecure")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if !allow_insecure {
+        return Ok(());
+    }
+    let has_pcs = tls
+        .get("pinnedPeerCertSha256")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
+    let has_vcn = tls
+        .get("verifyPeerCertByName")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
+    if has_pcs || has_vcn {
+        tls.remove("allowInsecure");
+        Ok(())
+    } else {
+        Err("Узел использует allowInsecure=true без pinnedPeerCertSha256/verifyPeerCertByName, что не поддерживается в Xray 26.3.27 (после 01.06.2026).".to_string())
+    }
 }
 
 pub fn inject_pre_resolved_hosts(
@@ -680,6 +711,9 @@ pub fn normalize_xray_json(
         .filter(|o| !is_utility_protocol(&protocol_of(o)))
         .cloned()
         .collect();
+    for o in &mut proxy_outbounds {
+        validate_and_sanitize_raw_tls_settings(o)?;
+    }
     let utility_outbounds: Vec<Map<String, Value>> = existing_outbounds
         .into_iter()
         .filter(|o| is_utility_protocol(&protocol_of(o)))
@@ -934,7 +968,7 @@ pub fn build_xray_config(
             }
         }
     }
-    let mut config = build_standard_config(spec, options);
+    let mut config = build_standard_config(spec, options)?;
     if !options.geo_files_available {
         strip_geo_rules_from_config(&mut config);
     }
@@ -944,7 +978,7 @@ pub fn build_xray_config(
 pub(crate) fn build_standard_config(
     spec: &ProxyOutboundSpec,
     options: &XrayBuildOptionsDto,
-) -> Map<String, Value> {
+) -> Result<Map<String, Value>, String> {
     let mut root = Map::new();
 
     root.insert("log".into(), json!({ "loglevel": "info" }));
@@ -970,7 +1004,7 @@ pub(crate) fn build_standard_config(
     }
     root.insert("inbounds".into(), Value::Array(inbounds));
 
-    let mut outbounds = vec![proxy_outbound(spec, options), dns_outbound(), direct_outbound(), block_outbound()];
+    let mut outbounds = vec![proxy_outbound(spec, options)?, dns_outbound(), direct_outbound(), block_outbound()];
     if options.tls_fragment_enabled {
         outbounds.push(fragment_outbound(options));
     }
@@ -978,19 +1012,19 @@ pub(crate) fn build_standard_config(
 
     root.insert("routing".into(), build_routing(options, spec.protocol == ProxyProtocol::Hysteria2));
 
-    root
+    Ok(root)
 }
 
-pub(crate) fn proxy_outbound(spec: &ProxyOutboundSpec, options: &XrayBuildOptionsDto) -> Value {
+pub(crate) fn proxy_outbound(spec: &ProxyOutboundSpec, options: &XrayBuildOptionsDto) -> Result<Value, String> {
     let mut obj = Map::new();
     obj.insert("protocol".into(), json!(spec.protocol.as_xray_str()));
     obj.insert("tag".into(), json!("proxy"));
     obj.insert("settings".into(), proxy_settings(spec));
-    obj.insert("streamSettings".into(), stream_settings(spec, options));
+    obj.insert("streamSettings".into(), stream_settings(spec, options)?);
     if options.mux_enabled && is_xray_mux_supported(spec) {
         obj.insert("mux".into(), mux_object());
     }
-    Value::Object(obj)
+    Ok(Value::Object(obj))
 }
 
 fn non_blank(s: &Option<String>) -> Option<&str> {
@@ -1060,7 +1094,7 @@ fn proxy_settings(spec: &ProxyOutboundSpec) -> Value {
     Value::Object(settings)
 }
 
-fn stream_settings(spec: &ProxyOutboundSpec, options: &XrayBuildOptionsDto) -> Value {
+fn stream_settings(spec: &ProxyOutboundSpec, options: &XrayBuildOptionsDto) -> Result<Value, String> {
     let mut obj = Map::new();
     let network = map_network(&spec.network);
     obj.insert("network".into(), json!(network));
@@ -1097,7 +1131,20 @@ fn stream_settings(spec: &ProxyOutboundSpec, options: &XrayBuildOptionsDto) -> V
     if spec.tls_enabled && !reality {
         let mut tls = Map::new();
         tls.insert("serverName".into(), json!(server_name));
-        tls.insert("allowInsecure".into(), json!(spec.insecure));
+        let pcs = non_blank(&spec.pinned_peer_cert_sha256);
+        let vcn = non_blank(&spec.verify_peer_cert_by_name);
+        if let Some(p) = pcs {
+            tls.insert("pinnedPeerCertSha256".into(), json!(p));
+        }
+        if let Some(v) = vcn {
+            tls.insert("verifyPeerCertByName".into(), json!(v));
+        }
+        if spec.insecure && pcs.is_none() && vcn.is_none() {
+            return Err(
+                "Узел требует allowInsecure=true без пиннинга сертификата (pcs/vcn), что не поддерживается в Xray 26.3.27 (после 01.06.2026). Укажите pinnedPeerCertSha256/verifyPeerCertByName или используйте sing-box."
+                    .to_string(),
+            );
+        }
         if !spec.alpn.is_empty() {
             tls.insert("alpn".into(), json!(spec.alpn));
         }
@@ -1162,7 +1209,7 @@ fn stream_settings(spec: &ProxyOutboundSpec, options: &XrayBuildOptionsDto) -> V
     }
     obj.insert("sockopt".into(), Value::Object(sockopt));
 
-    Value::Object(obj)
+    Ok(Value::Object(obj))
 }
 
 fn map_network(network: &str) -> String {

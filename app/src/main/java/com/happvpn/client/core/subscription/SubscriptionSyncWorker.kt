@@ -12,6 +12,7 @@ import androidx.work.WorkerParameters
 import com.happvpn.client.data.db.AppDatabase
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
+import kotlinx.coroutines.CancellationException
 import java.util.concurrent.TimeUnit
 
 @HiltWorker
@@ -23,14 +24,16 @@ class SubscriptionSyncWorker @AssistedInject constructor(
 
     override suspend fun doWork(): Result {
         val targetSubId = inputData.getLong(KEY_SUBSCRIPTION_ID, -1L)
-        return runCatching {
+        return try {
             if (targetSubId > 0L) {
-                repository.refreshSubscription(targetSubId)
+                repository.refreshSubscription(targetSubId).getOrThrow()
             } else {
-                repository.refreshAllSubscriptions()
+                repository.refreshAllSubscriptionsStrict().getOrThrow()
             }
             Result.success()
-        }.getOrElse {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
             Result.retry()
         }
     }

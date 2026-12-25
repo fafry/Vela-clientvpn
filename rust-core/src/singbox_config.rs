@@ -98,15 +98,51 @@ fn inject_clash_api_into_experimental(root: &mut Map<String, Value>) {
         *entry = json!({});
     }
     let exp = entry.as_object_mut().unwrap();
-    let api = exp
-        .entry("clash_api".to_string())
-        .or_insert_with(|| json!({}));
-    if !api.is_object() {
-        *api = json!({});
+    // Always replace clash_api with a clean loopback-only controller so untrusted
+    // subscriptions cannot expose 0.0.0.0 or supply a known secret.
+    exp.insert(
+        "clash_api".to_string(),
+        json!({
+            "external_controller": "127.0.0.1:9090"
+        }),
+    );
+}
+
+fn build_safe_inbounds(options: &SingBoxBuildOptionsDto) -> Vec<Value> {
+    let mut inbounds: Vec<Value> = Vec::new();
+    if options.tunnel_mode != MODE_PROXY_ONLY {
+        let mut addresses: Vec<Value> = Vec::new();
+        if options.ip_type == IP_TYPE_IPV4 || options.ip_type == IP_TYPE_IPV4_IPV6 {
+            addresses.push(json!("172.19.0.1/30"));
+        }
+        if options.ip_type == IP_TYPE_IPV6 || options.ip_type == IP_TYPE_IPV4_IPV6 {
+            addresses.push(json!("fdfe:dcba:9876::1/126"));
+        }
+        inbounds.push(json!({
+            "type": "tun",
+            "tag": "tun-in",
+            "address": addresses,
+            "mtu": 1400,
+            "auto_route": true,
+            "strict_route": true,
+            "stack": "mixed"
+        }));
     }
-    let api = api.as_object_mut().unwrap();
-    api.entry("external_controller".to_string())
-        .or_insert_with(|| json!("127.0.0.1:9090"));
+    // Always expose loopback-only SOCKS5 (10808) and HTTP (10809) for every tunnel mode
+    // (including TUN_ONLY) so RealIpChecker / update-via-VPN can resolve DNS remotely over HTTP CONNECT.
+    inbounds.push(json!({
+        "type": "socks",
+        "tag": "socks-in",
+        "listen": "127.0.0.1",
+        "listen_port": 10808
+    }));
+    inbounds.push(json!({
+        "type": "http",
+        "tag": "http-in",
+        "listen": "127.0.0.1",
+        "listen_port": 10809
+    }));
+    inbounds
 }
 
 fn custom_rule(rule: &RoutingRuleDto) -> Value {
@@ -466,15 +502,18 @@ pub fn build_singbox_config(
     if spec.protocol == ProxyProtocol::RawSingbox {
         if let Some(raw) = &spec.raw_full_config_json {
             if !raw.trim().is_empty() {
-                match serde_json::from_str::<Value>(raw) {
-                    Ok(Value::Object(mut root)) => {
-                        inject_clash_api_into_experimental(&mut root);
-                        ensure_raw_ipv6_block(&mut root, &options.ip_type);
-                        return serde_json::to_string_pretty(&Value::Object(root))
-                            .map_err(|e| e.to_string());
-                    }
-                    _ => return Ok(raw.clone()),
-                }
+                let Value::Object(mut root) = serde_json::from_str::<Value>(raw)
+                    .map_err(|e| format!("Invalid sing-box configuration JSON: {e}"))?
+                else {
+                    return Err("Invalid sing-box configuration JSON: expected object".to_string());
+                };
+                // Always replace inbounds and clash_api with safe loopback-only settings
+                // so untrusted subscriptions cannot bind listeners on 0.0.0.0.
+                root.insert("inbounds".to_string(), Value::Array(build_safe_inbounds(options)));
+                inject_clash_api_into_experimental(&mut root);
+                ensure_raw_ipv6_block(&mut root, &options.ip_type);
+                return serde_json::to_string_pretty(&Value::Object(root))
+                    .map_err(|e| e.to_string());
             }
         }
     }
@@ -603,40 +642,7 @@ pub fn build_singbox_config(
     root.insert("dns".to_string(), Value::Object(dns));
 
     // ---- Inbounds ----
-    let mut inbounds: Vec<Value> = Vec::new();
-    if options.tunnel_mode != MODE_PROXY_ONLY {
-        let mut addresses: Vec<Value> = Vec::new();
-        if options.ip_type == IP_TYPE_IPV4 || options.ip_type == IP_TYPE_IPV4_IPV6 {
-            addresses.push(json!("172.19.0.1/30"));
-        }
-        if options.ip_type == IP_TYPE_IPV6 || options.ip_type == IP_TYPE_IPV4_IPV6 {
-            addresses.push(json!("fdfe:dcba:9876::1/126"));
-        }
-        inbounds.push(json!({
-            "type": "tun",
-            "tag": "tun-in",
-            "address": addresses,
-            "mtu": 1400,
-            "auto_route": true,
-            "strict_route": true,
-            "stack": "mixed"
-        }));
-    }
-    // Always expose loopback-only SOCKS5 (10808) and HTTP (10809) for every tunnel mode
-    // (including TUN_ONLY) so RealIpChecker / update-via-VPN can resolve DNS remotely over HTTP CONNECT.
-    inbounds.push(json!({
-        "type": "socks",
-        "tag": "socks-in",
-        "listen": "127.0.0.1",
-        "listen_port": 10808
-    }));
-    inbounds.push(json!({
-        "type": "http",
-        "tag": "http-in",
-        "listen": "127.0.0.1",
-        "listen_port": 10809
-    }));
-    root.insert("inbounds".to_string(), Value::Array(inbounds));
+    root.insert("inbounds".to_string(), Value::Array(build_safe_inbounds(options)));
 
     // ---- Outbounds ----
     let outbounds = vec![

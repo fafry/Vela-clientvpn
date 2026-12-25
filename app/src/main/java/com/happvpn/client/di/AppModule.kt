@@ -61,7 +61,13 @@ object AppModule {
     @Provides
     @Singleton
     fun provideOkHttpClient(): OkHttpClient {
-        val logging = HttpLoggingInterceptor().apply {
+        val urlRedactor = Regex("""(https?://[^/\s]+)([^\s]*)""")
+        val logging = HttpLoggingInterceptor { msg ->
+            val sanitized = urlRedactor.replace(msg) { m -> "${m.groupValues[1]}/<redacted>" }
+            android.util.Log.d("VelaHttp", sanitized)
+        }.apply {
+            redactHeader("Authorization")
+            redactHeader("Cookie")
             level = if (BuildConfig.DEBUG) {
                 HttpLoggingInterceptor.Level.BASIC
             } else {
@@ -72,6 +78,7 @@ object AppModule {
             .addInterceptor(logging)
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(25, TimeUnit.SECONDS)
+            .callTimeout(45, TimeUnit.SECONDS)
             .followRedirects(true)
             .build()
     }

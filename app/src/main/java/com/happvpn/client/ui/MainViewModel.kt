@@ -21,6 +21,7 @@ import kotlinx.coroutines.isActive
 import java.util.concurrent.ConcurrentHashMap
 import com.happvpn.client.core.backup.BackupChainDto
 import com.happvpn.client.core.backup.BackupCodec
+import com.happvpn.client.core.backup.BackupManualNodeDto
 import com.happvpn.client.core.backup.BackupRestoreMode
 import com.happvpn.client.core.backup.BackupRoutingRuleDto
 import com.happvpn.client.core.backup.BackupSubscriptionDto
@@ -154,6 +155,8 @@ data class MainUiState(
     val realIpInfo: RealIpInfo? = null,
     val realIpError: String? = null,
     val statusMessage: String? = null,
+    val keystoreRecoveryRequired: Boolean = false,
+    val keystoreErrorMessage: String? = null,
     val vpnStatus: VpnStatus = VpnStatus.DISCONNECTED,
     val lastError: String? = null,
     val lastCrashText: String? = null,
@@ -230,6 +233,8 @@ private data class LocalPrefsUiState(
     val realIpInfo: RealIpInfo? = null,
     val realIpError: String? = null,
     val statusMessage: String? = null,
+    val keystoreRecoveryRequired: Boolean = false,
+    val keystoreErrorMessage: String? = null,
 )
 
 @HiltViewModel
@@ -296,6 +301,8 @@ class MainViewModel @Inject constructor(
             updateViaVpnEnabled = prefsStore.updateViaVpnEnabled,
             showTechDetails = prefsStore.showTechDetails,
             favoriteNodeIds = prefsStore.favoriteNodeIds,
+            keystoreRecoveryRequired = prefsStore.keystoreRecoveryRequired,
+            keystoreErrorMessage = prefsStore.keystoreErrorMessage,
         )
     )
 
@@ -385,6 +392,8 @@ class MainViewModel @Inject constructor(
             realIpInfo = local.realIpInfo,
             realIpError = local.realIpError,
             statusMessage = local.statusMessage,
+            keystoreRecoveryRequired = local.keystoreRecoveryRequired,
+            keystoreErrorMessage = local.keystoreErrorMessage,
             vpnStatus = vpn.status,
             lastError = vpn.lastError,
             lastCrashText = vpn.lastCrashText,
@@ -554,37 +563,41 @@ class MainViewModel @Inject constructor(
                 }
             }
 
-            coroutineScope {
-                val flushJob = launch {
-                    while (isActive) {
-                        delay(180L)
+            try {
+                coroutineScope {
+                    val flushJob = launch {
+                        while (isActive) {
+                            delay(180L)
+                            flushPending()
+                        }
+                    }
+                    try {
+                        nodes.map { node ->
+                            async {
+                                semaphore.withPermit {
+                                    val spec = runCatching {
+                                        json.decodeFromString<ProxyOutboundSpec>(node.outboundSpecJson)
+                                            .copy(rawFullConfigJson = node.rawFullSingBoxJson)
+                                    }.getOrNull()
+                                    val supportsPing = spec == null || ServerPingTester.isStatelessPingSupported(spec)
+                                    val ms = if (spec != null) {
+                                        pingTester.measureNodeDelayMs(spec, mode, node.rawFormat)
+                                    } else {
+                                        pingTester.measureLatencyMs(node.host, node.port, mode)
+                                    }
+                                    pendingUpdates[node.id] = if (!supportsPing) null else (ms ?: -1)
+                                }
+                            }
+                        }.awaitAll()
+                    } finally {
+                        flushJob.cancel()
                         flushPending()
                     }
                 }
-                try {
-                    nodes.map { node ->
-                        async {
-                            semaphore.withPermit {
-                                val spec = runCatching {
-                                    json.decodeFromString<ProxyOutboundSpec>(node.outboundSpecJson)
-                                        .copy(rawFullConfigJson = node.rawFullSingBoxJson)
-                                }.getOrNull()
-                                val ms = if (spec != null) {
-                                    pingTester.measureNodeDelayMs(spec, mode, node.rawFormat)
-                                } else {
-                                    pingTester.measureLatencyMs(node.host, node.port, mode)
-                                }
-                                pendingUpdates[node.id] = ms ?: -1
-                            }
-                        }
-                    }.awaitAll()
-                } finally {
-                    flushJob.cancel()
-                    flushPending()
-                }
+                VpnWidgetUpdater.updateAllAsync(appContext)
+            } finally {
+                localPrefs.update { it.copy(isPinging = false) }
             }
-            localPrefs.update { it.copy(isPinging = false) }
-            VpnWidgetUpdater.updateAllAsync(appContext)
         }
     }
 
@@ -595,42 +608,46 @@ class MainViewModel @Inject constructor(
             val mode = prefsStore.pingMode
             val semaphore = Semaphore(5)
             localPrefs.update { it.copy(isPinging = true) }
-            val measured = coroutineScope {
-                nodes.map { node ->
-                    async {
-                        semaphore.withPermit {
-                            val spec = runCatching {
-                                json.decodeFromString<ProxyOutboundSpec>(node.outboundSpecJson)
-                                    .copy(rawFullConfigJson = node.rawFullSingBoxJson)
-                            }.getOrNull()
-                            val ms = if (spec != null) {
-                                pingTester.measureNodeDelayMs(spec, mode, node.rawFormat)
-                            } else {
-                                pingTester.measureLatencyMs(node.host, node.port, mode)
+            try {
+                val measured = coroutineScope {
+                    nodes.map { node ->
+                        async {
+                            semaphore.withPermit {
+                                val spec = runCatching {
+                                    json.decodeFromString<ProxyOutboundSpec>(node.outboundSpecJson)
+                                        .copy(rawFullConfigJson = node.rawFullSingBoxJson)
+                                }.getOrNull()
+                                val supportsPing = spec == null || ServerPingTester.isStatelessPingSupported(spec)
+                                val ms = if (spec != null) {
+                                    pingTester.measureNodeDelayMs(spec, mode, node.rawFormat)
+                                } else {
+                                    pingTester.measureLatencyMs(node.host, node.port, mode)
+                                }
+                                repo.updateNodeLatency(node.id, if (!supportsPing) null else (ms ?: -1))
+                                node to ms
                             }
-                            repo.updateNodeLatency(node.id, ms ?: -1)
-                            node to ms
                         }
+                    }.awaitAll()
+                }
+                val fastest = measured.filter { it.second != null && it.second!! > 0 }.minByOrNull { it.second!! }
+                if (fastest != null) {
+                    prefsStore.selectedNodeId = fastest.first.id
+                    val bestLabel = ServerDisplayFormatter.formatNodeWithFlag(fastest.first.flagEmoji, fastest.first.name)
+                    localPrefs.update {
+                        it.copy(
+                            selectedNodeId = fastest.first.id,
+                            statusMessage = "Самый быстрый: $bestLabel (${fastest.second} мс)",
+                        )
                     }
-                }.awaitAll()
-            }
-            val fastest = measured.filter { it.second != null && it.second!! > 0 }.minByOrNull { it.second!! }
-            if (fastest != null) {
-                prefsStore.selectedNodeId = fastest.first.id
-                val bestLabel = ServerDisplayFormatter.formatNodeWithFlag(fastest.first.flagEmoji, fastest.first.name)
-                localPrefs.update {
-                    it.copy(
-                        isPinging = false,
-                        selectedNodeId = fastest.first.id,
-                        statusMessage = "Самый быстрый: $bestLabel (${fastest.second} мс)",
-                    )
+                } else {
+                    localPrefs.update {
+                        it.copy(statusMessage = "Не найдено доступных серверов при пинге")
+                    }
                 }
-            } else {
-                localPrefs.update {
-                    it.copy(isPinging = false, statusMessage = "Не найдено доступных серверов при пинге")
-                }
+                VpnWidgetUpdater.updateAllAsync(appContext)
+            } finally {
+                localPrefs.update { it.copy(isPinging = false) }
             }
-            VpnWidgetUpdater.updateAllAsync(appContext)
         }
     }
 
@@ -826,7 +843,26 @@ class MainViewModel @Inject constructor(
     }
 
     fun pauseVpn() {
-        AppVpnService.pauseAllServices(appContext)
+        AppVpnService.pauseActiveService(appContext)
+    }
+
+    fun confirmResetEncryptedPrefs() {
+        val ok = prefsStore.confirmResetEncryptedPrefs()
+        localPrefs.update {
+            it.copy(
+                keystoreRecoveryRequired = prefsStore.keystoreRecoveryRequired,
+                keystoreErrorMessage = prefsStore.keystoreErrorMessage,
+                statusMessage = if (ok) {
+                    "Защищённое хранилище сброшено и пересоздано"
+                } else {
+                    "Не удалось пересоздать защищённое хранилище"
+                },
+            )
+        }
+    }
+
+    fun dismissKeystoreRecoveryDialog() {
+        localPrefs.update { it.copy(keystoreRecoveryRequired = false) }
     }
 
     fun resumeVpn() {
@@ -1208,6 +1244,28 @@ class MainViewModel @Inject constructor(
                 }
         } else emptyList()
 
+        val manualNodeDtos = subsWithNodes
+            .filter { it.subscription.isManualGroup || !it.subscription.url.startsWith("http", ignoreCase = true) }
+            .flatMap { group ->
+                group.nodes.map { node ->
+                    BackupManualNodeDto(
+                        groupTitle = group.subscription.title.ifBlank { "Imported Links" },
+                        name = node.name,
+                        flagEmoji = node.flagEmoji,
+                        countryCode = node.countryCode,
+                        protocol = node.protocol,
+                        host = node.host,
+                        port = node.port,
+                        outboundSpecJson = node.outboundSpecJson,
+                        rawUri = node.rawUri,
+                        sortOrder = node.sortOrder,
+                        rawFullSingBoxJson = node.rawFullSingBoxJson,
+                        rawFormat = node.rawFormat,
+                        preferredCore = node.preferredCore,
+                    )
+                }
+            }
+
         val ruleDtos = rules.map {
             BackupRoutingRuleDto(
                 pattern = it.pattern,
@@ -1234,6 +1292,7 @@ class MainViewModel @Inject constructor(
             exportedAtMs = System.currentTimeMillis(),
             includeSubscriptionUrls = includeSubscriptionUrls,
             subscriptions = subDtos,
+            manualNodes = manualNodeDtos,
             routingRules = ruleDtos,
             splitTunnelMode = prefsStore.splitTunnelMode.name,
             splitTunnelPackages = prefsStore.splitTunnelPackages.toList().sorted(),
@@ -1274,7 +1333,12 @@ class MainViewModel @Inject constructor(
                 return@launch
             }
             val summary = withContext(Dispatchers.IO) {
-                repo.applyBackupRestore(dto, mode)
+                runCatching { repo.applyBackupRestore(dto, mode) }
+            }.getOrElse { err ->
+                localPrefs.update {
+                    it.copy(statusMessage = "Ошибка восстановления резервной копии: ${err.message}")
+                }
+                return@launch
             }
             runCatching { SplitTunnelMode.valueOf(dto.splitTunnelMode) }.getOrNull()?.let { prefsStore.splitTunnelMode = it }
             if (mode == BackupRestoreMode.REPLACE) {
@@ -1335,7 +1399,7 @@ class MainViewModel @Inject constructor(
                     geoSource = prefsStore.geoSource,
                     updateViaVpnEnabled = prefsStore.updateViaVpnEnabled,
                     favoriteNodeIds = prefsStore.favoriteNodeIds,
-                    statusMessage = "Восстановлено: подписок ${summary.subscriptionsRestored}, правил ${summary.rulesRestored}, цепочек ${summary.chainsRestored}, избранного ${summary.favoritesRestored}",
+                    statusMessage = "Восстановлено: подписок ${summary.subscriptionsRestored}, ручных узлов ${summary.manualNodesRestored}, правил ${summary.rulesRestored}, цепочек ${summary.chainsRestored}, избранного ${summary.favoritesRestored}",
                 )
             }
         }

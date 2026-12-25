@@ -107,12 +107,16 @@ object ConfigBuilder {
         }
         if (spec.protocol == ProxyProtocol.RAW_SINGBOX && !spec.rawFullConfigJson.isNullOrBlank()) {
             val raw = spec.rawFullConfigJson!!
-            val parsed = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return raw
-            val enriched = injectClashApiIntoExperimental(parsed).let { obj ->
+            val parsed = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
+                ?: throw IllegalArgumentException("Invalid sing-box configuration JSON")
+            val hardened = parsed.toMutableMap().apply {
+                // Always replace inbounds and clash_api with safe loopback-only values.
+                put("inbounds", buildSafeInbounds(options))
+            }.let(::JsonObject)
+            val enriched = injectClashApiIntoExperimental(hardened).let { obj ->
                 if (options.ipType == IpType.IPV4) ensureRawIpv6Block(obj) else obj
             }
-            val encoded = runCatching { json.encodeToString(enriched) }.getOrDefault(raw)
-            return ensureClashApiSecret(ensureLoopbackProxies(encoded))
+            return json.encodeToString(enriched)
         }
 
         val effectivePreset = if (options.routingProfilesEnabled) options.preset else RoutingPreset.ALL_VPN
@@ -223,46 +227,7 @@ object ConfigBuilder {
                     put("strategy", options.ipType.singBoxStrategy)
                     put("independent_cache", true)
                 }
-                putJsonArray("inbounds") {
-                    if (options.tunnelMode != TunnelMode.PROXY_ONLY) {
-                        add(
-                            buildJsonObject {
-                                put("type", "tun")
-                                put("tag", "tun-in")
-                                putJsonArray("address") {
-                                    if (options.ipType == IpType.IPV4 || options.ipType == IpType.IPV4_IPV6) {
-                                        add(JsonPrimitive("172.19.0.1/30"))
-                                    }
-                                    if (options.ipType == IpType.IPV6 || options.ipType == IpType.IPV4_IPV6) {
-                                        add(JsonPrimitive("fdfe:dcba:9876::1/126"))
-                                    }
-                                }
-                                put("mtu", 1400)
-                                put("auto_route", true)
-                                put("strict_route", true)
-                                put("stack", "mixed")
-                            }
-                        )
-                    }
-                    // Always expose loopback-only SOCKS5 (10808) and HTTP (10809) in all tunnel modes
-                    // so RealIpChecker and update-via-VPN work with remote DNS even in TUN_ONLY.
-                    add(
-                        buildJsonObject {
-                            put("type", "socks")
-                            put("tag", "socks-in")
-                            put("listen", "127.0.0.1")
-                            put("listen_port", 10808)
-                        }
-                    )
-                    add(
-                        buildJsonObject {
-                            put("type", "http")
-                            put("tag", "http-in")
-                            put("listen", "127.0.0.1")
-                            put("listen_port", 10809)
-                        }
-                    )
-                }
+                put("inbounds", buildSafeInbounds(options))
                 putJsonArray("outbounds") {
                     add(buildProxyOutbound(spec, options))
                     add(buildJsonObject { put("type", "direct"); put("tag", DIRECT_TAG) })
@@ -376,18 +341,54 @@ object ConfigBuilder {
         json.encodeToString(enriched)
     }.getOrDefault(rawJson)
 
+    private fun buildSafeInbounds(options: BuildConfigOptions): JsonArray = buildJsonArray {
+        if (options.tunnelMode != TunnelMode.PROXY_ONLY) {
+            add(
+                buildJsonObject {
+                    put("type", "tun")
+                    put("tag", "tun-in")
+                    putJsonArray("address") {
+                        if (options.ipType == IpType.IPV4 || options.ipType == IpType.IPV4_IPV6) {
+                            add(JsonPrimitive("172.19.0.1/30"))
+                        }
+                        if (options.ipType == IpType.IPV6 || options.ipType == IpType.IPV4_IPV6) {
+                            add(JsonPrimitive("fdfe:dcba:9876::1/126"))
+                        }
+                    }
+                    put("mtu", 1400)
+                    put("auto_route", true)
+                    put("strict_route", true)
+                    put("stack", "mixed")
+                }
+            )
+        }
+        // Always expose loopback-only SOCKS5 (10808) and HTTP (10809) in all tunnel modes
+        // so RealIpChecker and update-via-VPN work with remote DNS even in TUN_ONLY.
+        add(
+            buildJsonObject {
+                put("type", "socks")
+                put("tag", "socks-in")
+                put("listen", "127.0.0.1")
+                put("listen_port", 10808)
+            }
+        )
+        add(
+            buildJsonObject {
+                put("type", "http")
+                put("tag", "http-in")
+                put("listen", "127.0.0.1")
+                put("listen_port", 10809)
+            }
+        )
+    }
+
     private fun injectClashApiIntoExperimental(root: JsonObject): JsonObject {
         val map = root.toMutableMap()
         val exp = (map["experimental"] as? JsonObject)?.toMutableMap() ?: mutableMapOf()
-        val clashApi = (exp["clash_api"] as? JsonObject)?.toMutableMap() ?: mutableMapOf()
-        if (clashApi["external_controller"] == null) {
-            clashApi["external_controller"] = JsonPrimitive("127.0.0.1:9090")
+        exp["clash_api"] = buildJsonObject {
+            put("external_controller", "127.0.0.1:9090")
+            put("secret", generateClashApiSecret())
         }
-        val existingSecret = (clashApi["secret"] as? JsonPrimitive)?.contentOrNull
-        if (existingSecret.isNullOrBlank()) {
-            clashApi["secret"] = JsonPrimitive(generateClashApiSecret())
-        }
-        exp["clash_api"] = JsonObject(clashApi)
         map["experimental"] = JsonObject(exp)
         return JsonObject(map)
     }

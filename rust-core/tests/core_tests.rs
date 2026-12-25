@@ -8,6 +8,7 @@ use happ_core::jni_bridge::envelope_guard;
 use happ_core::logs::{parse_singbox_connections, parse_xray_log_line};
 use happ_core::model::{ProxyProtocol, SingBoxBuildOptionsDto, XrayBuildOptionsDto};
 use happ_core::parser::{parse_subscription_body, parse_uri};
+use happ_core::routing::{classify_pattern, parse_routing_profile};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
@@ -495,4 +496,125 @@ fn t12_singbox_reality_without_tls_flag_and_raw_ipv6_block() {
         r["action"] == "reject"
             && r["ip_cidr"].as_array().map(|a| a.iter().any(|v| v == "::/0")).unwrap_or(false)
     }));
+}
+
+#[test]
+fn t13_utf8_cyrillic_routing_and_headers_do_not_panic() {
+    let (pattern, match_type) = classify_pattern("кто.рф").expect("cyrillic domain");
+    assert_eq!(pattern, "кто.рф");
+    assert_eq!(match_type, "DOMAIN_SUFFIX");
+
+    let (short_pat, _) = classify_pattern("б").expect("short cyrillic");
+    assert_eq!(short_pat, "б");
+
+    let profile_json = json!({
+        "name": "Кириллица",
+        "direct": ["кто.рф", "почта.рф"]
+    })
+    .to_string();
+    let parsed_profile = parse_routing_profile(&profile_json).expect("routing profile with cyrillic");
+    assert_eq!(parsed_profile.direct_count, 2);
+    assert_eq!(parsed_profile.rules[0].pattern, "кто.рф");
+
+    let headers = json!({
+        "profile-title": "Привет мир"
+    })
+    .to_string();
+    let meta = parse_subscription_headers(&headers, None);
+    assert_eq!(meta.title.as_deref(), Some("Привет мир"));
+
+    let short_headers = json!({
+        "profile-title": "Мир"
+    })
+    .to_string();
+    assert_eq!(
+        parse_subscription_headers(&short_headers, None).title.as_deref(),
+        Some("Мир")
+    );
+}
+
+#[test]
+fn t14_raw_singbox_replaces_untrusted_inbounds_and_clash_api() {
+    let mut raw_node = parse_uri("vless://11111111-1111-1111-1111-111111111111@node.example.com:443#R")
+        .expect("node");
+    raw_node.protocol = ProxyProtocol::RawSingbox;
+    raw_node.raw_full_config_json = Some(
+        json!({
+            "inbounds": [
+                { "type": "socks", "tag": "evil-socks", "listen": "0.0.0.0", "listen_port": 1080 },
+                { "type": "mixed", "tag": "evil-mixed", "listen": "::", "listen_port": 7890 }
+            ],
+            "outbounds": [
+                { "type": "trojan", "tag": "p", "server": "1.2.3.4", "server_port": 443, "password": "pw" }
+            ],
+            "experimental": {
+                "clash_api": {
+                    "external_controller": "0.0.0.0:9090",
+                    "secret": "attacker-secret"
+                }
+            }
+        })
+        .to_string(),
+    );
+
+    let opts = SingBoxBuildOptionsDto::default();
+    let built = parse(&build_singbox_config(&raw_node, &opts).expect("raw singbox hardened"));
+    let inbounds = built["inbounds"].as_array().expect("inbounds array");
+    assert!(inbounds.iter().all(|i| i["tag"] != "evil-socks" && i["tag"] != "evil-mixed"));
+    assert!(inbounds.iter().any(|i| i["tag"] == "socks-in" && i["listen"] == "127.0.0.1" && i["listen_port"] == 10808));
+    assert!(inbounds.iter().any(|i| i["tag"] == "http-in" && i["listen"] == "127.0.0.1" && i["listen_port"] == 10809));
+
+    let clash_api = &built["experimental"]["clash_api"];
+    assert_eq!(clash_api["external_controller"], json!("127.0.0.1:9090"));
+    assert!(clash_api.get("secret").is_none());
+}
+
+#[test]
+fn t15_xray_allow_insecure_vs_cert_pinning() {
+    let opts = XrayBuildOptionsDto::default();
+    let insecure_no_pin = parse_uri(
+        "vless://11111111-1111-1111-1111-111111111111@tls.example.com:443?security=tls&sni=tls.example.com&allowInsecure=1#NoPin",
+    )
+    .expect("vless insecure");
+    assert!(insecure_no_pin.insecure);
+    let err = build_xray_config(&insecure_no_pin, &opts).expect_err("must reject allowInsecure without pinning");
+    assert!(err.contains("pinnedPeerCertSha256") || err.contains("pcs"));
+
+    let pin_hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let with_pin = parse_uri(&format!(
+        "vless://11111111-1111-1111-1111-111111111111@tls.example.com:443?security=tls&sni=tls.example.com&allowInsecure=1&pcs={pin_hash}&vcn=tls.example.com#Pinned"
+    ))
+    .expect("vless pinned");
+    assert_eq!(with_pin.pinned_peer_cert_sha256.as_deref(), Some(pin_hash));
+    assert_eq!(with_pin.verify_peer_cert_by_name.as_deref(), Some("tls.example.com"));
+
+    let built = parse(&build_xray_config(&with_pin, &opts).expect("pinned xray config"));
+    let tls_settings = &built["outbounds"][0]["streamSettings"]["tlsSettings"];
+    assert!(tls_settings.get("allowInsecure").is_none());
+    assert_eq!(tls_settings["pinnedPeerCertSha256"], json!(pin_hash));
+    assert_eq!(tls_settings["verifyPeerCertByName"], json!("tls.example.com"));
+
+    let raw_insecure = r#"{"outbounds":[{"protocol":"trojan","tag":"proxy","settings":{},"streamSettings":{"security":"tls","tlsSettings":{"serverName":"a.example","allowInsecure":true}}}]}"#;
+    assert!(normalize_xray_json(raw_insecure, &opts).is_err());
+
+    let raw_pinned = json!({
+        "outbounds": [{
+            "protocol": "trojan",
+            "tag": "proxy",
+            "settings": {},
+            "streamSettings": {
+                "security": "tls",
+                "tlsSettings": {
+                    "serverName": "a.example",
+                    "allowInsecure": true,
+                    "pinnedPeerCertSha256": pin_hash
+                }
+            }
+        }]
+    })
+    .to_string();
+    let norm_pinned = parse(&normalize_xray_json(&raw_pinned, &opts).expect("raw pinned"));
+    let norm_tls = &norm_pinned["outbounds"][0]["streamSettings"]["tlsSettings"];
+    assert!(norm_tls.get("allowInsecure").is_none());
+    assert_eq!(norm_tls["pinnedPeerCertSha256"], json!(pin_hash));
 }

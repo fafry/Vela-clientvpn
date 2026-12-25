@@ -6,6 +6,7 @@ import android.util.Log
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.io.File
 import java.io.IOException
 import java.security.GeneralSecurityException
 import java.security.KeyStore
@@ -113,62 +114,116 @@ enum class GeoSource(
 
 @Singleton
 class AppPrefsStore @Inject constructor(
-    @ApplicationContext context: Context,
+    @ApplicationContext private val appContext: Context,
 ) {
-    private val prefs: SharedPreferences = createPrefsSafely(context)
+    private val hwidLock = Any()
 
-    private fun createPrefsSafely(context: Context): SharedPreferences {
-        fun createEncrypted(): SharedPreferences {
-            val masterKey = MasterKey.Builder(context)
-                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-                .build()
-            return EncryptedSharedPreferences.create(
-                context,
-                PREFS_FILE_NAME,
-                masterKey,
-                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
-            )
-        }
+    @Volatile
+    var keystoreRecoveryRequired: Boolean = false
+        private set
 
-        // 1. Normal attempt
-        try {
-            return createEncrypted()
-        } catch (e: GeneralSecurityException) {
-            Log.w("AppPrefsStore", "Encrypted prefs failed, attempting recovery", e)
-        } catch (e: IOException) {
-            Log.w("AppPrefsStore", "Encrypted prefs IO failure, attempting recovery", e)
-        }
+    @Volatile
+    var keystoreErrorMessage: String? = null
+        private set
 
-        // 2. Delete corrupted prefs file + master key entry, then retry once
-        runCatching { context.deleteSharedPreferences(PREFS_FILE_NAME) }
+    @Volatile
+    var isUsingPlaintextFallback: Boolean = false
+        private set
+
+    @Volatile
+    private var prefs: SharedPreferences = createPrefsSafely(appContext)
+
+    private fun createEncryptedPrefs(context: Context): SharedPreferences {
+        val masterKey = MasterKey.Builder(context)
+            .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+            .build()
+        return EncryptedSharedPreferences.create(
+            context,
+            PREFS_FILE_NAME,
+            masterKey,
+            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
+        )
+    }
+
+    private fun backupCorruptedPrefsFile(context: Context) {
         runCatching {
-            val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-            if (keyStore.containsAlias(MasterKey.DEFAULT_MASTER_KEY_ALIAS)) {
-                keyStore.deleteEntry(MasterKey.DEFAULT_MASTER_KEY_ALIAS)
+            val sharedPrefsDir = File(context.applicationInfo.dataDir, "shared_prefs")
+            val src = File(sharedPrefsDir, "$PREFS_FILE_NAME.xml")
+            if (src.exists() && src.length() > 0L) {
+                val bak = File(sharedPrefsDir, "$PREFS_FILE_NAME.bak.${System.currentTimeMillis()}.xml")
+                src.copyTo(bak, overwrite = true)
             }
         }
-        try {
-            return createEncrypted()
-        } catch (t: Throwable) {
-            Log.w("AppPrefsStore", "Encrypted prefs retry failed; falling back to private prefs", t)
+    }
+
+    private fun createPrefsSafely(context: Context): SharedPreferences {
+        // 1. Normal attempt
+        val failure: Throwable = try {
+            keystoreRecoveryRequired = false
+            keystoreErrorMessage = null
+            isUsingPlaintextFallback = false
+            return createEncryptedPrefs(context)
+        } catch (e: GeneralSecurityException) {
+            Log.w("AppPrefsStore", "Encrypted prefs security failure; preserving existing file", e)
+            e
+        } catch (e: IOException) {
+            Log.w("AppPrefsStore", "Encrypted prefs IO failure; preserving existing file", e)
+            e
         }
 
-        // 3. Safe fallback when OEM Android Keystore is permanently unusable
+        // 2. Do NOT delete the encrypted file or Keystore key automatically on first failure.
+        // Preserve a backup copy and expose recovery flag so the user can explicitly confirm reset.
+        backupCorruptedPrefsFile(context)
+        keystoreRecoveryRequired = true
+        keystoreErrorMessage = failure.message ?: failure::class.java.simpleName
+        isUsingPlaintextFallback = true
         return context.getSharedPreferences(
             "${PREFS_FILE_NAME}_fallback",
             Context.MODE_PRIVATE,
         )
     }
 
+    /**
+     * Called only after explicit user confirmation when [keystoreRecoveryRequired] is true.
+     * Backs up and removes the unreadable encrypted prefs + master key entry, then re-initializes.
+     */
+    fun confirmResetEncryptedPrefs(): Boolean {
+        backupCorruptedPrefsFile(appContext)
+        runCatching { appContext.deleteSharedPreferences(PREFS_FILE_NAME) }
+        runCatching {
+            val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            if (keyStore.containsAlias(MasterKey.DEFAULT_MASTER_KEY_ALIAS)) {
+                keyStore.deleteEntry(MasterKey.DEFAULT_MASTER_KEY_ALIAS)
+            }
+        }
+        return try {
+            prefs = createEncryptedPrefs(appContext)
+            keystoreRecoveryRequired = false
+            keystoreErrorMessage = null
+            isUsingPlaintextFallback = false
+            true
+        } catch (t: Throwable) {
+            Log.w("AppPrefsStore", "Encrypted prefs reset failed", t)
+            keystoreRecoveryRequired = true
+            keystoreErrorMessage = t.message ?: t::class.java.simpleName
+            isUsingPlaintextFallback = true
+            false
+        }
+    }
+
     fun getOrCreateHwid(): String {
         val existing = prefs.getString(KEY_HWID, null)
         if (!existing.isNullOrBlank()) return existing
-        val seed = UUID.randomUUID().toString() + ":" + System.currentTimeMillis()
-        val digest = MessageDigest.getInstance("SHA-256").digest(seed.toByteArray(Charsets.UTF_8))
-        val hwid = digest.joinToString("") { "%02x".format(it) }
-        prefs.edit().putString(KEY_HWID, hwid).apply()
-        return hwid
+        synchronized(hwidLock) {
+            val rechecked = prefs.getString(KEY_HWID, null)
+            if (!rechecked.isNullOrBlank()) return rechecked
+            val seed = UUID.randomUUID().toString() + ":" + System.currentTimeMillis()
+            val digest = MessageDigest.getInstance("SHA-256").digest(seed.toByteArray(Charsets.UTF_8))
+            val hwid = digest.joinToString("") { "%02x".format(it) }
+            prefs.edit().putString(KEY_HWID, hwid).commit()
+            return hwid
+        }
     }
 
     var userAgent: String

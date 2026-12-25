@@ -1,10 +1,12 @@
 package velatun
 
 import (
+	"errors"
 	"io"
 	"net"
 	"net/netip"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -12,6 +14,7 @@ import (
 	tun "github.com/sagernet/sing-tun"
 	singbuf "github.com/sagernet/sing/common/buf"
 	M "github.com/sagernet/sing/common/metadata"
+	commonlog "github.com/xtls/xray-core/common/log"
 	"github.com/xtls/xray-core/core"
 )
 
@@ -414,5 +417,156 @@ func TestValidateGeneratedRealityConfigWithDnsInternalAndSockopt(t *testing.T) {
 	}`
 	if _, err := core.LoadConfig("json", strings.NewReader(cfg)); err != nil {
 		t.Fatalf("LoadConfig failed for generated Reality config: %v", err)
+	}
+}
+
+type mockRawConn struct {
+	controlErr error
+	fd         uintptr
+}
+
+func (m mockRawConn) Control(f func(fd uintptr)) error {
+	if m.controlErr != nil {
+		return m.controlErr
+	}
+	f(m.fd)
+	return nil
+}
+
+func (m mockRawConn) Read(f func(fd uintptr) (done bool)) error  { return nil }
+func (m mockRawConn) Write(f func(fd uintptr) (done bool)) error { return nil }
+
+type protectControlCallback struct {
+	protectResult bool
+	logs          []string
+	mu            sync.Mutex
+}
+
+func (c *protectControlCallback) Protect(fd int32) bool { return c.protectResult }
+func (c *protectControlCallback) OnLog(level, msg string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.logs = append(c.logs, level+":"+msg)
+}
+func (c *protectControlCallback) OnConnectionEvent(network, target, outbound string) {}
+
+func TestListenerControllerProtectFailClosed(t *testing.T) {
+	t.Cleanup(func() { activeEngine.Store(nil) })
+
+	e := NewVelaEngine()
+	cb := &protectControlCallback{protectResult: false}
+	e.SetCallback(cb)
+	activeEngine.Store(e)
+
+	if err := protectSocketController("listener", "tcp", "0.0.0.0:10808", mockRawConn{fd: 42}); err == nil {
+		t.Fatal("expected error when Protect returns false for listener")
+	}
+
+	controlErr := errors.New("bad fd")
+	if err := protectSocketController("listener", "tcp", "0.0.0.0:10808", mockRawConn{controlErr: controlErr}); !errors.Is(err, controlErr) {
+		t.Fatalf("expected control error %v, got %v", controlErr, err)
+	}
+
+	cb.protectResult = true
+	if err := protectSocketController("listener", "tcp", "0.0.0.0:10808", mockRawConn{fd: 42}); err != nil {
+		t.Fatalf("expected nil when Protect returns true, got %v", err)
+	}
+}
+
+type mockTunStack struct {
+	closed      atomic.Bool
+	resetOnDead atomic.Bool
+}
+
+func (m *mockTunStack) Start() error { return nil }
+func (m *mockTunStack) Close() error {
+	m.closed.Store(true)
+	return nil
+}
+func (m *mockTunStack) ResetNetwork() {
+	if m.closed.Load() {
+		m.resetOnDead.Store(true)
+	}
+}
+
+func TestResetNetworkConcurrentWithStartStop(t *testing.T) {
+	e := NewVelaEngine()
+	stack := &mockTunStack{}
+
+	e.lifecycleMu.Lock()
+	e.mu.Lock()
+	e.tunStack = stack
+	e.running = true
+	e.mu.Unlock()
+	e.lifecycleMu.Unlock()
+
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 50; j++ {
+				e.ResetNetwork()
+			}
+		}()
+	}
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for j := 0; j < 20; j++ {
+			_ = e.Stop()
+			_ = e.Start("{}", -1, 1500, "10.0.0.1/30", "gvisor", nil)
+			nextStack := &mockTunStack{}
+			e.lifecycleMu.Lock()
+			e.mu.Lock()
+			if e.tunStack == nil {
+				e.tunStack = nextStack
+				e.running = true
+			}
+			e.mu.Unlock()
+			e.lifecycleMu.Unlock()
+		}
+	}()
+
+	wg.Wait()
+	_ = e.Stop()
+
+	if stack.resetOnDead.Load() {
+		t.Fatal("ResetNetwork called on already-closed stack")
+	}
+}
+
+func TestParseTunPrefixesRejectsPartialInvalid(t *testing.T) {
+	for _, input := range []string{
+		"10.0.0.1/30,invalid-ipv6",
+		"bad-v4,fdfe:dcba:9876::1/126",
+	} {
+		if _, _, err := parseTunPrefixes(input); err == nil {
+			t.Fatalf("expected error for partial invalid %q", input)
+		}
+	}
+}
+
+func TestXrayLogHandlerFiltersDebug(t *testing.T) {
+	t.Cleanup(func() { activeEngine.Store(nil) })
+
+	e := NewVelaEngine()
+	cb := &protectControlCallback{protectResult: true}
+	e.SetCallback(cb)
+	activeEngine.Store(e)
+
+	h := &xrayLogHandler{}
+	h.Handle(&commonlog.GeneralMessage{Severity: commonlog.Severity_Debug, Content: "verbose debug msg"})
+	h.Handle(&commonlog.GeneralMessage{Severity: commonlog.Severity_Info, Content: "accepted tcp:example.com:443"})
+	h.Handle(&commonlog.GeneralMessage{Severity: commonlog.Severity_Warning, Content: "tls warning"})
+
+	cb.mu.Lock()
+	defer cb.mu.Unlock()
+	if len(cb.logs) != 2 {
+		t.Fatalf("expected 2 non-debug logs, got %d: %v", len(cb.logs), cb.logs)
+	}
+	if !strings.HasPrefix(cb.logs[0], "info:") || !strings.HasPrefix(cb.logs[1], "warning:") {
+		t.Fatalf("unexpected log levels: %v", cb.logs)
 	}
 }

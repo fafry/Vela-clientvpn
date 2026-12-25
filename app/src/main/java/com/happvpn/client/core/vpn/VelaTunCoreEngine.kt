@@ -83,18 +83,19 @@ class VelaTunCoreEngine(
             val (host, port) = parseTargetHostPort(target)
             if (host.isBlank()) return
             val net = network.orEmpty().ifBlank { "tcp" }
-            val out = outbound.orEmpty().ifBlank { "tun-in" }
+            val (out, _) = normalizeConnectionRouting(outbound)
             val relay = onConnectionEventRelay
             if (relay != null) {
                 runCatching { relay.invoke(net, host, port, out) }
             } else {
+                val (normOut, rawTag) = normalizeConnectionRouting(outbound)
                 runCatching {
                     ConnectionTracker.record(
                         host = host,
                         port = port,
                         network = net,
-                        outbound = out,
-                        rawTag = out,
+                        outbound = normOut,
+                        rawTag = rawTag,
                         core = "VelaTUN",
                     )
                 }
@@ -228,6 +229,21 @@ class VelaTunCoreEngine(
     }
 
     companion object {
+        @JvmStatic
+        fun normalizeConnectionRouting(outbound: String?): Pair<String, String> {
+            val trimmed = outbound?.trim().orEmpty()
+            return if (
+                trimmed.isEmpty() ||
+                trimmed.equals("tun-in", ignoreCase = true) ||
+                trimmed.equals("unknown", ignoreCase = true) ||
+                trimmed.equals("Inbound: tun-in", ignoreCase = true)
+            ) {
+                "UNKNOWN" to "Inbound: tun-in"
+            } else {
+                trimmed to trimmed
+            }
+        }
+
         @JvmStatic
         fun probeVersionOrNull(): String? = runCatching {
             Velatun.touch()

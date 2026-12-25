@@ -127,7 +127,8 @@ fn is_ip(raw: &str) -> bool {
 }
 
 fn starts_with_ignore(raw: &str, prefix: &str) -> bool {
-    raw.len() >= prefix.len() && raw[..prefix.len()].eq_ignore_ascii_case(prefix)
+    raw.get(..prefix.len())
+        .is_some_and(|s| s.eq_ignore_ascii_case(prefix))
 }
 
 /// Classifies a raw routing entry into `(pattern, match_type)`.

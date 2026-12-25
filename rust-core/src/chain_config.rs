@@ -72,7 +72,7 @@ fn build_entry_outbound(
         let raw = entry_spec.raw_full_config_json.as_deref().unwrap_or("[]");
         extract_primary_raw_proxy_outbound(raw, options)?
     } else {
-        proxy_outbound(entry_spec, options)
+        proxy_outbound(entry_spec, options)?
     };
 
     if !outbound.is_object() {
@@ -121,7 +121,7 @@ fn build_exit_outbound(
         // `extract_primary_raw_proxy_outbound` never attaches mux for Vision / Hy2.
         extract_primary_raw_proxy_outbound(raw, options)?
     } else {
-        proxy_outbound(exit_spec, options)
+        proxy_outbound(exit_spec, options)?
     };
 
     if !outbound.is_object() {
@@ -143,7 +143,7 @@ pub fn build_xray_chain_config(
     let entry_outbound = build_entry_outbound(entry_spec, options)?;
     let exit_outbound = build_exit_outbound(exit_spec, options)?;
 
-    let mut root: Map<String, Value> = build_standard_config(entry_spec, options);
+    let mut root: Map<String, Value> = build_standard_config(entry_spec, options)?;
 
     // Collect the outbounds, keeping `proxy` first so routing / sniffing pick it up.
     let mut outbounds: Vec<Value> = vec![exit_outbound];

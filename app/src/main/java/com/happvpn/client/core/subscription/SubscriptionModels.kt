@@ -25,6 +25,8 @@ data class ProxyOutboundSpec(
     val tlsEnabled: Boolean = false,
     val sni: String? = null,
     val insecure: Boolean = false,
+    val pinnedPeerCertSha256: String? = null,
+    val verifyPeerCertByName: String? = null,
     val fingerprint: String? = null,
     val alpn: List<String> = emptyList(),
     val realityPublicKey: String? = null,

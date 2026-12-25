@@ -87,16 +87,17 @@ object VpnRuntimeState {
         outbound: String,
         core: String = "VelaTUN",
     ) {
+        val (normOutbound, normRawTag) = VelaTunCoreEngine.normalizeConnectionRouting(outbound)
         val relay = connectionRelay
         if (relay != null) {
-            relay.invoke(host, port, network, outbound, core)
+            relay.invoke(host, port, network, normOutbound, core)
         } else {
             ConnectionTracker.record(
                 host = host,
                 port = port,
                 network = network,
-                outbound = outbound,
-                rawTag = outbound,
+                outbound = normOutbound,
+                rawTag = normRawTag,
                 core = core,
             )
         }
