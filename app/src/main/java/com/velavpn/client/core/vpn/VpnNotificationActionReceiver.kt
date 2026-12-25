@@ -15,11 +15,10 @@ class VpnNotificationActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         if (intent?.action != ACTION_DISCONNECT_FROM_NOTIFICATION) return
         val appCtx = context.applicationContext
-        runCatching { appCtx.stopService(Intent(appCtx, SingBoxVpnService::class.java)) }
-        runCatching { appCtx.stopService(Intent(appCtx, XrayVpnService::class.java)) }
+        runCatching { appCtx.stopService(Intent(appCtx, VelaVpnService::class.java)) }
         runCatching {
             appCtx.getSystemService(NotificationManager::class.java)
-                ?.cancel(AppVpnService.NOTIFICATION_ID)
+                ?.cancel(VelaVpnService.NOTIFICATION_ID)
         }
         VpnIpcBridge.persistState(
             context = appCtx,

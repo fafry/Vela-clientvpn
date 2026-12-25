@@ -107,7 +107,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.velavpn.client.BuildConfig
-import com.velavpn.client.core.vpn.AppVpnService
+import com.velavpn.client.core.vpn.AlwaysOnVpnPolicy
+import com.velavpn.client.core.vpn.VelaVpnService
 import com.velavpn.client.core.vpn.RealIpInfo
 import com.velavpn.client.core.vpn.ServerNodeListFilter
 import com.velavpn.client.core.vpn.VpnRuntimeState
@@ -691,6 +692,48 @@ private fun HeroZone(
             }
         }
 
+        if (state.isAlwaysOn || state.isLockdownEnabled) {
+            val context = LocalContext.current
+            Spacer(Modifier.height(8.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (state.isAlwaysOn) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = VelaEmerald.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, VelaEmerald.copy(alpha = 0.35f)),
+                        modifier = Modifier.bounceClick { AlwaysOnVpnPolicy.openSystemVpnSettings(context) },
+                    ) {
+                        Text(
+                            text = "Системный Always-On",
+                            color = VelaEmerald,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+                if (state.isLockdownEnabled) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = VelaRed.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, VelaRed.copy(alpha = 0.35f)),
+                        modifier = Modifier.bounceClick { AlwaysOnVpnPolicy.openSystemVpnSettings(context) },
+                    ) {
+                        Text(
+                            text = "Lockdown активен",
+                            color = VelaRed,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+            }
+        }
+
         if (status == VpnStatus.PAUSED) {
             Spacer(Modifier.height(10.dp))
             Row(
@@ -768,7 +811,7 @@ private fun HeroLiveMetrics(status: VpnStatus) {
         )
         Spacer(Modifier.height(3.dp))
         Text(
-            text = "↓ ${AppVpnService.formatRate(rxBytesPerSec)} · ↑ ${AppVpnService.formatRate(txBytesPerSec)}",
+            text = "↓ ${VelaVpnService.formatRate(rxBytesPerSec)} · ↑ ${VelaVpnService.formatRate(txBytesPerSec)}",
             color = VelaLime,
             fontSize = 13.sp,
             style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = VELA_TNUM),

@@ -6,7 +6,7 @@ import com.velavpn.client.core.subscription.ProxyOutboundSpec
 import com.velavpn.client.core.subscription.ProxyProtocol
 import com.velavpn.client.core.subscription.ProxyUriParser
 import com.velavpn.client.core.subscription.SubscriptionCleanupPlanner
-import com.velavpn.client.core.vpn.AppVpnService
+import com.velavpn.client.core.vpn.VelaVpnService
 import com.velavpn.client.core.vpn.AutoFailoverSelector
 import com.velavpn.client.core.vpn.BuildConfigOptions
 import com.velavpn.client.core.vpn.ConfigBuilder
@@ -335,25 +335,25 @@ class ReleaseReadinessFixesTest {
     fun trampolineResumeGuardPreventsLoopWhenSkipFlagSet() {
         assertTrue(
             WidgetVpnTrampolineActivity.shouldAttemptServiceResume(
-                action = AppVpnService.ACTION_RESUME,
+                action = VelaVpnService.ACTION_RESUME,
                 skipServiceResume = false,
             ),
         )
         assertFalse(
             WidgetVpnTrampolineActivity.shouldAttemptServiceResume(
-                action = AppVpnService.ACTION_RESUME,
+                action = VelaVpnService.ACTION_RESUME,
                 skipServiceResume = true,
             ),
         )
         assertFalse(
             WidgetVpnTrampolineActivity.shouldAttemptServiceResume(
-                action = AppVpnService.ACTION_START_FROM_DB,
+                action = VelaVpnService.ACTION_START_FROM_DB,
                 skipServiceResume = true,
             ),
         )
         assertFalse(
             WidgetVpnTrampolineActivity.shouldAttemptServiceResume(
-                action = AppVpnService.ACTION_START_FROM_DB,
+                action = VelaVpnService.ACTION_START_FROM_DB,
                 skipServiceResume = false,
             ),
         )

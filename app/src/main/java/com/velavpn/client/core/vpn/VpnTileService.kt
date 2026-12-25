@@ -84,7 +84,7 @@ class VpnTileService : TileService() {
         }
         val current = VpnRuntimeState.status.value
         if (current == VpnStatus.CONNECTED || current == VpnStatus.CONNECTING || current == VpnStatus.RECONNECTING_BLOCKED) {
-            AppVpnService.stopAllServices(this)
+            VelaVpnService.stopAllServices(this)
             return
         }
 
@@ -95,10 +95,8 @@ class VpnTileService : TileService() {
 
         if (current == VpnStatus.PAUSED) {
             val pausedCore = VpnRuntimeState.activeCore.value
-            if (pausedCore != null) {
-                AppVpnService.resumeServiceOrTrampoline(this, pausedCore)
-                return
-            }
+            VelaVpnService.resumeServiceOrTrampoline(this, pausedCore)
+            return
         }
 
         scope.launch {

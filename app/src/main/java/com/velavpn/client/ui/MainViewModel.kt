@@ -39,7 +39,7 @@ import com.velavpn.client.core.subscription.ProxyOutboundSpec
 import com.velavpn.client.core.subscription.SubscriptionRepository
 import com.velavpn.client.core.subscription.SubscriptionSyncWorker
 import com.velavpn.client.core.vpn.AppBypassPacks
-import com.velavpn.client.core.vpn.AppVpnService
+import com.velavpn.client.core.vpn.VelaVpnService
 import com.velavpn.client.core.vpn.CoreSelector
 import com.velavpn.client.core.vpn.LogSource
 import com.velavpn.client.core.vpn.RealIpChecker
@@ -114,6 +114,9 @@ data class MainUiState(
     val blockQuicEnabled: Boolean = false,
     val localProxyShareEnabled: Boolean = false,
     val killSwitchEnabled: Boolean = false,
+    val autoStartOnBoot: Boolean = false,
+    val isAlwaysOn: Boolean = false,
+    val isLockdownEnabled: Boolean = false,
     val applyRoutingToRawJson: Boolean = false,
     val autoCheckUpdatesEnabled: Boolean = true,
     val availableUpdate: AvailableUpdate? = null,
@@ -201,6 +204,7 @@ private data class LocalPrefsUiState(
     val blockQuicEnabled: Boolean = false,
     val localProxyShareEnabled: Boolean = false,
     val killSwitchEnabled: Boolean = false,
+    val autoStartOnBoot: Boolean = false,
     val applyRoutingToRawJson: Boolean = false,
     val autoCheckUpdatesEnabled: Boolean = true,
     val availableUpdate: AvailableUpdate? = null,
@@ -320,6 +324,7 @@ class MainViewModel @Inject constructor(
             blockQuicEnabled = prefsStore.blockQuicEnabled,
             localProxyShareEnabled = prefsStore.localProxyShareEnabled,
             killSwitchEnabled = prefsStore.killSwitchEnabled,
+            autoStartOnBoot = prefsStore.autoStartOnBoot,
             applyRoutingToRawJson = prefsStore.applyRoutingToRawJson,
             autoCheckUpdatesEnabled = prefsStore.autoCheckUpdatesEnabled,
             geoAssetsUpdatedAtMs = prefsStore.geoAssetsUpdatedAtMs,
@@ -345,8 +350,9 @@ class MainViewModel @Inject constructor(
         VpnRuntimeState.logs,
         VpnRuntimeState.lastError,
         VpnRuntimeState.lastCrashText,
-    ) { status, logs, lastError, lastCrash ->
-        VpnCombinedSnapshot(status, logs, lastError, lastCrash)
+        combine(VpnRuntimeState.isAlwaysOn, VpnRuntimeState.isLockdownEnabled) { a, l -> a to l },
+    ) { status, logs, lastError, lastCrash, sysFlags ->
+        VpnCombinedSnapshot(status, logs, lastError, lastCrash, sysFlags.first, sysFlags.second)
     }
 
     private val vpnLaunchExceptionHandler = CoroutineExceptionHandler { _, throwable ->
@@ -374,6 +380,7 @@ class MainViewModel @Inject constructor(
             blockQuicEnabled = local.blockQuicEnabled,
             localProxyShareEnabled = local.localProxyShareEnabled,
             killSwitchEnabled = local.killSwitchEnabled,
+            autoStartOnBoot = local.autoStartOnBoot,
             applyRoutingToRawJson = local.applyRoutingToRawJson,
             autoCheckUpdatesEnabled = local.autoCheckUpdatesEnabled,
             availableUpdate = local.availableUpdate,
@@ -433,6 +440,8 @@ class MainViewModel @Inject constructor(
             vpnStatus = vpn.status,
             lastError = vpn.lastError,
             lastCrashText = vpn.lastCrashText,
+            isAlwaysOn = vpn.isAlwaysOn,
+            isLockdownEnabled = vpn.isLockdownEnabled,
             logs = vpn.logs.toImmutableList(),
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), MainUiState())
@@ -882,7 +891,7 @@ class MainViewModel @Inject constructor(
     }
 
     fun pauseVpn() {
-        AppVpnService.pauseActiveService(appContext)
+        VelaVpnService.pauseActiveService(appContext)
     }
 
     fun confirmResetEncryptedPrefs() {
@@ -914,7 +923,7 @@ class MainViewModel @Inject constructor(
 
     fun stopVpn() {
         val wasPaused = VpnRuntimeState.status.value == VpnStatus.PAUSED
-        AppVpnService.stopAllServices(appContext)
+        VelaVpnService.stopAllServices(appContext)
         if (wasPaused) {
             // Immediately reflect DISCONNECTED in UI & widget even if the paused worker process died.
             VpnRuntimeState.updateStatus(VpnStatus.DISCONNECTED)
@@ -1190,6 +1199,7 @@ class MainViewModel @Inject constructor(
         prefsStore.blockQuicEnabled = draft.blockQuicEnabled
         prefsStore.localProxyShareEnabled = draft.localProxyShareEnabled
         prefsStore.killSwitchEnabled = draft.killSwitchEnabled
+        prefsStore.autoStartOnBoot = draft.autoStartOnBoot
 
         localPrefs.update {
             it.copy(
@@ -1211,6 +1221,7 @@ class MainViewModel @Inject constructor(
                 blockQuicEnabled = draft.blockQuicEnabled,
                 localProxyShareEnabled = draft.localProxyShareEnabled,
                 killSwitchEnabled = draft.killSwitchEnabled,
+                autoStartOnBoot = draft.autoStartOnBoot,
             )
         }
 
@@ -1709,4 +1720,6 @@ private data class VpnCombinedSnapshot(
     val logs: List<String>,
     val lastError: String? = null,
     val lastCrashText: String? = null,
+    val isAlwaysOn: Boolean = false,
+    val isLockdownEnabled: Boolean = false,
 )

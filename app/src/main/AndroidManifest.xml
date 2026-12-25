@@ -15,6 +15,7 @@
         android:name="android.permission.QUERY_ALL_PACKAGES"
         tools:ignore="QueryAllPackagesPermission" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application
@@ -71,38 +72,44 @@
         </activity>
 
         <service
-            android:name=".core.vpn.SingBoxVpnService"
+            android:name=".core.vpn.VelaVpnService"
+            android:directBootAware="false"
             android:exported="false"
             android:foregroundServiceType="specialUse"
             android:permission="android.permission.BIND_VPN_SERVICE"
-            android:process=":singbox">
+            android:process=":vpn">
             <intent-filter>
                 <action android:name="android.net.VpnService" />
             </intent-filter>
             <meta-data
                 android:name="android.net.VpnService.SUPPORTS_ALWAYS_ON"
-                android:value="false" />
+                android:value="true" />
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="vpn" />
         </service>
 
         <service
-            android:name=".core.vpn.XrayVpnService"
+            android:name=".core.vpn.SingBoxWorkerService"
+            android:directBootAware="false"
             android:exported="false"
-            android:foregroundServiceType="specialUse"
-            android:permission="android.permission.BIND_VPN_SERVICE"
-            android:process=":xray">
+            android:process=":singbox" />
+
+        <service
+            android:name=".core.vpn.XrayWorkerService"
+            android:directBootAware="false"
+            android:exported="false"
+            android:process=":xray" />
+
+        <receiver
+            android:name=".core.vpn.BootCompletedReceiver"
+            android:directBootAware="false"
+            android:exported="true">
             <intent-filter>
-                <action android:name="android.net.VpnService" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
-            <meta-data
-                android:name="android.net.VpnService.SUPPORTS_ALWAYS_ON"
-                android:value="false" />
-            <property
-                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="vpn" />
-        </service>
+        </receiver>
 
         <service
             android:name=".core.vpn.VpnTileService"

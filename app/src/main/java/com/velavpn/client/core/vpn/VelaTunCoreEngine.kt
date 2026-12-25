@@ -3,6 +3,7 @@ package com.velavpn.client.core.vpn
 import android.app.ActivityManager
 import android.content.Context
 import android.net.VpnService
+import android.os.ParcelFileDescriptor
 import com.velavpn.client.core.connections.ConnectionTracker
 import com.velavpn.client.core.connections.classifyOutboundTag
 import com.velavpn.client.data.prefs.CoreType
@@ -31,12 +32,14 @@ import kotlin.concurrent.withLock
  * bypassing the 127.0.0.1:10808 SOCKS5 hop used by hev-socks5-tunnel.
  */
 class VelaTunCoreEngine(
-    private val vpnService: VpnService,
+    private val context: Context,
     private val assetManager: XrayAssetManager,
     private val stackMode: String = "gvisor",
     private val mtu: Int = 1400,
     private val tunAddress: String = "10.0.0.1/30,fdfe:dcba:9876::1/126",
     private val blockIpv6: Boolean = false,
+    private val vpnService: VpnService? = null,
+    private val hostBridge: IVpnHostBridge? = null,
     private val onConnectionEventRelay: ((network: String, host: String, port: Int, outbound: String) -> Unit)? = null,
 ) : VpnCoreEngine {
 
@@ -71,7 +74,20 @@ class VelaTunCoreEngine(
     private val platformCallback = object : PlatformCallback {
         override fun protect(fd: Int): Boolean {
             if (fd < 0) return false
-            val protectedByService = runCatching { vpnService.protect(fd) }.getOrDefault(false)
+            val host = hostBridge
+            if (host != null) {
+                return runCatching {
+                    // Use fromFd() (dup), never adoptFd(), so Go keeps ownership of its socket fd.
+                    ParcelFileDescriptor.fromFd(fd).use { pfd ->
+                        host.protectSocket(pfd)
+                    }
+                }.onFailure { err ->
+                    emitLog("protectSocket IPC warning for fd=$fd: ${err::class.java.simpleName}: ${err.message}")
+                }.getOrDefault(false)
+            }
+            val protectedByService = vpnService?.let { svc ->
+                runCatching { svc.protect(fd) }.getOrDefault(false)
+            } ?: false
             if (protectedByService) return true
             return runCatching { callbacksForProtect.onProtectSocket(fd) }.getOrDefault(false)
         }
@@ -129,7 +145,7 @@ class VelaTunCoreEngine(
 
             // debug.SetMemoryLimit is process-global and governs the entire Go runtime
             // in the :xray process (Xray-core + gVisor + sing-tun).
-            val memLimitMb = resolveGoMemoryLimitMb(vpnService)
+            val memLimitMb = resolveGoMemoryLimitMb(context)
             core.initRuntime(assetDir.absolutePath, memLimitMb)
             core.setCallback(platformCallback)
             core.setBlockIpv6(blockIpv6)
@@ -176,7 +192,7 @@ class VelaTunCoreEngine(
             val core = engineOrThrow()
             val assetDir = runCatching { assetManager.ensureGeoAssetsCopied() }
                 .getOrElse { assetManager.assetDir }
-            val memLimitMb = resolveGoMemoryLimitMb(vpnService)
+            val memLimitMb = resolveGoMemoryLimitMb(context)
             core.initEnvForDelay(assetDir.absolutePath, memLimitMb)
             core.measureDelay(configJson, testUrl, 5000).toLong()
         }.onFailure { err ->

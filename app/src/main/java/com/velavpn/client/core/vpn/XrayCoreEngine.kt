@@ -1,6 +1,7 @@
 package com.velavpn.client.core.vpn
 
 import android.content.Context
+import android.os.ParcelFileDescriptor
 import com.velavpn.client.data.prefs.CoreType
 import com.velavpn.client.data.prefs.IpType
 import com.v2ray.ang.service.TProxyService
@@ -31,7 +32,24 @@ class XrayCoreEngine(
     private val ipType: IpType = IpType.IPV4,
     private val socksUsername: String? = null,
     private val socksPassword: String? = null,
+    private val hostBridge: IVpnHostBridge? = null,
 ) : VpnCoreEngine {
+
+    /**
+     * Protects an outbound socket fd via [IVpnHostBridge] using [ParcelFileDescriptor.fromFd]
+     * (duplicating the fd so Go/native code retains ownership of its original socket).
+     */
+    fun protectSocket(fd: Int): Boolean {
+        if (fd < 0) return false
+        val host = hostBridge ?: return false
+        return runCatching {
+            ParcelFileDescriptor.fromFd(fd).use { pfd ->
+                host.protectSocket(pfd)
+            }
+        }.onFailure { err ->
+            emitLog("protectSocket IPC warning for fd=$fd: ${err::class.java.simpleName}: ${err.message}")
+        }.getOrDefault(false)
+    }
 
     override val coreType: CoreType = CoreType.XRAY
 

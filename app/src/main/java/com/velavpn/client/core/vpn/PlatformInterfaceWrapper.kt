@@ -28,10 +28,11 @@ import java.net.NetworkInterface
  * Verified against libbox-android 2.1.6.
  */
 class PlatformInterfaceWrapper(
-    private val vpnService: VpnService,
     private val context: Context,
     private val splitMode: SplitTunnelMode,
     private val splitPackages: Set<String>,
+    private val vpnService: VpnService? = null,
+    private val hostBridge: IVpnHostBridge? = null,
 ) : PlatformInterface {
 
     @Volatile
@@ -44,26 +45,40 @@ class PlatformInterfaceWrapper(
     override fun usePlatformAutoDetectInterfaceControl(): Boolean = true
 
     override fun autoDetectInterfaceControl(fd: Int) {
-        if (!vpnService.protect(fd)) {
+        if (fd < 0) return
+        val host = hostBridge
+        val protected = if (host != null) {
+            runCatching {
+                // Use fromFd() (dup), never adoptFd(), so Go keeps ownership of its socket fd.
+                ParcelFileDescriptor.fromFd(fd).use { pfd ->
+                    host.protectSocket(pfd)
+                }
+            }.onFailure { err ->
+                VpnRuntimeState.appendLog(
+                    "protectSocket IPC warning for fd=$fd: ${err::class.java.simpleName}: ${err.message}",
+                    LogSource.SING_BOX,
+                )
+            }.getOrDefault(false)
+        } else {
+            vpnService?.protect(fd) ?: false
+        }
+        if (!protected) {
             VpnRuntimeState.appendLog("VpnService.protect($fd) returned false", LogSource.SING_BOX)
         }
     }
 
     override fun openTun(options: TunOptions): Int {
-        val builder = vpnService.Builder()
-            .setSession("Vela")
-            .setMtu(options.mtu.takeIf { it > 0 } ?: 1400)
-            .setUnderlyingNetworks(null)
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            builder.setMetered(false)
-        }
-
+        val inet4Addresses = mutableListOf<String>()
         val inet4Addr = options.inet4Address
         while (inet4Addr.hasNext()) {
             val prefix = inet4Addr.next()
-            builder.addAddress(prefix.address(), prefix.prefix())
+            inet4Addresses.add("${prefix.address()}/${prefix.prefix()}")
         }
+
+        val inet6Addresses = mutableListOf<String>()
+        val inet4Routes = mutableListOf<String>()
+        val inet6Routes = mutableListOf<String>()
+        val dnsServers = mutableListOf<String>()
 
         val r6 = if (options.autoRoute) options.inet6RouteAddress else null
         val hasIpv6Routes = r6?.hasNext() == true
@@ -71,85 +86,76 @@ class PlatformInterfaceWrapper(
             val inet6Addr = options.inet6Address
             while (inet6Addr.hasNext()) {
                 val prefix = inet6Addr.next()
-                builder.addAddress(prefix.address(), prefix.prefix())
+                inet6Addresses.add("${prefix.address()}/${prefix.prefix()}")
             }
-        } else if (options.autoRoute) {
-            // Trap IPv6 in IPv4-only mode so Android cannot leak IPv6 past the VPN.
-            builder.addAddress("fdfe:dcba:9876::1", 126)
         }
 
         if (options.autoRoute) {
             val dnsServer = runCatching { options.dnsServerAddress?.value }.getOrNull()
             if (!dnsServer.isNullOrBlank()) {
-                builder.addDnsServer(dnsServer)
+                dnsServers.add(dnsServer)
             } else {
-                builder.addDnsServer("1.1.1.1")
-                builder.addDnsServer("8.8.8.8")
+                dnsServers.add("1.1.1.1")
+                dnsServers.add("8.8.8.8")
             }
 
             val r4 = options.inet4RouteAddress
             if (r4.hasNext()) {
                 while (r4.hasNext()) {
                     val p = r4.next()
-                    builder.addRoute(p.address(), p.prefix())
+                    inet4Routes.add("${p.address()}/${p.prefix()}")
                 }
             } else {
-                builder.addRoute("0.0.0.0", 0)
+                inet4Routes.add("0.0.0.0/0")
             }
 
             if (r6 != null && hasIpv6Routes) {
                 while (r6.hasNext()) {
                     val p = r6.next()
-                    builder.addRoute(p.address(), p.prefix())
+                    inet6Routes.add("${p.address()}/${p.prefix()}")
                 }
-            } else {
-                builder.addRoute("::", 0)
             }
         }
 
-        val cleanPackages = splitPackages.filter { it.isNotBlank() && it != context.packageName }.toSet()
-        var allowedApplied = false
-        if (splitMode == SplitTunnelMode.INCLUDE_ONLY_SELECTED && cleanPackages.isNotEmpty()) {
-            // In allow-list mode Android routes only allowed apps; omitting context.packageName prevents loops.
-            var addedCount = 0
-            for (pkg in cleanPackages) {
-                if (runCatching { builder.addAllowedApplication(pkg) }.isSuccess) {
-                    addedCount++
-                }
+        val extraExcludes = mutableListOf<String>()
+        val excludePkgs = options.excludePackage
+        while (excludePkgs.hasNext()) {
+            val pkg = excludePkgs.next()
+            if (pkg.isNotBlank() && pkg != context.packageName) {
+                extraExcludes.add(pkg)
             }
-            allowedApplied = addedCount > 0
-            if (!allowedApplied) {
-                VpnRuntimeState.appendLog(
-                    "SplitTunnelMode.INCLUDE_ONLY_SELECTED: none of ${cleanPackages.size} selected apps installed; falling back to excluding Vela only",
-                    LogSource.SING_BOX,
+        }
+
+        val spec = TunConfigSpec(
+            sessionName = "Vela",
+            mtu = options.mtu.takeIf { it > 0 } ?: 1400,
+            autoRoute = options.autoRoute,
+            inet4Addresses = inet4Addresses,
+            inet6Addresses = inet6Addresses,
+            inet4Routes = inet4Routes,
+            inet6Routes = inet6Routes,
+            dnsServers = dnsServers,
+            splitMode = splitMode.name,
+            splitPackages = splitPackages.filter { it.isNotBlank() && it != context.packageName },
+            extraExcludePackages = extraExcludes,
+            blockIpv6InIpv4Mode = options.autoRoute && !hasIpv6Routes,
+        )
+
+        val pfd = hostBridge?.openTun(spec)
+            ?: vpnService?.let { svc ->
+                establishFromSpec(
+                    vpnService = svc,
+                    spec = spec,
+                    isLockdownEnabled = AlwaysOnVpnPolicy.isLockdownEnabledCompat(svc),
                 )
             }
-        } else if (splitMode == SplitTunnelMode.INCLUDE_ONLY_SELECTED) {
-            VpnRuntimeState.appendLog(
-                "SplitTunnelMode.INCLUDE_ONLY_SELECTED has no selected apps; falling back to excluding Vela only",
-                LogSource.SING_BOX,
-            )
-        }
-        if (!allowedApplied) {
-            runCatching { builder.addDisallowedApplication(context.packageName) }
-            if (splitMode != SplitTunnelMode.INCLUDE_ONLY_SELECTED) {
-                for (pkg in cleanPackages) {
-                    runCatching { builder.addDisallowedApplication(pkg) }
-                }
-                val excludePkgs = options.excludePackage
-                while (excludePkgs.hasNext()) {
-                    val pkg = excludePkgs.next()
-                    if (pkg.isNotBlank() && pkg != context.packageName) {
-                        runCatching { builder.addDisallowedApplication(pkg) }
-                    }
-                }
-            }
-        }
-
-        val pfd = builder.establish()
             ?: throw IllegalStateException("VpnService.Builder.establish() returned null")
+
         activeTunPfd = pfd
-        VpnRuntimeState.appendLog("TUN open fd=${pfd.fd}, mode=$splitMode, apps=${cleanPackages.size}", LogSource.SING_BOX)
+        VpnRuntimeState.appendLog(
+            "TUN open fd=${pfd.fd}, mode=$splitMode, apps=${spec.splitPackages.size}",
+            LogSource.SING_BOX,
+        )
         return pfd.fd
     }
 
@@ -279,6 +285,126 @@ class PlatformInterfaceWrapper(
     }
 
     companion object {
+        fun establishFromSpec(
+            vpnService: VpnService,
+            spec: TunConfigSpec,
+            isLockdownEnabled: Boolean,
+        ): ParcelFileDescriptor? {
+            val builder = vpnService.Builder()
+                .setSession(spec.sessionName.ifBlank { "Vela" })
+                .setMtu(spec.mtu.takeIf { it > 0 } ?: 1400)
+                .setUnderlyingNetworks(null)
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                builder.setMetered(false)
+            }
+
+            spec.inet4Addresses.forEach { cidr ->
+                TunConfigSpec.parseCidr(cidr)?.let { (addr, prefix) ->
+                    builder.addAddress(addr, prefix)
+                }
+            }
+
+            if (spec.inet6Addresses.isNotEmpty()) {
+                spec.inet6Addresses.forEach { cidr ->
+                    TunConfigSpec.parseCidr(cidr)?.let { (addr, prefix) ->
+                        builder.addAddress(addr, prefix)
+                    }
+                }
+            } else if (spec.blockIpv6InIpv4Mode) {
+                builder.addAddress("fdfe:dcba:9876::1", 126)
+            }
+
+            if (spec.autoRoute) {
+                if (spec.dnsServers.isNotEmpty()) {
+                    spec.dnsServers.forEach { dns ->
+                        if (dns.isNotBlank()) builder.addDnsServer(dns)
+                    }
+                } else {
+                    builder.addDnsServer("1.1.1.1")
+                    builder.addDnsServer("8.8.8.8")
+                }
+
+                if (spec.inet4Routes.isNotEmpty()) {
+                    spec.inet4Routes.forEach { cidr ->
+                        TunConfigSpec.parseCidr(cidr)?.let { (addr, prefix) ->
+                            builder.addRoute(addr, prefix)
+                        }
+                    }
+                } else {
+                    builder.addRoute("0.0.0.0", 0)
+                }
+
+                if (spec.inet6Routes.isNotEmpty()) {
+                    spec.inet6Routes.forEach { cidr ->
+                        TunConfigSpec.parseCidr(cidr)?.let { (addr, prefix) ->
+                            builder.addRoute(addr, prefix)
+                        }
+                    }
+                } else if (spec.blockIpv6InIpv4Mode) {
+                    builder.addRoute("::", 0)
+                }
+            }
+
+            val ownPkg = vpnService.packageName
+            val splitMode = runCatching { SplitTunnelMode.valueOf(spec.splitMode) }
+                .getOrDefault(SplitTunnelMode.EXCLUDE_SELECTED)
+            val cleanPackages = spec.splitPackages.filter { it.isNotBlank() && it != ownPkg }.toSet()
+            var allowedApplied = false
+            if (splitMode == SplitTunnelMode.INCLUDE_ONLY_SELECTED && cleanPackages.isNotEmpty()) {
+                var addedCount = 0
+                for (pkg in cleanPackages) {
+                    if (runCatching { builder.addAllowedApplication(pkg) }.isSuccess) {
+                        addedCount++
+                    }
+                }
+                allowedApplied = addedCount > 0
+                if (!allowedApplied) {
+                    VpnRuntimeState.appendLog(
+                        "SplitTunnelMode.INCLUDE_ONLY_SELECTED: none of ${cleanPackages.size} selected apps installed; falling back to excluding Vela only",
+                        LogSource.SING_BOX,
+                    )
+                }
+            } else if (splitMode == SplitTunnelMode.INCLUDE_ONLY_SELECTED) {
+                VpnRuntimeState.appendLog(
+                    "SplitTunnelMode.INCLUDE_ONLY_SELECTED has no selected apps; falling back to excluding Vela only",
+                    LogSource.SING_BOX,
+                )
+            }
+            if (!allowedApplied) {
+                AlwaysOnVpnPolicy.applyDisallowedPackageSafely(
+                    builder = builder,
+                    packageName = ownPkg,
+                    isLockdownEnabled = isLockdownEnabled,
+                    log = { msg -> VpnRuntimeState.appendLog(msg, LogSource.SING_BOX) },
+                )
+                if (splitMode != SplitTunnelMode.INCLUDE_ONLY_SELECTED) {
+                    for (pkg in cleanPackages) {
+                        AlwaysOnVpnPolicy.applyDisallowedPackageSafely(
+                            builder = builder,
+                            packageName = pkg,
+                            isLockdownEnabled = isLockdownEnabled,
+                            log = { msg -> VpnRuntimeState.appendLog(msg, LogSource.SING_BOX) },
+                        )
+                    }
+                    for (pkg in spec.extraExcludePackages) {
+                        if (pkg.isNotBlank() && pkg != ownPkg) {
+                            AlwaysOnVpnPolicy.applyDisallowedPackageSafely(
+                                builder = builder,
+                                packageName = pkg,
+                                isLockdownEnabled = isLockdownEnabled,
+                                log = { msg -> VpnRuntimeState.appendLog(msg, LogSource.SING_BOX) },
+                            )
+                        }
+                    }
+                }
+            }
+
+            return runCatching { builder.establish() }.onFailure { err ->
+                VpnRuntimeState.appendLog("VpnService.Builder.establish error: ${err.message}", LogSource.APP)
+            }.getOrNull()
+        }
+
         internal fun isTargetDefaultNetwork(
             eventHandle: Long,
             activeHandle: Long?,

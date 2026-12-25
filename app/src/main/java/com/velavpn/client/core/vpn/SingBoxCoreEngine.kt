@@ -35,10 +35,11 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 class SingBoxCoreEngine(
-    private val vpnService: VpnService,
     private val context: Context,
     private val splitMode: SplitTunnelMode,
     private val splitPackages: Set<String>,
+    private val vpnService: VpnService? = null,
+    private val hostBridge: IVpnHostBridge? = null,
 ) : VpnCoreEngine {
 
     override val coreType: CoreType = CoreType.SING_BOX
@@ -101,10 +102,11 @@ class SingBoxCoreEngine(
         try {
             Libbox.checkConfig(configJson)
             val wrapper = PlatformInterfaceWrapper(
-                vpnService = vpnService,
                 context = context,
                 splitMode = splitMode,
                 splitPackages = splitPackages,
+                vpnService = vpnService,
+                hostBridge = hostBridge,
             )
             platformInterface = wrapper
 

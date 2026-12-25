@@ -66,7 +66,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import com.velavpn.client.core.vpn.AlwaysOnVpnPolicy
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -112,6 +114,9 @@ data class TunnelSettingsDraft(
     val blockQuicEnabled: Boolean = false,
     val localProxyShareEnabled: Boolean = false,
     val killSwitchEnabled: Boolean = false,
+    val autoStartOnBoot: Boolean = false,
+    val isAlwaysOn: Boolean = false,
+    val isLockdownEnabled: Boolean = false,
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -123,6 +128,7 @@ fun TunnelSettingsScreen(
     onApplyAndDone: (TunnelSettingsDraft) -> Unit,
 ) {
     val haptics = LocalHapticFeedback.current
+    val context = LocalContext.current
     BackHandler(onBack = onBack)
     var draft by remember(initial) { mutableStateOf(initial) }
 
@@ -494,6 +500,51 @@ fun TunnelSettingsScreen(
                 }
             }
 
+            // ── 3b. System Always-On VPN & Boot autostart ─────────────────────
+            SettingsSectionCard(title = "Always-On и автозапуск") {
+                val sysStatusText = when {
+                    draft.isAlwaysOn && draft.isLockdownEnabled -> "Системный Always-On · Lockdown активен"
+                    draft.isAlwaysOn -> "Системный Always-On активен"
+                    draft.isLockdownEnabled -> "Lockdown активен"
+                    else -> "Не включён в настройках Android"
+                }
+                SettingsRow(
+                    icon = Icons.Rounded.Shield,
+                    iconTint = when {
+                        draft.isLockdownEnabled -> VelaRed
+                        draft.isAlwaysOn -> VelaEmerald
+                        else -> VelaMuted
+                    },
+                    title = "Системный Always-On VPN",
+                    subtitle = sysStatusText,
+                    onClick = { AlwaysOnVpnPolicy.openSystemVpnSettings(context) },
+                    trailing = {
+                        Text(
+                            text = "Открыть",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                color = VelaEmerald,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                        )
+                    },
+                )
+
+                Spacer(Modifier.height(10.dp))
+                VelaDivider()
+                Spacer(Modifier.height(10.dp))
+
+                SettingsSwitchRow(
+                    icon = Icons.Rounded.Bolt,
+                    iconTint = VelaEmerald,
+                    title = "Автозапуск после перезагрузки",
+                    subtitle = "При включённом системном Always-On Android запускает Vela сам — отдельный автозапуск не требуется",
+                    checked = draft.autoStartOnBoot,
+                    onCheckedChange = {
+                        draft = draft.copy(autoStartOnBoot = it)
+                    },
+                )
+            }
+
             // ── 4. DPI bypass / core ──────────────────────────────────────────
             SettingsSectionCard(title = "Обход DPI · Ядро") {
                 SettingsSwitchRow(
@@ -598,6 +649,7 @@ private fun SegmentedChips(
     onSelect: (Int) -> Unit,
 ) {
     val haptics = LocalHapticFeedback.current
+    val context = LocalContext.current
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -682,6 +734,7 @@ private fun TunEngineOptionCard(
     onSelect: () -> Unit,
 ) {
     val haptics = LocalHapticFeedback.current
+    val context = LocalContext.current
     val container by animateColorAsState(
         targetValue = if (selected) VelaEmerald.copy(alpha = 0.14f) else VelaSurfaceHigh,
         label = "tunEngineContainer",

@@ -87,6 +87,12 @@ object VpnRuntimeState {
     private val _isKillSwitchBlocking = MutableStateFlow(false)
     val isKillSwitchBlocking: StateFlow<Boolean> = _isKillSwitchBlocking.asStateFlow()
 
+    private val _isAlwaysOn = MutableStateFlow(false)
+    val isAlwaysOn: StateFlow<Boolean> = _isAlwaysOn.asStateFlow()
+
+    private val _isLockdownEnabled = MutableStateFlow(false)
+    val isLockdownEnabled: StateFlow<Boolean> = _isLockdownEnabled.asStateFlow()
+
     private val _logs = MutableStateFlow<List<String>>(emptyList())
     val logs: StateFlow<List<String>> = _logs.asStateFlow()
 
@@ -135,6 +141,11 @@ object VpnRuntimeState {
 
     fun setLastCrash(text: String?) {
         _lastCrashText.value = text?.takeIf { it.isNotBlank() }
+    }
+
+    fun updateSystemVpnFlags(alwaysOn: Boolean, lockdownEnabled: Boolean) {
+        _isAlwaysOn.value = alwaysOn
+        _isLockdownEnabled.value = lockdownEnabled
     }
 
     fun updateStatus(

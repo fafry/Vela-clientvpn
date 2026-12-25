@@ -4,8 +4,10 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.ServiceConnection
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -17,24 +19,31 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Build
+import android.os.Bundle
+import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import com.velavpn.client.data.db.ProxyChainDao
+import com.velavpn.client.data.db.RoutingRuleDao
+import com.velavpn.client.data.db.SubscriptionDao
+import com.velavpn.client.data.prefs.AppPrefsStore
 import com.velavpn.client.data.prefs.CoreType
 import com.velavpn.client.data.prefs.IpType
+import com.velavpn.client.data.prefs.ServerSortMode
 import com.velavpn.client.data.prefs.SplitTunnelMode
 import com.velavpn.client.data.prefs.TunnelMode
 import com.velavpn.client.data.prefs.VelaTunStackMode
 import com.velavpn.client.data.prefs.XrayTunEngine
 import com.velavpn.client.ui.MainActivity
 import com.velavpn.client.widget.WidgetVpnTrampolineActivity
-import com.v2ray.ang.service.TProxyService
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -43,7 +52,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -51,22 +59,39 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.Json
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
-class SingBoxVpnService : AppVpnService()
-class XrayVpnService : AppVpnService()
-
-open class AppVpnService : VpnService() {
+/**
+ * Single system-registered [VpnService] running in the isolated `:vpn` process.
+ *
+ * Delegates all Go proxy execution to isolated bound worker services:
+ * - [XrayWorkerService] (`:xray`) — Xray-core (`libvelatunjni.so` / `libgojni.so` + `libhev-socks5-tunnel.so`)
+ * - [SingBoxWorkerService] (`:singbox`) — sing-box (`libbox.so`)
+ *
+ * This service NEVER loads either Go runtime into `:vpn`, preventing symbol/runtime collisions
+ * while providing unified Android Always-On VPN, Lockdown mode, Kill Switch, and Auto-Failover.
+ */
+class VelaVpnService : VpnService() {
 
     @EntryPoint
     @InstallIn(SingletonComponent::class)
     interface VpnServiceEntryPoint {
         fun xrayAssetManager(): XrayAssetManager
         fun ruleSetManager(): RuleSetManager
+        fun prefsStore(): AppPrefsStore
+        fun subscriptionDao(): SubscriptionDao
+        fun proxyChainDao(): ProxyChainDao
+        fun routingRuleDao(): RoutingRuleDao
+        fun json(): Json
     }
+
+    private fun entryPoint(): VpnServiceEntryPoint =
+        EntryPointAccessors.fromApplication(applicationContext, VpnServiceEntryPoint::class.java)
 
     private val exceptionHandler = CoroutineExceptionHandler { _, throwable ->
         if (throwable is CancellationException) return@CoroutineExceptionHandler
@@ -82,18 +107,20 @@ open class AppVpnService : VpnService() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + exceptionHandler)
     private var startJob: Job? = null
     private var pauseJob: Job? = null
-    private var statsCollectorJob: Job? = null
     private var failoverWatchdogJob: Job? = null
     private val failoverMutex = Mutex()
     private val lifecycleMutex = Mutex()
     private val stateGeneration = AtomicLong(0L)
+    private val failoverSelector = AutoFailoverSelector()
+    private val cachedLargeIcon by lazy { resolveLargeIcon() }
+    private val proxyHostDnsCache = ConcurrentHashMap<String, Pair<String, Long>>()
+    private val proxyHostDnsTtlMs = 15L * 60L * 1000L
+
     @Volatile private var explicitlyPaused: Boolean = false
     @Volatile private var explicitlyStopped: Boolean = false
-    private val failoverSelector = AutoFailoverSelector()
     @Volatile private var activeFailoverContext: FailoverContextPayload? = null
     @Volatile private var activeAutoFailover: Boolean = false
     @Volatile private var activeAutoSelectMode: Boolean = false
-    private val cachedLargeIcon by lazy { resolveLargeIcon() }
     @Volatile private var activeTunnelMode: TunnelMode = TunnelMode.TUN_AND_PROXY
     @Volatile private var activeIpType: IpType = IpType.IPV4
     @Volatile private var activeSplitMode: SplitTunnelMode = SplitTunnelMode.EXCLUDE_SELECTED
@@ -108,6 +135,8 @@ open class AppVpnService : VpnService() {
     @Volatile private var activeKillSwitchEnabled: Boolean = false
     @Volatile private var activeNodeId: Long? = null
     @Volatile private var activeNodeName: String = "Vela"
+    @Volatile private var activeTunPfd: ParcelFileDescriptor? = null
+
     @Volatile private var lastConfigJson: String? = null
     @Volatile private var lastNodeId: Long? = null
     @Volatile private var lastNodeName: String = "Vela"
@@ -126,28 +155,17 @@ open class AppVpnService : VpnService() {
     @Volatile private var lastLocalProxyConfig: LocalProxyConfig = LocalProxySession.DISABLED
     @Volatile private var lastKillSwitchEnabled: Boolean = false
     @Volatile private var lastFailoverSwitchMs: Long = 0L
-    @Volatile private var activeEngine: VpnCoreEngine? = null
-    @Volatile private var xrayTunPfd: ParcelFileDescriptor? = null
+
+    @Volatile private var boundWorkerCore: CoreType? = null
+    @Volatile private var boundWorker: IVpnEngineWorker? = null
+    @Volatile private var workerConnection: ServiceConnection? = null
+    @Volatile private var workerBindDeferred: CompletableDeferred<IVpnEngineWorker>? = null
+
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var networkDebounceJob: Job? = null
     @Volatile private var lastNetworkHandle: Long = -1L
     private var wakeLockRenewJob: Job? = null
-    @Volatile
-    private var wakeLock: PowerManager.WakeLock? = null
-
-    private fun resolveXrayAssetManager(): XrayAssetManager {
-        return EntryPointAccessors.fromApplication(
-            applicationContext,
-            VpnServiceEntryPoint::class.java,
-        ).xrayAssetManager()
-    }
-
-    private fun resolveRuleSetManager(): RuleSetManager {
-        return EntryPointAccessors.fromApplication(
-            applicationContext,
-            VpnServiceEntryPoint::class.java,
-        ).ruleSetManager()
-    }
+    @Volatile private var wakeLock: PowerManager.WakeLock? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -155,10 +173,19 @@ open class AppVpnService : VpnService() {
             VpnIpcBridge.installWorkerRelay(this)
         }
         createNotificationChannel()
+        refreshSystemVpnFlags()
+    }
+
+    private fun refreshSystemVpnFlags(): Pair<Boolean, Boolean> {
+        val alwaysOn = AlwaysOnVpnPolicy.isAlwaysOnCompat(this)
+        val lockdown = AlwaysOnVpnPolicy.isLockdownEnabledCompat(this)
+        VpnRuntimeState.updateSystemVpnFlags(alwaysOn, lockdown)
+        return alwaysOn to lockdown
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         return try {
+            refreshSystemVpnFlags()
             when (intent?.action) {
                 ACTION_STOP -> {
                     lastConfigJson = null
@@ -173,120 +200,16 @@ open class AppVpnService : VpnService() {
                     resumeFromPauseOrFallback()
                     START_NOT_STICKY
                 }
+                null, VpnService.SERVICE_INTERFACE, ACTION_BOOT_START -> {
+                    handleAlwaysOnOrBootStart(intent?.action ?: "always_on_null")
+                    START_STICKY
+                }
+                ACTION_START -> {
+                    handleExplicitStart(intent)
+                    START_NOT_STICKY
+                }
                 else -> {
-                    val configJson = VpnIpcPayloadStore.readAndDelete(
-                        intent?.getStringExtra(EXTRA_CONFIG_FILE),
-                    ) ?: intent?.getStringExtra(EXTRA_CONFIG_JSON)
-                    val nodeId = intent?.getLongExtra(EXTRA_NODE_ID, -1L)?.takeIf { it > 0L }
-                    val nodeName = intent?.getStringExtra(EXTRA_NODE_NAME) ?: "Vela"
-                    val coreName = intent?.getStringExtra(EXTRA_CORE_TYPE) ?: CoreType.SING_BOX.name
-                    val coreType = runCatching { CoreType.valueOf(coreName) }.getOrDefault(CoreType.SING_BOX)
-                    val splitModeName = intent?.getStringExtra(EXTRA_SPLIT_MODE)
-                        ?: SplitTunnelMode.EXCLUDE_SELECTED.name
-                    val splitMode = runCatching { SplitTunnelMode.valueOf(splitModeName) }
-                        .getOrDefault(SplitTunnelMode.EXCLUDE_SELECTED)
-                    val splitApps = intent?.getStringArrayListExtra(EXTRA_SPLIT_PACKAGES)?.toSet()
-                        ?: emptySet()
-                    val tunnelMode = runCatching {
-                        TunnelMode.valueOf(intent?.getStringExtra(EXTRA_TUNNEL_MODE) ?: TunnelMode.TUN_AND_PROXY.name)
-                    }.getOrDefault(TunnelMode.TUN_AND_PROXY)
-                    val ipType = runCatching {
-                        IpType.valueOf(intent?.getStringExtra(EXTRA_IP_TYPE) ?: IpType.IPV4.name)
-                    }.getOrDefault(IpType.IPV4)
-                    val showSpeedInNotification = intent?.getBooleanExtra(EXTRA_SHOW_SPEED, false) ?: false
-                    val wakeLockEnabled = intent?.getBooleanExtra(EXTRA_WAKELOCK, false) ?: false
-                    val autoFailoverEnabled = intent?.getBooleanExtra(EXTRA_FAILOVER_ENABLED, false) ?: false
-                    val autoSelectMode = intent?.getBooleanExtra(EXTRA_AUTO_SELECT_MODE, false) ?: false
-                    val failoverContextJson = VpnIpcPayloadStore.readAndDelete(
-                        intent?.getStringExtra(EXTRA_FAILOVER_CONTEXT_FILE),
-                    ) ?: intent?.getStringExtra(EXTRA_FAILOVER_CONTEXT_JSON)
-                    val preservedCooldowns = VpnIpcPayloadStore.decodeCooldowns(
-                        intent?.getStringExtra(EXTRA_FAILOVER_COOLDOWNS),
-                    )
-                    val xrayTunEngine = runCatching {
-                        XrayTunEngine.valueOf(
-                            intent?.getStringExtra(EXTRA_XRAY_TUN_ENGINE) ?: XrayTunEngine.VELA_TUN.name,
-                        )
-                    }.getOrDefault(XrayTunEngine.VELA_TUN)
-                    val velaTunStack = runCatching {
-                        VelaTunStackMode.valueOf(
-                            intent?.getStringExtra(EXTRA_VELA_TUN_STACK) ?: VelaTunStackMode.GVISOR.name,
-                        )
-                    }.getOrDefault(VelaTunStackMode.GVISOR)
-                    val killSwitchEnabled = intent?.getBooleanExtra(EXTRA_KILL_SWITCH_ENABLED, false) ?: false
-                    val localProxyConfig = intent?.getStringExtra(EXTRA_LOCAL_PROXY_JSON)?.let { raw ->
-                        runCatching {
-                            kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
-                                .decodeFromString(LocalProxyConfig.serializer(), raw)
-                        }.getOrNull()
-                    } ?: LocalProxySession.DISABLED
-
-                    // Always satisfy startForeground within the 5s FGS window before any early exit.
-                    createNotificationChannel()
-                    startForegroundWithType(buildNotification(nodeName, "Подключение..."))
-
-                    if (configJson.isNullOrBlank()) {
-                        if (intent?.action == ACTION_START) {
-                            VpnRuntimeState.appendLog("Empty VPN configuration", LogSource.APP)
-                            VpnRuntimeState.updateStatus(
-                                VpnStatus.ERROR,
-                                nodeId,
-                                nodeName,
-                                coreType,
-                                "Empty VPN configuration",
-                            )
-                        } else {
-                            VpnRuntimeState.updateStatus(VpnStatus.DISCONNECTED)
-                        }
-                        stopForegroundCompat()
-                        stopSelf()
-                        return START_NOT_STICKY
-                    }
-
-                    lastConfigJson = configJson
-                    lastNodeId = nodeId
-                    lastNodeName = nodeName
-                    lastCoreType = coreType
-                    lastSplitMode = splitMode
-                    lastSplitPackages = splitApps
-                    lastTunnelMode = tunnelMode
-                    lastIpType = ipType
-                    lastShowSpeed = showSpeedInNotification
-                    lastWakeLock = wakeLockEnabled
-                    lastAutoFailover = autoFailoverEnabled
-                    lastAutoSelectMode = autoSelectMode
-                    lastFailoverContextJson = failoverContextJson
-                    lastXrayTunEngine = xrayTunEngine
-                    lastVelaTunStack = velaTunStack
-                    lastKillSwitchEnabled = killSwitchEnabled
-                    lastLocalProxyConfig = localProxyConfig
-
-                    explicitlyPaused = false
-                    explicitlyStopped = false
-                    activeNodeId = nodeId
-                    activeNodeName = nodeName
-                    activeCoreType = coreType
-
-                    startVpnTunnel(
-                        configJson = configJson,
-                        nodeId = nodeId,
-                        nodeName = nodeName,
-                        coreType = coreType,
-                        splitMode = splitMode,
-                        splitPackages = splitApps,
-                        tunnelMode = tunnelMode,
-                        ipType = ipType,
-                        showSpeedInNotification = showSpeedInNotification,
-                        wakeLockEnabled = wakeLockEnabled,
-                        autoFailoverEnabled = autoFailoverEnabled,
-                        autoSelectMode = autoSelectMode,
-                        failoverContextJson = failoverContextJson,
-                        xrayTunEngine = xrayTunEngine,
-                        velaTunStack = velaTunStack,
-                        preservedCooldowns = preservedCooldowns,
-                        killSwitchEnabled = killSwitchEnabled,
-                        localProxyConfig = localProxyConfig,
-                    )
+                    handleAlwaysOnOrBootStart(intent.action ?: "unknown")
                     START_NOT_STICKY
                 }
             }
@@ -298,6 +221,341 @@ open class AppVpnService : VpnService() {
             runCatching { stopSelf() }
             START_NOT_STICKY
         }
+    }
+
+    private fun handleExplicitStart(intent: Intent) {
+        val configJson = VpnIpcPayloadStore.readAndDelete(
+            intent.getStringExtra(EXTRA_CONFIG_FILE),
+        ) ?: intent.getStringExtra(EXTRA_CONFIG_JSON)
+        val nodeId = intent.getLongExtra(EXTRA_NODE_ID, -1L).takeIf { it > 0L }
+        val nodeName = intent.getStringExtra(EXTRA_NODE_NAME) ?: "Vela"
+        val coreName = intent.getStringExtra(EXTRA_CORE_TYPE) ?: CoreType.SING_BOX.name
+        val coreType = runCatching { CoreType.valueOf(coreName) }.getOrDefault(CoreType.SING_BOX)
+        val splitModeName = intent.getStringExtra(EXTRA_SPLIT_MODE)
+            ?: SplitTunnelMode.EXCLUDE_SELECTED.name
+        val splitMode = runCatching { SplitTunnelMode.valueOf(splitModeName) }
+            .getOrDefault(SplitTunnelMode.EXCLUDE_SELECTED)
+        val splitApps = intent.getStringArrayListExtra(EXTRA_SPLIT_PACKAGES)?.toSet()
+            ?: emptySet()
+        val tunnelMode = runCatching {
+            TunnelMode.valueOf(intent.getStringExtra(EXTRA_TUNNEL_MODE) ?: TunnelMode.TUN_AND_PROXY.name)
+        }.getOrDefault(TunnelMode.TUN_AND_PROXY)
+        val ipType = runCatching {
+            IpType.valueOf(intent.getStringExtra(EXTRA_IP_TYPE) ?: IpType.IPV4.name)
+        }.getOrDefault(IpType.IPV4)
+        val showSpeedInNotification = intent.getBooleanExtra(EXTRA_SHOW_SPEED, false)
+        val wakeLockEnabled = intent.getBooleanExtra(EXTRA_WAKELOCK, false)
+        val autoFailoverEnabled = intent.getBooleanExtra(EXTRA_FAILOVER_ENABLED, false)
+        val autoSelectMode = intent.getBooleanExtra(EXTRA_AUTO_SELECT_MODE, false)
+        val failoverContextJson = VpnIpcPayloadStore.readAndDelete(
+            intent.getStringExtra(EXTRA_FAILOVER_CONTEXT_FILE),
+        ) ?: intent.getStringExtra(EXTRA_FAILOVER_CONTEXT_JSON)
+        val preservedCooldowns = VpnIpcPayloadStore.decodeCooldowns(
+            intent.getStringExtra(EXTRA_FAILOVER_COOLDOWNS),
+        )
+        val xrayTunEngine = runCatching {
+            XrayTunEngine.valueOf(
+                intent.getStringExtra(EXTRA_XRAY_TUN_ENGINE) ?: XrayTunEngine.VELA_TUN.name,
+            )
+        }.getOrDefault(XrayTunEngine.VELA_TUN)
+        val velaTunStack = runCatching {
+            VelaTunStackMode.valueOf(
+                intent.getStringExtra(EXTRA_VELA_TUN_STACK) ?: VelaTunStackMode.GVISOR.name,
+            )
+        }.getOrDefault(VelaTunStackMode.GVISOR)
+        val killSwitchEnabled = intent.getBooleanExtra(EXTRA_KILL_SWITCH_ENABLED, false)
+        val localProxyConfig = intent.getStringExtra(EXTRA_LOCAL_PROXY_JSON)?.let { raw ->
+            runCatching {
+                Json { ignoreUnknownKeys = true }
+                    .decodeFromString(LocalProxyConfig.serializer(), raw)
+            }.getOrNull()
+        } ?: LocalProxySession.DISABLED
+
+        // Satisfy startForeground within the 5s FGS window before any early exit.
+        createNotificationChannel()
+        startForegroundWithType(buildNotification(nodeName, "Подключение..."))
+
+        if (configJson.isNullOrBlank()) {
+            VpnRuntimeState.appendLog("Empty VPN configuration", LogSource.APP)
+            VpnRuntimeState.updateStatus(
+                VpnStatus.ERROR,
+                nodeId,
+                nodeName,
+                coreType,
+                "Empty VPN configuration",
+            )
+            stopForegroundCompat()
+            stopSelf()
+            return
+        }
+
+        saveLastLaunchParams(
+            configJson = configJson,
+            nodeId = nodeId,
+            nodeName = nodeName,
+            coreType = coreType,
+            splitMode = splitMode,
+            splitPackages = splitApps,
+            tunnelMode = tunnelMode,
+            ipType = ipType,
+            showSpeedInNotification = showSpeedInNotification,
+            wakeLockEnabled = wakeLockEnabled,
+            autoFailoverEnabled = autoFailoverEnabled,
+            autoSelectMode = autoSelectMode,
+            failoverContextJson = failoverContextJson,
+            xrayTunEngine = xrayTunEngine,
+            velaTunStack = velaTunStack,
+            killSwitchEnabled = killSwitchEnabled,
+            localProxyConfig = localProxyConfig,
+        )
+
+        startVpnTunnel(
+            configJson = configJson,
+            nodeId = nodeId,
+            nodeName = nodeName,
+            coreType = coreType,
+            splitMode = splitMode,
+            splitPackages = splitApps,
+            tunnelMode = tunnelMode,
+            ipType = ipType,
+            showSpeedInNotification = showSpeedInNotification,
+            wakeLockEnabled = wakeLockEnabled,
+            autoFailoverEnabled = autoFailoverEnabled,
+            autoSelectMode = autoSelectMode,
+            failoverContextJson = failoverContextJson,
+            xrayTunEngine = xrayTunEngine,
+            velaTunStack = velaTunStack,
+            preservedCooldowns = preservedCooldowns,
+            killSwitchEnabled = killSwitchEnabled,
+            localProxyConfig = localProxyConfig,
+        )
+    }
+
+    private fun handleAlwaysOnOrBootStart(triggerReason: String) {
+        val (alwaysOn, lockdown) = refreshSystemVpnFlags()
+        createNotificationChannel()
+        startForegroundWithType(buildNotification("Vela", "Запуск VPN..."))
+
+        val unlocked = AlwaysOnVpnPolicy.isUserUnlockedCompat(this)
+        if (!unlocked) {
+            VpnRuntimeState.appendLog(
+                "Cold-start ($triggerReason) deferred: user storage locked (Direct Boot)",
+                LogSource.APP,
+            )
+            stopForegroundCompat()
+            stopSelf()
+            return
+        }
+
+        val myGen = stateGeneration.incrementAndGet()
+        explicitlyPaused = false
+        explicitlyStopped = false
+        startJob?.cancel()
+        startJob = serviceScope.launch {
+            try {
+                val ep = entryPoint()
+                val prefs = ep.prefsStore()
+                val allNodes = ep.subscriptionDao().getSubscriptionsWithNodesOnce().flatMap { it.nodes }
+                val rules = ep.routingRuleDao().getEnabledRulesOnce()
+
+                val chainId = prefs.activeChainId
+                val chain = chainId?.let { ep.proxyChainDao().findById(it) }
+                val entryNode = chain?.let { c -> allNodes.firstOrNull { it.id == c.entryNodeId } }
+                val exitNode = chain?.let { c -> allNodes.firstOrNull { it.id == c.exitNodeId } }
+                val hasValidChain = chain != null && entryNode != null && exitNode != null
+
+                val decision = AlwaysOnVpnPolicy.planColdStart(
+                    isUserUnlocked = unlocked,
+                    hasActiveChain = hasValidChain,
+                    hasAnyNode = allNodes.isNotEmpty(),
+                    isLockdownEnabled = lockdown,
+                )
+                VpnRuntimeState.appendLog(
+                    "Cold-start ($triggerReason, alwaysOn=$alwaysOn, lockdown=$lockdown) -> $decision",
+                    LogSource.APP,
+                )
+                if (myGen != stateGeneration.get()) return@launch
+
+                val prepared: PreparedVpnLaunch? = when (decision) {
+                    ColdStartDecision.DEFER_LOCKED -> {
+                        stopForegroundCompat()
+                        stopSelf()
+                        return@launch
+                    }
+                    ColdStartDecision.START_CHAIN -> {
+                        VpnLaunchHelper.prepareChainLaunch(
+                            chain = chain!!,
+                            entryNode = entryNode!!,
+                            exitNode = exitNode!!,
+                            prefsStore = prefs,
+                            xrayAssetManager = ep.xrayAssetManager(),
+                            ruleSetManager = ep.ruleSetManager(),
+                            enabledRules = rules,
+                            json = ep.json(),
+                        )
+                    }
+                    ColdStartDecision.START_NODE -> {
+                        val isAuto = prefs.autoSelectModeEnabled
+                        val node = if (isAuto) {
+                            ServerNodeListFilter.filterAndSort(
+                                nodes = allNodes,
+                                sortMode = ServerSortMode.BY_PING,
+                                hideUnreachable = false,
+                            ).firstOrNull() ?: allNodes.first()
+                        } else {
+                            val selectedId = prefs.selectedNodeId
+                            allNodes.firstOrNull { it.id == selectedId } ?: allNodes.first()
+                        }
+                        prefs.selectedNodeId = node.id
+                        VpnLaunchHelper.prepareNodeLaunch(
+                            node = node,
+                            prefsStore = prefs,
+                            xrayAssetManager = ep.xrayAssetManager(),
+                            ruleSetManager = ep.ruleSetManager(),
+                            enabledRules = rules,
+                            json = ep.json(),
+                            allCandidates = allNodes,
+                            isAutoSelectMode = isAuto,
+                            autoFailoverEnabled = prefs.autoFailoverEnabled,
+                        )
+                    }
+                    ColdStartDecision.BLACKHOLE_NO_SERVER -> {
+                        lifecycleMutex.withLock {
+                            if (myGen != stateGeneration.get()) return@launch
+                            val blackhole = establishBlackholeTun(prefs.ipType)
+                            stopWorkerOnlyLocked()
+                            if (blackhole != null) {
+                                val old = activeTunPfd
+                                activeTunPfd = blackhole
+                                runCatching { old?.close() }
+                            }
+                        }
+                        VpnRuntimeState.updateStatus(
+                            VpnStatus.RECONNECTING_BLOCKED,
+                            nodeName = "Vela",
+                            error = "Выберите сервер в Vela",
+                        )
+                        startForegroundWithType(buildSelectServerNotification(lockdownActive = true))
+                        return@launch
+                    }
+                    ColdStartDecision.NOTIFY_AND_STOP_NO_SERVER -> {
+                        VpnRuntimeState.updateStatus(VpnStatus.DISCONNECTED)
+                        val manager = getSystemService(NotificationManager::class.java)
+                        runCatching { stopForeground(STOP_FOREGROUND_DETACH) }
+                        manager?.notify(NOTIFICATION_ID, buildSelectServerNotification(lockdownActive = false))
+                        stopSelf()
+                        return@launch
+                    }
+                }
+
+                if (prepared == null || myGen != stateGeneration.get()) return@launch
+                saveLastLaunchParams(
+                    configJson = prepared.configJson,
+                    nodeId = prepared.nodeId,
+                    nodeName = prepared.nodeName,
+                    coreType = prepared.selection.core,
+                    splitMode = prepared.splitMode,
+                    splitPackages = prepared.splitPackages,
+                    tunnelMode = prepared.tunnelMode,
+                    ipType = prepared.ipType,
+                    showSpeedInNotification = prepared.showSpeedInNotification,
+                    wakeLockEnabled = prepared.wakeLockEnabled,
+                    autoFailoverEnabled = prepared.autoFailoverEnabled,
+                    autoSelectMode = prepared.isAutoSelectMode,
+                    failoverContextJson = prepared.failoverContextJson,
+                    xrayTunEngine = prepared.xrayTunEngine,
+                    velaTunStack = prepared.velaTunStackMode,
+                    killSwitchEnabled = prepared.killSwitchEnabled,
+                    localProxyConfig = prepared.localProxyConfig,
+                )
+                startVpnTunnel(
+                    configJson = prepared.configJson,
+                    nodeId = prepared.nodeId,
+                    nodeName = prepared.nodeName,
+                    coreType = prepared.selection.core,
+                    splitMode = prepared.splitMode,
+                    splitPackages = prepared.splitPackages,
+                    tunnelMode = prepared.tunnelMode,
+                    ipType = prepared.ipType,
+                    showSpeedInNotification = prepared.showSpeedInNotification,
+                    wakeLockEnabled = prepared.wakeLockEnabled,
+                    autoFailoverEnabled = prepared.autoFailoverEnabled,
+                    autoSelectMode = prepared.isAutoSelectMode,
+                    failoverContextJson = prepared.failoverContextJson,
+                    xrayTunEngine = prepared.xrayTunEngine,
+                    velaTunStack = prepared.velaTunStackMode,
+                    preservedCooldowns = emptyMap(),
+                    killSwitchEnabled = prepared.killSwitchEnabled,
+                    localProxyConfig = prepared.localProxyConfig,
+                )
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                val msg = t.message ?: t::class.java.simpleName
+                VpnRuntimeState.appendLog("Cold-start ($triggerReason) error: $msg", LogSource.APP)
+                if (lockdown) {
+                    lifecycleMutex.withLock {
+                        if (myGen == stateGeneration.get()) {
+                            val blackhole = establishBlackholeTun(IpType.IPV4)
+                            stopWorkerOnlyLocked()
+                            if (blackhole != null) {
+                                val old = activeTunPfd
+                                activeTunPfd = blackhole
+                                runCatching { old?.close() }
+                            }
+                        }
+                    }
+                    VpnRuntimeState.updateStatus(VpnStatus.RECONNECTING_BLOCKED, error = msg)
+                    runCatching { startForegroundWithType(buildKillSwitchNotification("Vela", msg)) }
+                } else {
+                    VpnRuntimeState.updateStatus(VpnStatus.ERROR, error = msg)
+                    stopForegroundCompat()
+                    stopSelf()
+                }
+            }
+        }
+    }
+
+    private fun saveLastLaunchParams(
+        configJson: String,
+        nodeId: Long?,
+        nodeName: String,
+        coreType: CoreType,
+        splitMode: SplitTunnelMode,
+        splitPackages: Set<String>,
+        tunnelMode: TunnelMode,
+        ipType: IpType,
+        showSpeedInNotification: Boolean,
+        wakeLockEnabled: Boolean,
+        autoFailoverEnabled: Boolean,
+        autoSelectMode: Boolean,
+        failoverContextJson: String?,
+        xrayTunEngine: XrayTunEngine,
+        velaTunStack: VelaTunStackMode,
+        killSwitchEnabled: Boolean,
+        localProxyConfig: LocalProxyConfig,
+    ) {
+        lastConfigJson = configJson
+        lastNodeId = nodeId
+        lastNodeName = nodeName
+        lastCoreType = coreType
+        lastSplitMode = splitMode
+        lastSplitPackages = splitPackages
+        lastTunnelMode = tunnelMode
+        lastIpType = ipType
+        lastShowSpeed = showSpeedInNotification
+        lastWakeLock = wakeLockEnabled
+        lastAutoFailover = autoFailoverEnabled
+        lastAutoSelectMode = autoSelectMode
+        lastFailoverContextJson = failoverContextJson
+        lastXrayTunEngine = xrayTunEngine
+        lastVelaTunStack = velaTunStack
+        lastKillSwitchEnabled = killSwitchEnabled
+        lastLocalProxyConfig = localProxyConfig
+        explicitlyPaused = false
+        explicitlyStopped = false
+        activeNodeId = nodeId
+        activeNodeName = nodeName
+        activeCoreType = coreType
     }
 
     private fun startVpnTunnel(
@@ -327,26 +585,29 @@ open class AppVpnService : VpnService() {
         val prevPause = pauseJob
         pauseJob = null
         prevPause?.cancel()
+
         startJob = serviceScope.launch {
             try {
                 prevPause?.join()
                 if (myGen != stateGeneration.get()) return@launch
+                val holdBlackhole = killSwitchEnabled && !explicitlyStopped && !explicitlyPaused
                 lifecycleMutex.withLock {
                     if (myGen != stateGeneration.get()) return@launch
-                    if (killSwitchEnabled && !explicitlyStopped && !explicitlyPaused) {
-                        // Hold a blocking blackhole TUN during node switch/restart so no packet escapes unencrypted.
+                    if (holdBlackhole) {
+                        // Hold a blocking blackhole TUN during core/node switch so no packet escapes unencrypted.
                         val blackhole = establishBlackholeTun(ipType)
-                        stopEngineOnlyLocked()
+                        stopWorkerOnlyLocked()
                         if (blackhole != null) {
-                            val old = xrayTunPfd
-                            xrayTunPfd = blackhole
+                            val old = activeTunPfd
+                            activeTunPfd = blackhole
                             runCatching { old?.close() }
                         }
                     } else {
-                        cleanupEngineAndTunLocked()
+                        cleanupWorkerAndTunLocked()
                     }
                 }
                 if (myGen != stateGeneration.get()) return@launch
+
                 acquireWakeLockIfEnabled(wakeLockEnabled)
                 activeTunnelMode = tunnelMode
                 activeIpType = ipType
@@ -398,12 +659,10 @@ open class AppVpnService : VpnService() {
 
                 if (myGen != stateGeneration.get()) return@launch
                 lastConfigJson = effectiveConfigJson
-
-                val tunAddress = buildTunAddress(ipType)
-
                 activeHasLocalProxy = localProxyConfig.enabled
 
-                val tunFd = if (coreType == CoreType.XRAY && !proxyOnly) {
+                var tunDupForWorker: ParcelFileDescriptor? = null
+                if (coreType == CoreType.XRAY && !proxyOnly) {
                     val pfd = establishXrayTun(splitMode, splitPackages, ipType)
                     if (pfd == null) {
                         if (myGen != stateGeneration.get()) return@launch
@@ -419,9 +678,8 @@ open class AppVpnService : VpnService() {
                         if (myGen != stateGeneration.get()) {
                             false
                         } else {
-                            // Atomically replace any previous blackhole/tunnel fd without a leak gap.
-                            val oldPfd = xrayTunPfd
-                            xrayTunPfd = pfd
+                            val oldPfd = activeTunPfd
+                            activeTunPfd = pfd
                             runCatching { oldPfd?.close() }
                             true
                         }
@@ -430,68 +688,66 @@ open class AppVpnService : VpnService() {
                         runCatching { pfd.close() }
                         return@launch
                     }
-                    pfd.fd
-                } else {
-                    -1
+                    tunDupForWorker = runCatching { pfd.dup() }.getOrNull()
+                    if (tunDupForWorker == null) {
+                        handleTunnelErrorLocked(myGen, nodeId, nodeName, coreType, "Failed to duplicate TUN fd")
+                        return@launch
+                    }
                 }
 
-                if (myGen != stateGeneration.get()) return@launch
-
-                if (coreType == CoreType.XRAY && useVelaTun) {
-                    launchXrayVelaTunWithFallback(
-                        tunFd = tunFd,
-                        effectiveConfigJson = effectiveConfigJson,
-                        nodeId = nodeId,
-                        nodeName = nodeName,
-                        proxyOnly = proxyOnly,
-                        showSpeedInNotification = showSpeedInNotification,
-                        velaTunStack = velaTunStack,
-                        tunAddress = tunAddress,
-                        ipType = ipType,
-                        myGen = myGen,
-                    )
+                if (myGen != stateGeneration.get()) {
+                    runCatching { tunDupForWorker?.close() }
                     return@launch
                 }
 
-                val engine: VpnCoreEngine = when (coreType) {
-                    CoreType.XRAY -> {
-                        val socksCfg = if (localProxyConfig.hasSocks) localProxyConfig else LocalProxySession.ensureSocksForFallback(localProxyConfig)
-                        activeLocalProxyConfig = socksCfg
-                        VpnRuntimeState.localProxyConfig = socksCfg
-                        XrayCoreEngine(
-                            context = this@AppVpnService,
-                            assetManager = resolveXrayAssetManager(),
-                            socksPort = socksCfg.socksPort,
-                            mtu = TProxyService.DEFAULT_TUN_MTU,
-                            proxyOnly = proxyOnly,
-                            ipType = ipType,
-                            socksUsername = socksCfg.username,
-                            socksPassword = socksCfg.password,
-                        )
-                    }
-                    CoreType.SING_BOX -> SingBoxCoreEngine(
-                        vpnService = this@AppVpnService,
-                        context = this@AppVpnService,
-                        splitMode = splitMode,
-                        splitPackages = splitPackages,
-                    )
+                val worker = ensureBoundWorker(coreType)
+                if (worker == null) {
+                    runCatching { tunDupForWorker?.close() }
+                    if (myGen != stateGeneration.get()) return@launch
+                    handleTunnelErrorLocked(myGen, nodeId, nodeName, coreType, "Failed to bind ${coreType.label} worker")
+                    return@launch
                 }
-                val engineStored = lifecycleMutex.withLock {
-                    if (myGen != stateGeneration.get()) {
-                        false
-                    } else {
-                        activeEngine = engine
-                        true
-                    }
+
+                val engineKind = when {
+                    coreType == CoreType.SING_BOX -> AlwaysOnVpnPolicy.ENGINE_KIND_SING_BOX
+                    useVelaTun -> AlwaysOnVpnPolicy.ENGINE_KIND_VELA_TUN
+                    else -> AlwaysOnVpnPolicy.ENGINE_KIND_XRAY_HEV
                 }
-                if (!engineStored) return@launch
 
-                attachStatsCollector(engine, nodeName, showSpeedInNotification)
+                val effectiveProxyCfg = if (coreType == CoreType.XRAY && !useVelaTun && !localProxyConfig.hasSocks) {
+                    LocalProxySession.ensureSocksForFallback(localProxyConfig).also {
+                        activeLocalProxyConfig = it
+                        VpnRuntimeState.localProxyConfig = it
+                    }
+                } else {
+                    localProxyConfig
+                }
 
-                engine.start(
-                    tunFd = tunFd,
-                    configJson = effectiveConfigJson,
-                    callbacks = buildCoreCallbacks(nodeId, nodeName, coreType, myGen = myGen),
+                val options = buildWorkerOptions(
+                    coreType = coreType,
+                    splitMode = splitMode,
+                    splitPackages = splitPackages,
+                    proxyOnly = proxyOnly,
+                    ipType = ipType,
+                    velaTunStack = velaTunStack,
+                    localProxyConfig = effectiveProxyCfg,
+                )
+
+                val inlineOrFile = packConfigForIpc(effectiveConfigJson, options)
+                val hostBridge = createHostBridge(
+                    myGen = myGen,
+                    nodeId = nodeId,
+                    nodeName = nodeName,
+                    coreType = coreType,
+                    showSpeedInNotification = showSpeedInNotification,
+                )
+
+                worker.startEngine(
+                    inlineOrFile,
+                    tunDupForWorker,
+                    engineKind,
+                    options,
+                    hostBridge,
                 )
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t
@@ -503,202 +759,260 @@ open class AppVpnService : VpnService() {
         }
     }
 
-    private fun buildTunAddress(ipType: IpType): String = when (ipType) {
-        // Use 10.0.0.1/30 (never 10.0.0.2/30!) so sing-tun System/Mixed inet4NextAddress (10.0.0.2)
-        // is a valid unicast IP instead of the /30 broadcast address (10.0.0.3).
-        // Include dummy IPv6 address in IPV4 mode to match establishXrayTun's trapped ::/0 route.
-        IpType.IPV4 -> "${TProxyService.DEFAULT_TUN_IPV4}/30,fdfe:dcba:9876::1/126"
-        IpType.IPV6 -> "fdfe:dcba:9876::1/126"
-        IpType.IPV4_IPV6 -> "${TProxyService.DEFAULT_TUN_IPV4}/30,fdfe:dcba:9876::1/126"
-    }
-
-    private fun attachStatsCollector(
-        engine: VpnCoreEngine,
-        nodeName: String,
-        showSpeedInNotification: Boolean,
-    ) {
-        statsCollectorJob?.cancel()
-        statsCollectorJob = serviceScope.launch {
-            engine.statsFlow.collectLatest { stats ->
-                VpnRuntimeState.updateTraffic(stats)
-                if (showSpeedInNotification && VpnRuntimeState.status.value == VpnStatus.CONNECTED) {
-                    runCatching {
-                        updateNotification(
-                            nodeName,
-                            "↓ ${formatRate(stats.downlinkBps)} · ↑ ${formatRate(stats.uplinkBps)}",
-                        )
-                    }
-                }
-            }
+    private fun packConfigForIpc(configJson: String, options: Bundle): String {
+        val bytes = configJson.toByteArray(Charsets.UTF_8)
+        return if (bytes.size > AlwaysOnVpnPolicy.MAX_INLINE_CONFIG_BYTES) {
+            val file = VpnIpcPayloadStore.writePayload(filesDir, "wcfg", configJson)
+            options.putString(AlwaysOnVpnPolicy.OPT_CONFIG_FILE, file.absolutePath)
+            ""
+        } else {
+            configJson
         }
     }
 
-    private fun buildCoreCallbacks(
+    private fun buildWorkerOptions(
+        coreType: CoreType,
+        splitMode: SplitTunnelMode,
+        splitPackages: Set<String>,
+        proxyOnly: Boolean,
+        ipType: IpType,
+        velaTunStack: VelaTunStackMode,
+        localProxyConfig: LocalProxyConfig,
+    ): Bundle = Bundle().apply {
+        putString(AlwaysOnVpnPolicy.OPT_SPLIT_MODE, splitMode.name)
+        putStringArrayList(AlwaysOnVpnPolicy.OPT_SPLIT_PACKAGES, ArrayList(splitPackages))
+        putBoolean(AlwaysOnVpnPolicy.OPT_PROXY_ONLY, proxyOnly)
+        putString(AlwaysOnVpnPolicy.OPT_IP_TYPE, ipType.name)
+        putInt(AlwaysOnVpnPolicy.OPT_MTU, DEFAULT_TUN_MTU)
+        putString(AlwaysOnVpnPolicy.OPT_TUN_ADDRESS, buildTunAddress(ipType))
+        putString(AlwaysOnVpnPolicy.OPT_VELA_TUN_STACK, velaTunStack.stackValue)
+        putBoolean(AlwaysOnVpnPolicy.OPT_BLOCK_IPV6, ipType == IpType.IPV4)
+        if (localProxyConfig.hasSocks) {
+            putInt(AlwaysOnVpnPolicy.OPT_SOCKS_PORT, localProxyConfig.socksPort)
+            localProxyConfig.username?.let { putString(AlwaysOnVpnPolicy.OPT_SOCKS_USERNAME, it) }
+            localProxyConfig.password?.let { putString(AlwaysOnVpnPolicy.OPT_SOCKS_PASSWORD, it) }
+        } else if (coreType == CoreType.XRAY) {
+            putInt(AlwaysOnVpnPolicy.OPT_SOCKS_PORT, 0)
+        }
+    }
+
+    private fun createHostBridge(
+        myGen: Long,
         nodeId: Long?,
         nodeName: String,
         coreType: CoreType,
-        myGen: Long,
+        showSpeedInNotification: Boolean,
         isFailoverHotSwap: Boolean = false,
-    ): CoreCallbacks = object : CoreCallbacks {
-        override fun onStarted(versionInfo: String) {
+    ): IVpnHostBridge = object : IVpnHostBridge.Stub() {
+        override fun protectSocket(socketFd: ParcelFileDescriptor?): Boolean {
+            if (socketFd == null) return false
+            return socketFd.use { pfd ->
+                protect(pfd.fd)
+            }
+        }
+
+        override fun openTun(spec: TunConfigSpec?): ParcelFileDescriptor? {
+            if (spec == null) return null
+            if (myGen != stateGeneration.get()) return null
+            val lockdown = AlwaysOnVpnPolicy.isLockdownEnabledCompat(this@VelaVpnService)
+            val pfd = PlatformInterfaceWrapper.establishFromSpec(
+                vpnService = this@VelaVpnService,
+                spec = spec,
+                isLockdownEnabled = lockdown,
+            ) ?: return null
+
+            val stored = runBlocking {
+                lifecycleMutex.withLock {
+                    if (myGen != stateGeneration.get()) {
+                        false
+                    } else {
+                        val old = activeTunPfd
+                        activeTunPfd = pfd
+                        runCatching { old?.close() }
+                        true
+                    }
+                }
+            }
+            if (!stored) {
+                runCatching { pfd.close() }
+                return null
+            }
+            // Return dup() so Binder PARCELABLE_WRITE_RETURN_VALUE closes only the dup, keeping activeTunPfd owned here.
+            return runCatching { pfd.dup() }.getOrNull()
+        }
+
+        override fun onEngineStarted(version: String?) {
             if (myGen != stateGeneration.get()) return
+            val ver = version.orEmpty().ifBlank { coreType.label }
             if (!isFailoverHotSwap) registerNetworkCallback()
             VpnRuntimeState.updateStatus(VpnStatus.CONNECTED, nodeId, nodeName, coreType)
-            VpnRuntimeState.appendLog(
-                "Connected to $nodeName via ${coreType.label} ($versionInfo)",
-                LogSource.APP,
-            )
+            VpnRuntimeState.appendLog("Connected to $nodeName via ${coreType.label} ($ver)", LogSource.APP)
             runCatching { updateNotification(nodeName, "Подключено") }
             if (!isFailoverHotSwap) startFailoverWatchdogIfNeeded()
         }
 
-        override fun onStopped(reason: String?) {
+        override fun onEngineStopped(reason: String?) {
             VpnRuntimeState.appendLog("Engine stopped: ${reason ?: "done"}", LogSource.APP)
         }
 
-        override fun onError(message: String) {
+        override fun onEngineError(message: String?) {
+            val msg = message.orEmpty().ifBlank { "Engine error" }
             if (myGen != stateGeneration.get()) {
-                VpnRuntimeState.appendLog("Ignoring stale core error (gen=$myGen): $message", LogSource.APP)
+                VpnRuntimeState.appendLog("Ignoring stale core error (gen=$myGen): $msg", LogSource.APP)
                 return
             }
-            VpnRuntimeState.appendLog("Core error: $message", LogSource.APP)
+            VpnRuntimeState.appendLog("Core error: $msg", LogSource.APP)
             serviceScope.launch {
-                handleTunnelErrorLocked(myGen, nodeId, nodeName, coreType, message)
+                handleTunnelErrorLocked(myGen, nodeId, nodeName, coreType, msg)
             }
         }
 
-        override fun onProtectSocket(fd: Int): Boolean = protect(fd)
+        override fun onEngineLog(line: String?) {
+            if (line.isNullOrBlank()) return
+            VpnRuntimeState.appendFormattedLog(line)
+            VpnRuntimeState.logRelay?.invoke(line)
+        }
+
+        override fun onTrafficStats(
+            uplinkBytes: Long,
+            downlinkBytes: Long,
+            uplinkBps: Long,
+            downlinkBps: Long,
+        ) {
+            if (myGen != stateGeneration.get()) return
+            val stats = CoreTrafficStats(
+                uplinkBytes = uplinkBytes,
+                downlinkBytes = downlinkBytes,
+                uplinkBps = uplinkBps,
+                downlinkBps = downlinkBps,
+            )
+            VpnRuntimeState.updateTraffic(stats)
+            if (showSpeedInNotification && VpnRuntimeState.status.value == VpnStatus.CONNECTED) {
+                runCatching {
+                    updateNotification(
+                        nodeName,
+                        "↓ ${formatRate(stats.downlinkBps)} · ↑ ${formatRate(stats.uplinkBps)}",
+                    )
+                }
+            }
+        }
+
+        override fun onConnectionEvent(
+            host: String?,
+            port: Int,
+            network: String?,
+            outbound: String?,
+            core: String?,
+        ) {
+            if (host.isNullOrBlank()) return
+            VpnRuntimeState.recordConnection(
+                host = host,
+                port = port,
+                network = network.orEmpty().ifBlank { "tcp" },
+                outbound = outbound.orEmpty().ifBlank { "UNKNOWN" },
+                core = core.orEmpty().ifBlank { coreType.label },
+            )
+        }
     }
 
-    private suspend fun launchXrayVelaTunWithFallback(
-        tunFd: Int,
-        effectiveConfigJson: String,
-        nodeId: Long?,
-        nodeName: String,
-        proxyOnly: Boolean,
-        showSpeedInNotification: Boolean,
-        velaTunStack: VelaTunStackMode,
-        tunAddress: String = TProxyService.DEFAULT_TUN_IPV4,
-        ipType: IpType = IpType.IPV4,
-        myGen: Long,
-        isFailoverHotSwap: Boolean = false,
-        holdingLifecycleLock: Boolean = false,
-    ) {
-        val velaEngine = VelaTunCoreEngine(
-            vpnService = this@AppVpnService,
-            assetManager = resolveXrayAssetManager(),
-            stackMode = velaTunStack.stackValue,
-            mtu = TProxyService.DEFAULT_TUN_MTU,
-            tunAddress = tunAddress,
-            blockIpv6 = ipType == IpType.IPV4,
-            onConnectionEventRelay = { net, host, port, out ->
-                VpnRuntimeState.recordConnection(host, port, net, out, core = "VelaTUN")
-            },
-        )
-        val storedVela = if (holdingLifecycleLock) {
-            if (myGen != stateGeneration.get()) {
-                false
-            } else {
-                activeEngine = velaEngine
-                true
+    private suspend fun ensureBoundWorker(coreType: CoreType): IVpnEngineWorker? {
+        lifecycleMutex.withLock {
+            val current = boundWorker
+            if (boundWorkerCore == coreType && current != null && current.asBinder().isBinderAlive) {
+                return current
             }
-        } else {
-            lifecycleMutex.withLock {
-                if (myGen != stateGeneration.get()) {
-                    false
-                } else {
-                    activeEngine = velaEngine
-                    true
+            unbindWorkerLocked()
+
+            val deferred = CompletableDeferred<IVpnEngineWorker>()
+            val workerClass = workerClassFor(coreType)
+            val conn = object : ServiceConnection {
+                override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+                    val worker = IVpnEngineWorker.Stub.asInterface(service)
+                    if (worker != null) {
+                        boundWorker = worker
+                        boundWorkerCore = coreType
+                        if (!deferred.isCompleted) deferred.complete(worker)
+                    } else if (!deferred.isCompleted) {
+                        deferred.completeExceptionally(IllegalStateException("Null worker binder for $coreType"))
+                    }
                 }
-            }
-        }
-        if (!storedVela) return
-        attachStatsCollector(velaEngine, nodeName, showSpeedInNotification)
 
-        val normalCallbacks = buildCoreCallbacks(nodeId, nodeName, CoreType.XRAY, myGen, isFailoverHotSwap)
-        var started = false
-        var startFailure: String? = null
+                override fun onServiceDisconnected(name: ComponentName?) {
+                    val wasActiveCore = boundWorkerCore == coreType
+                    boundWorker = null
+                    boundWorkerCore = null
+                    if (!deferred.isCompleted) {
+                        deferred.completeExceptionally(IllegalStateException("Worker $coreType disconnected during bind"))
+                    }
+                    if (wasActiveCore && !explicitlyStopped && !explicitlyPaused) {
+                        val gen = stateGeneration.get()
+                        VpnRuntimeState.appendLog("Worker process ${coreType.label} disconnected unexpectedly", LogSource.APP)
+                        serviceScope.launch {
+                            handleTunnelErrorLocked(
+                                myGen = gen,
+                                nodeId = activeNodeId,
+                                nodeName = activeNodeName,
+                                coreType = coreType,
+                                message = "Ядро ${coreType.label} неожиданно завершилось",
+                            )
+                        }
+                    }
+                }
 
-        val guardCallbacks = object : CoreCallbacks {
-            override fun onStarted(versionInfo: String) {
-                started = true
-                normalCallbacks.onStarted(versionInfo)
-            }
-
-            override fun onStopped(reason: String?) {
-                normalCallbacks.onStopped(reason)
-            }
-
-            override fun onError(message: String) {
-                if (!started) {
-                    startFailure = message
-                } else {
-                    normalCallbacks.onError(message)
+                override fun onBindingDied(name: ComponentName?) {
+                    onServiceDisconnected(name)
                 }
             }
 
-            override fun onProtectSocket(fd: Int): Boolean = normalCallbacks.onProtectSocket(fd)
-        }
-
-        velaEngine.start(tunFd = tunFd, configJson = effectiveConfigJson, callbacks = guardCallbacks)
-        if (started || myGen != stateGeneration.get()) return
-
-        val reason = startFailure ?: "VelaTUN failed to start"
-        VpnRuntimeState.appendLog(
-            "Vela TUN fallback triggered ($reason); switching to hev-socks5-tunnel",
-            LogSource.APP,
-        )
-        statsCollectorJob?.cancel()
-        statsCollectorJob = null
-        runCatching { velaEngine.stop() }
-        if (myGen != stateGeneration.get()) return
-
-        val fallbackProxyCfg = LocalProxySession.ensureSocksForFallback(activeLocalProxyConfig)
-        val fallbackConfig = XrayConfigBuilder.ensureSocksInboundForFallback(
-            configJson = effectiveConfigJson,
-            socksPort = fallbackProxyCfg.socksPort,
-            socksUsername = fallbackProxyCfg.username,
-            socksPassword = fallbackProxyCfg.password,
-        )
-        activeLocalProxyConfig = fallbackProxyCfg
-        VpnRuntimeState.localProxyConfig = fallbackProxyCfg
-        activeHasLocalProxy = true
-        lastConfigJson = fallbackConfig
-
-        val fallbackEngine = XrayCoreEngine(
-            context = this@AppVpnService,
-            assetManager = resolveXrayAssetManager(),
-            socksPort = fallbackProxyCfg.socksPort,
-            mtu = TProxyService.DEFAULT_TUN_MTU,
-            proxyOnly = proxyOnly,
-            ipType = ipType,
-            socksUsername = fallbackProxyCfg.username,
-            socksPassword = fallbackProxyCfg.password,
-        )
-        val storedFallback = if (holdingLifecycleLock) {
-            if (myGen != stateGeneration.get()) {
-                false
-            } else {
-                activeEngine = fallbackEngine
-                true
+            workerConnection = conn
+            workerBindDeferred = deferred
+            val intent = Intent(this@VelaVpnService, workerClass)
+            val ok = runCatching {
+                bindService(intent, conn, Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT)
+            }.getOrDefault(false)
+            if (!ok) {
+                unbindWorkerLocked()
+                return null
             }
-        } else {
-            lifecycleMutex.withLock {
-                if (myGen != stateGeneration.get()) {
-                    false
-                } else {
-                    activeEngine = fallbackEngine
-                    true
+
+            return withTimeoutOrNull(5_000L) {
+                runCatching { deferred.await() }.getOrNull()
+            }.also { result ->
+                workerBindDeferred = null
+                if (result == null) {
+                    unbindWorkerLocked()
                 }
             }
         }
-        if (!storedFallback) return
-        attachStatsCollector(fallbackEngine, nodeName, showSpeedInNotification)
-        fallbackEngine.start(tunFd = tunFd, configJson = fallbackConfig, callbacks = normalCallbacks)
     }
 
-    private val proxyHostDnsCache = java.util.concurrent.ConcurrentHashMap<String, Pair<String, Long>>()
-    private val proxyHostDnsTtlMs = 15L * 60L * 1000L
+    private fun stopWorkerOnlyLocked() {
+        failoverWatchdogJob?.cancel()
+        failoverWatchdogJob = null
+        unregisterNetworkCallback()
+        val worker = boundWorker
+        if (worker != null) {
+            runCatching { worker.stopEngine() }
+        }
+    }
+
+    private fun unbindWorkerLocked() {
+        workerBindDeferred?.cancel()
+        workerBindDeferred = null
+        val conn = workerConnection
+        workerConnection = null
+        boundWorker = null
+        boundWorkerCore = null
+        if (conn != null) {
+            runCatching { unbindService(conn) }
+        }
+    }
+
+    private fun buildTunAddress(ipType: IpType): String = when (ipType) {
+        IpType.IPV4 -> "$DEFAULT_TUN_IPV4/30,$DEFAULT_TUN_IPV6/126"
+        IpType.IPV6 -> "$DEFAULT_TUN_IPV6/126"
+        IpType.IPV4_IPV6 -> "$DEFAULT_TUN_IPV4/30,$DEFAULT_TUN_IPV6/126"
+    }
 
     private fun resolveProxyHostIpv4(host: String): String? {
         val trimmed = host.trim()
@@ -737,78 +1051,81 @@ open class AppVpnService : VpnService() {
         splitPackages: Set<String>,
         ipType: IpType = IpType.IPV4,
     ): ParcelFileDescriptor? {
-        val builder = Builder()
-            .setSession("Vela-Xray")
-            .setMtu(TProxyService.DEFAULT_TUN_MTU)
-            .setUnderlyingNetworks(null)
-
-        when (ipType) {
-            IpType.IPV4 -> {
-                builder.addDnsServer("1.1.1.1")
-                builder.addDnsServer("8.8.8.8")
-                builder.addAddress(TProxyService.DEFAULT_TUN_IPV4, 30)
-                builder.addRoute("0.0.0.0", 0)
-                // Trap IPv6 into TUN so Android cannot leak IPv6 past the VPN; VelaTUN/Xray immediately rejects ::/0.
-                builder.addAddress("fdfe:dcba:9876::1", 126)
-                builder.addRoute("::", 0)
-            }
-            IpType.IPV4_IPV6 -> {
-                builder.addDnsServer("1.1.1.1")
-                builder.addDnsServer("8.8.8.8")
-                builder.addDnsServer("2606:4700:4700::1111")
-                builder.addDnsServer("2001:4860:4860::8888")
-                builder.addAddress(TProxyService.DEFAULT_TUN_IPV4, 30)
-                builder.addAddress("fdfe:dcba:9876::1", 126)
-                builder.addRoute("0.0.0.0", 0)
-                builder.addRoute("::", 0)
-            }
-            IpType.IPV6 -> {
-                builder.addDnsServer("2606:4700:4700::1111")
-                builder.addDnsServer("2001:4860:4860::8888")
-                builder.addAddress("fdfe:dcba:9876::1", 126)
-                builder.addRoute("::", 0)
-            }
+        val lockdown = AlwaysOnVpnPolicy.isLockdownEnabledCompat(this)
+        val spec = when (ipType) {
+            IpType.IPV4 -> TunConfigSpec(
+                sessionName = "Vela-Xray",
+                mtu = DEFAULT_TUN_MTU,
+                autoRoute = true,
+                inet4Addresses = listOf("$DEFAULT_TUN_IPV4/30"),
+                inet4Routes = listOf("0.0.0.0/0"),
+                dnsServers = listOf("1.1.1.1", "8.8.8.8"),
+                splitMode = splitMode.name,
+                splitPackages = splitPackages.toList(),
+                blockIpv6InIpv4Mode = true,
+            )
+            IpType.IPV4_IPV6 -> TunConfigSpec(
+                sessionName = "Vela-Xray",
+                mtu = DEFAULT_TUN_MTU,
+                autoRoute = true,
+                inet4Addresses = listOf("$DEFAULT_TUN_IPV4/30"),
+                inet6Addresses = listOf("$DEFAULT_TUN_IPV6/126"),
+                inet4Routes = listOf("0.0.0.0/0"),
+                inet6Routes = listOf("::/0"),
+                dnsServers = listOf("1.1.1.1", "8.8.8.8", "2606:4700:4700::1111", "2001:4860:4860::8888"),
+                splitMode = splitMode.name,
+                splitPackages = splitPackages.toList(),
+                blockIpv6InIpv4Mode = false,
+            )
+            IpType.IPV6 -> TunConfigSpec(
+                sessionName = "Vela-Xray",
+                mtu = DEFAULT_TUN_MTU,
+                autoRoute = true,
+                inet6Addresses = listOf("$DEFAULT_TUN_IPV6/126"),
+                inet6Routes = listOf("::/0"),
+                dnsServers = listOf("2606:4700:4700::1111", "2001:4860:4860::8888"),
+                splitMode = splitMode.name,
+                splitPackages = splitPackages.toList(),
+                blockIpv6InIpv4Mode = false,
+            )
         }
+        return PlatformInterfaceWrapper.establishFromSpec(
+            vpnService = this,
+            spec = spec,
+            isLockdownEnabled = lockdown,
+        )
+    }
 
+    private fun establishBlackholeTun(ipType: IpType): ParcelFileDescriptor? = runCatching {
+        val lockdown = AlwaysOnVpnPolicy.isLockdownEnabledCompat(this)
+        val builder = Builder()
+            .setSession("Vela-KillSwitch")
+            .setMtu(DEFAULT_TUN_MTU)
+            .setUnderlyingNetworks(null)
+            .addAddress(DEFAULT_TUN_IPV4, 30)
+            .addRoute("0.0.0.0", 0)
+            .addAddress(DEFAULT_TUN_IPV6, 126)
+            .addRoute("::", 0)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             builder.setMetered(false)
         }
-
-        val cleanPackages = splitPackages.filter { it.isNotBlank() && it != packageName }.toSet()
-        var allowedApplied = false
-        if (splitMode == SplitTunnelMode.INCLUDE_ONLY_SELECTED && cleanPackages.isNotEmpty()) {
-            var addedCount = 0
-            for (pkg in cleanPackages) {
-                if (runCatching { builder.addAllowedApplication(pkg) }.isSuccess) {
-                    addedCount++
-                }
-            }
-            allowedApplied = addedCount > 0
-            if (!allowedApplied) {
-                VpnRuntimeState.appendLog(
-                    "SplitTunnelMode.INCLUDE_ONLY_SELECTED: none of ${cleanPackages.size} selected apps installed; falling back to excluding Vela only",
-                    LogSource.APP,
-                )
-            }
-        } else if (splitMode == SplitTunnelMode.INCLUDE_ONLY_SELECTED) {
+        AlwaysOnVpnPolicy.applyDisallowedPackageSafely(
+            builder = builder,
+            packageName = packageName,
+            isLockdownEnabled = lockdown,
+            log = { msg -> VpnRuntimeState.appendLog(msg, LogSource.APP) },
+        )
+        val pfd = builder.establish()
+        if (pfd != null) {
             VpnRuntimeState.appendLog(
-                "SplitTunnelMode.INCLUDE_ONLY_SELECTED has no selected apps; falling back to excluding Vela only",
+                "Kill Switch blackhole TUN active (fd=${pfd.fd}, ipType=$ipType, lockdown=$lockdown)",
                 LogSource.APP,
             )
         }
-        if (!allowedApplied) {
-            // Mandatory exclusion of our own app so Xray outbound sockets never loop into TUN.
-            runCatching { builder.addDisallowedApplication(packageName) }
-            if (splitMode != SplitTunnelMode.INCLUDE_ONLY_SELECTED) {
-                for (pkg in cleanPackages) {
-                    runCatching { builder.addDisallowedApplication(pkg) }
-                }
-            }
-        }
-        return runCatching { builder.establish() }.onFailure { err ->
-            VpnRuntimeState.appendLog("VpnService.Builder.establish error: ${err.message}", LogSource.APP)
-        }.getOrNull()
-    }
+        pfd
+    }.onFailure { err ->
+        VpnRuntimeState.appendLog("Kill Switch blackhole TUN failed: ${err.message}", LogSource.APP)
+    }.getOrNull()
 
     private fun registerNetworkCallback() {
         val cm = getSystemService(CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
@@ -852,7 +1169,7 @@ open class AppVpnService : VpnService() {
                 networkDebounceJob?.cancel()
                 networkDebounceJob = serviceScope.launch {
                     delay(600L)
-                    runCatching { activeEngine?.onNetworkChanged() }
+                    runCatching { boundWorker?.resetNetwork() }
                     if (activeAutoFailover &&
                         System.currentTimeMillis() - lastFailoverSwitchMs > 3_500L &&
                         VpnRuntimeState.status.value == VpnStatus.CONNECTED
@@ -969,14 +1286,18 @@ open class AppVpnService : VpnService() {
             if (!activeAutoFailover || VpnRuntimeState.status.value != VpnStatus.CONNECTED) return
             val ctx = activeFailoverContext ?: return
             val probeOk = if (activeCoreType == CoreType.XRAY &&
-                activeEngine is VelaTunCoreEngine &&
+                activeXrayTunEngine == XrayTunEngine.VELA_TUN &&
                 !activeHasLocalProxy &&
                 !lastConfigJson.isNullOrBlank()
             ) {
-                (activeEngine as VelaTunCoreEngine).measureDelay(
-                    lastConfigJson!!,
-                    "https://www.gstatic.com/generate_204",
-                ) > 0L
+                val worker = boundWorker
+                if (worker != null) {
+                    runCatching {
+                        worker.measureDelay(lastConfigJson, "https://www.gstatic.com/generate_204") > 0L
+                    }.getOrDefault(false)
+                } else {
+                    false
+                }
             } else {
                 FailoverRuntimeHelper.probeThroughLocalProxy(activeTunnelMode, timeoutMs = 4000)
             }
@@ -1000,161 +1321,100 @@ open class AppVpnService : VpnService() {
                 "Auto-Failover switching $activeNodeName -> ${candidate.name} ($reason)",
                 LogSource.APP,
             )
+            val ep = entryPoint()
             val (nextCore, nextRawConfig) = runCatching {
                 FailoverRuntimeHelper.buildConfigForCandidate(
                     candidate = candidate,
                     ctx = ctx,
-                    xrayAssetManager = resolveXrayAssetManager(),
-                    ruleSetManager = resolveRuleSetManager(),
+                    xrayAssetManager = ep.xrayAssetManager(),
+                    ruleSetManager = ep.ruleSetManager(),
                 )
             }.getOrNull() ?: return
 
             val displayName = if (ctx.isAutoSelectMode) "🚀 Авто | ${candidate.name}" else candidate.name
+            val activeCooldowns = failoverSelector.exportCooldowns()
             val canHotSwapXray = nextCore == CoreType.XRAY &&
                 activeCoreType == CoreType.XRAY &&
-                xrayTunPfd != null &&
-                activeTunnelMode != TunnelMode.PROXY_ONLY
+                activeTunPfd != null &&
+                activeTunnelMode != TunnelMode.PROXY_ONLY &&
+                boundWorker != null
 
             if (canHotSwapXray) {
                 val expectedGen = stateGeneration.get()
-                // Pre-resolve DNS before locking lifecycleMutex so ACTION_STOP/PAUSE isn't blocked.
                 val effectiveConfig = XrayConfigBuilder.extractProxyHost(nextRawConfig)
                     ?.let { host -> resolveProxyHostIpv4(host)?.let { host to it } }
                     ?.let { (h, ip) -> XrayConfigBuilder.injectPreResolvedHosts(nextRawConfig, mapOf(h to ip)) }
                     ?: nextRawConfig
+                val hotGen = stateGeneration.incrementAndGet()
+                val tunDup = lifecycleMutex.withLock {
+                    if (expectedGen + 1 != hotGen || !activeAutoFailover) return
+                    val pfd = activeTunPfd ?: return
+                    runCatching { pfd.dup() }.getOrNull()
+                } ?: return
+                val worker = boundWorker ?: run {
+                    runCatching { tunDup.close() }
+                    return
+                }
 
-                lifecycleMutex.withLock {
-                    if (expectedGen != stateGeneration.get() || !activeAutoFailover) return
-                    val pfd = xrayTunPfd ?: return
-                    val hotGen = stateGeneration.incrementAndGet()
+                activeNodeId = candidate.id
+                activeNodeName = displayName
+                lastConfigJson = effectiveConfig
+                lastNodeId = candidate.id
+                lastNodeName = displayName
 
-                    statsCollectorJob?.cancel()
-                    statsCollectorJob = null
-                    runCatching { activeEngine?.stop() }
-
-                    activeNodeId = candidate.id
-                    activeNodeName = displayName
-                    lastConfigJson = effectiveConfig
-                    lastNodeId = candidate.id
-                    lastNodeName = displayName
-                    activeHasLocalProxy = activeXrayTunEngine != XrayTunEngine.VELA_TUN ||
-                        effectiveConfig.contains("\"socks-in\"")
-
-                    if (activeXrayTunEngine == XrayTunEngine.VELA_TUN) {
-                        launchXrayVelaTunWithFallback(
-                            tunFd = pfd.fd,
-                            effectiveConfigJson = effectiveConfig,
-                            nodeId = candidate.id,
-                            nodeName = displayName,
-                            proxyOnly = false,
-                            showSpeedInNotification = activeShowSpeed,
-                            velaTunStack = activeVelaTunStack,
-                            tunAddress = buildTunAddress(activeIpType),
-                            ipType = activeIpType,
-                            myGen = hotGen,
-                            isFailoverHotSwap = true,
-                            holdingLifecycleLock = true,
-                        )
-                    } else {
-                        val hotProxyCfg = LocalProxySession.ensureSocksForFallback(activeLocalProxyConfig)
-                        activeLocalProxyConfig = hotProxyCfg
-                        VpnRuntimeState.localProxyConfig = hotProxyCfg
-                        val newEngine = XrayCoreEngine(
-                            context = this@AppVpnService,
-                            assetManager = resolveXrayAssetManager(),
-                            socksPort = hotProxyCfg.socksPort,
-                            mtu = TProxyService.DEFAULT_TUN_MTU,
-                            proxyOnly = false,
-                            ipType = activeIpType,
-                            socksUsername = hotProxyCfg.username,
-                            socksPassword = hotProxyCfg.password,
-                        )
-                        activeEngine = newEngine
-                        attachStatsCollector(newEngine, displayName, activeShowSpeed)
-                        newEngine.start(
-                            tunFd = pfd.fd,
-                            configJson = effectiveConfig,
-                            callbacks = buildCoreCallbacks(
-                                candidate.id,
-                                displayName,
-                                CoreType.XRAY,
-                                myGen = hotGen,
-                                isFailoverHotSwap = true,
-                            ),
-                        )
-                    }
+                val engineKind = if (activeXrayTunEngine == XrayTunEngine.VELA_TUN) {
+                    AlwaysOnVpnPolicy.ENGINE_KIND_VELA_TUN
+                } else {
+                    AlwaysOnVpnPolicy.ENGINE_KIND_XRAY_HEV
+                }
+                val options = buildWorkerOptions(
+                    coreType = CoreType.XRAY,
+                    splitMode = activeSplitMode,
+                    splitPackages = activeSplitPackages,
+                    proxyOnly = false,
+                    ipType = activeIpType,
+                    velaTunStack = activeVelaTunStack,
+                    localProxyConfig = activeLocalProxyConfig,
+                )
+                val inlineOrFile = packConfigForIpc(effectiveConfig, options)
+                val hostBridge = createHostBridge(
+                    myGen = hotGen,
+                    nodeId = candidate.id,
+                    nodeName = displayName,
+                    coreType = CoreType.XRAY,
+                    showSpeedInNotification = activeShowSpeed,
+                    isFailoverHotSwap = true,
+                )
+                runCatching {
+                    worker.stopEngine()
+                    worker.startEngine(inlineOrFile, tunDup, engineKind, options, hostBridge)
+                }.onFailure { err ->
+                    runCatching { tunDup.close() }
+                    VpnRuntimeState.appendLog("Auto-Failover hot-swap error: ${err.message}", LogSource.APP)
                 }
             } else {
-                val activeCooldowns = failoverSelector.exportCooldowns()
-                runCatching {
-                    startService(
-                        context = this@AppVpnService,
-                        coreType = nextCore,
-                        configJson = nextRawConfig,
-                        nodeId = candidate.id,
-                        nodeName = displayName,
-                        splitMode = activeSplitMode,
-                        splitPackages = activeSplitPackages,
-                        tunnelMode = activeTunnelMode,
-                        ipType = activeIpType,
-                        showSpeedInNotification = activeShowSpeed,
-                        wakeLockEnabled = activeWakeLock,
-                        autoFailoverEnabled = true,
-                        isAutoSelectMode = ctx.isAutoSelectMode,
-                        failoverContextJson = FailoverRuntimeHelper.encodeContext(ctx),
-                        xrayTunEngine = activeXrayTunEngine,
-                        velaTunStackMode = activeVelaTunStack,
-                        failoverCooldowns = activeCooldowns,
-                        localProxyConfig = activeLocalProxyConfig,
-                        killSwitchEnabled = activeKillSwitchEnabled,
-                    )
-                }.onFailure { err ->
-                    VpnRuntimeState.appendLog(
-                        "Auto-Failover background FGS blocked: ${err.message}",
-                        LogSource.APP,
-                    )
-                }
+                startVpnTunnel(
+                    configJson = nextRawConfig,
+                    nodeId = candidate.id,
+                    nodeName = displayName,
+                    coreType = nextCore,
+                    splitMode = activeSplitMode,
+                    splitPackages = activeSplitPackages,
+                    tunnelMode = activeTunnelMode,
+                    ipType = activeIpType,
+                    showSpeedInNotification = activeShowSpeed,
+                    wakeLockEnabled = activeWakeLock,
+                    autoFailoverEnabled = true,
+                    autoSelectMode = ctx.isAutoSelectMode,
+                    failoverContextJson = FailoverRuntimeHelper.encodeContext(ctx),
+                    xrayTunEngine = activeXrayTunEngine,
+                    velaTunStack = activeVelaTunStack,
+                    preservedCooldowns = activeCooldowns,
+                    killSwitchEnabled = activeKillSwitchEnabled,
+                    localProxyConfig = activeLocalProxyConfig,
+                )
             }
         }
-    }
-
-    /**
-     * Establishes a blocking blackhole TUN interface capturing all IPv4/IPv6 traffic
-     * (`0.0.0.0/0` and `::/0`) without forwarding packets.
-     *
-     * Vela's own package is excluded via `addDisallowedApplication(packageName)` so
-     * reconnect / Auto-Failover attempts can still reach proxy servers.
-     */
-    private fun establishBlackholeTun(ipType: IpType): ParcelFileDescriptor? = runCatching {
-        val builder = Builder()
-            .setSession("Vela-KillSwitch")
-            .setMtu(TProxyService.DEFAULT_TUN_MTU)
-            .setUnderlyingNetworks(null)
-            .addAddress(TProxyService.DEFAULT_TUN_IPV4, 30)
-            .addRoute("0.0.0.0", 0)
-            .addAddress("fdfe:dcba:9876::1", 126)
-            .addRoute("::", 0)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            builder.setMetered(false)
-        }
-        runCatching { builder.addDisallowedApplication(packageName) }
-        val pfd = builder.establish()
-        if (pfd != null) {
-            VpnRuntimeState.appendLog("Kill Switch blackhole TUN active (fd=${pfd.fd}, ipType=$ipType)", LogSource.APP)
-        }
-        pfd
-    }.onFailure { err ->
-        VpnRuntimeState.appendLog("Kill Switch blackhole TUN failed: ${err.message}", LogSource.APP)
-    }.getOrNull()
-
-    private suspend fun stopEngineOnlyLocked() {
-        failoverWatchdogJob?.cancel()
-        failoverWatchdogJob = null
-        unregisterNetworkCallback()
-        statsCollectorJob?.cancel()
-        statsCollectorJob = null
-        runCatching { activeEngine?.stop() }
-        activeEngine = null
     }
 
     private suspend fun handleTunnelErrorLocked(
@@ -1165,7 +1425,7 @@ open class AppVpnService : VpnService() {
         message: String,
     ) {
         val nextStatus = KillSwitchPolicy.nextStatusOnError(
-            killSwitchEnabled = activeKillSwitchEnabled,
+            killSwitchEnabled = activeKillSwitchEnabled || AlwaysOnVpnPolicy.isLockdownEnabledCompat(this),
             explicitlyStopped = explicitlyStopped,
             explicitlyPaused = explicitlyPaused,
         )
@@ -1173,10 +1433,11 @@ open class AppVpnService : VpnService() {
             lifecycleMutex.withLock {
                 if (myGen != stateGeneration.get()) return
                 val blackhole = establishBlackholeTun(activeIpType)
-                stopEngineOnlyLocked()
+                stopWorkerOnlyLocked()
+                unbindWorkerLocked()
                 if (blackhole != null) {
-                    val old = xrayTunPfd
-                    xrayTunPfd = blackhole
+                    val old = activeTunPfd
+                    activeTunPfd = blackhole
                     runCatching { old?.close() }
                 }
             }
@@ -1190,7 +1451,7 @@ open class AppVpnService : VpnService() {
         }
         VpnRuntimeState.updateStatus(VpnStatus.ERROR, nodeId, nodeName, coreType, message)
         lifecycleMutex.withLock {
-            if (myGen == stateGeneration.get()) cleanupEngineAndTunLocked()
+            if (myGen == stateGeneration.get()) cleanupWorkerAndTunLocked()
         }
         if (myGen == stateGeneration.get()) {
             stopForegroundCompat()
@@ -1198,20 +1459,17 @@ open class AppVpnService : VpnService() {
         }
     }
 
-    private suspend fun cleanupEngineAndTun() {
-        lifecycleMutex.withLock { cleanupEngineAndTunLocked() }
-    }
-
-    private suspend fun cleanupEngineAndTunLocked() {
-        stopEngineOnlyLocked()
-        // Strict lifecycle order: stop core/tun2socks BEFORE closing ParcelFileDescriptor
-        runCatching { xrayTunPfd?.close() }
-        xrayTunPfd = null
+    private suspend fun cleanupWorkerAndTunLocked() {
+        stopWorkerOnlyLocked()
+        unbindWorkerLocked()
+        // Strict lifecycle order: stop worker core/tun2socks BEFORE closing host ParcelFileDescriptor
+        runCatching { activeTunPfd?.close() }
+        activeTunPfd = null
         releaseWakeLock()
     }
 
     private fun pauseVpnTunnel() {
-        if (activeEngine == null && lastConfigJson == null && xrayTunPfd == null) {
+        if (boundWorker == null && lastConfigJson == null && activeTunPfd == null) {
             VpnRuntimeState.appendLog("Ignoring ACTION_PAUSE on inactive service", LogSource.APP)
             stopForegroundCompat()
             stopSelf()
@@ -1238,7 +1496,7 @@ open class AppVpnService : VpnService() {
                 if (myGen != stateGeneration.get()) return@launch
                 lifecycleMutex.withLock {
                     if (myGen != stateGeneration.get()) return@launch
-                    cleanupEngineAndTunLocked()
+                    cleanupWorkerAndTunLocked()
                 }
                 if (myGen != stateGeneration.get()) return@launch
                 VpnRuntimeState.appendLog("VPN paused", LogSource.APP)
@@ -1337,7 +1595,7 @@ open class AppVpnService : VpnService() {
                 if (myGen != stateGeneration.get()) return@launch
                 lifecycleMutex.withLock {
                     if (myGen != stateGeneration.get()) return@launch
-                    cleanupEngineAndTunLocked()
+                    cleanupWorkerAndTunLocked()
                 }
                 if (myGen != stateGeneration.get()) return@launch
                 VpnRuntimeState.appendLog("Disconnected cleanly", LogSource.APP)
@@ -1366,7 +1624,6 @@ open class AppVpnService : VpnService() {
         startJob?.cancel()
         pauseJob?.cancel()
         pauseJob = null
-        statsCollectorJob?.cancel()
         failoverWatchdogJob?.cancel()
         unregisterNetworkCallback()
         releaseWakeLock()
@@ -1374,10 +1631,10 @@ open class AppVpnService : VpnService() {
             runBlocking {
                 withTimeoutOrNull(1_500L) {
                     withContext(Dispatchers.IO) {
-                        runCatching { activeEngine?.stop() }
-                        activeEngine = null
-                        runCatching { xrayTunPfd?.close() }
-                        xrayTunPfd = null
+                        runCatching { boundWorker?.stopEngine() }
+                        unbindWorkerLocked()
+                        runCatching { activeTunPfd?.close() }
+                        activeTunPfd = null
                     }
                 }
             }
@@ -1459,26 +1716,20 @@ open class AppVpnService : VpnService() {
     }
 
     private fun buildNotification(nodeName: String, statusLine: String): Notification {
-        val pauseIntent = Intent(this, this::class.java).apply {
-            action = ACTION_PAUSE
-        }
+        val pauseIntent = Intent(this, VelaVpnService::class.java).apply { action = ACTION_PAUSE }
         val pausePending = PendingIntent.getService(
             this,
             3,
             pauseIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-
-        val disconnectIntent = Intent(this, this::class.java).apply {
-            action = ACTION_STOP
-        }
+        val disconnectIntent = Intent(this, VelaVpnService::class.java).apply { action = ACTION_STOP }
         val disconnectPending = PendingIntent.getService(
             this,
             1,
             disconnectIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(com.velavpn.client.R.drawable.ic_vela_notification)
             .setLargeIcon(cachedLargeIcon)
@@ -1493,9 +1744,7 @@ open class AppVpnService : VpnService() {
     }
 
     private fun buildKillSwitchNotification(nodeName: String, errorText: String): Notification {
-        val disconnectIntent = Intent(this, this::class.java).apply {
-            action = ACTION_STOP
-        }
+        val disconnectIntent = Intent(this, VelaVpnService::class.java).apply { action = ACTION_STOP }
         val disconnectPending = PendingIntent.getService(
             this,
             1,
@@ -1514,8 +1763,35 @@ open class AppVpnService : VpnService() {
             .build()
     }
 
+    private fun buildSelectServerNotification(lockdownActive: Boolean): Notification {
+        val text = if (lockdownActive) {
+            "Lockdown активен: трафик заблокирован до выбора сервера"
+        } else {
+            "Нажмите, чтобы выбрать сервер и подключиться"
+        }
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(com.velavpn.client.R.drawable.ic_vela_notification)
+            .setLargeIcon(cachedLargeIcon)
+            .setContentTitle("Выберите сервер в Vela")
+            .setContentText(text)
+            .setOngoing(lockdownActive)
+            .setAutoCancel(!lockdownActive)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(buildContentPendingIntent())
+        if (lockdownActive) {
+            val disconnectIntent = Intent(this, VelaVpnService::class.java).apply { action = ACTION_STOP }
+            val disconnectPending = PendingIntent.getService(
+                this,
+                1,
+                disconnectIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            builder.addAction(0, "Отключить", disconnectPending)
+        }
+        return builder.build()
+    }
+
     private fun buildPausedNotification(nodeName: String): Notification {
-        // Launch trampoline activity so resume never hits Android 10-15 FGS/BAL restrictions after process death.
         val resumeIntent = Intent(this, WidgetVpnTrampolineActivity::class.java).apply {
             action = ACTION_RESUME
             putExtra(EXTRA_CORE_TYPE, activeCoreType.name)
@@ -1527,7 +1803,6 @@ open class AppVpnService : VpnService() {
             resumeIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-
         val disconnectIntent = Intent(this, VpnNotificationActionReceiver::class.java).apply {
             action = VpnNotificationActionReceiver.ACTION_DISCONNECT_FROM_NOTIFICATION
         }
@@ -1537,7 +1812,6 @@ open class AppVpnService : VpnService() {
             disconnectIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(com.velavpn.client.R.drawable.ic_vela_notification)
             .setLargeIcon(cachedLargeIcon)
@@ -1554,6 +1828,7 @@ open class AppVpnService : VpnService() {
 
     companion object {
         const val ACTION_START = "com.velavpn.client.action.START_VPN"
+        const val ACTION_BOOT_START = "com.velavpn.client.action.BOOT_START_VPN"
         const val ACTION_START_FROM_DB = "com.velavpn.client.action.START_FROM_DB"
         const val ACTION_STOP = "com.velavpn.client.action.STOP_VPN"
         const val ACTION_PAUSE = "com.velavpn.client.action.PAUSE_VPN"
@@ -1579,13 +1854,17 @@ open class AppVpnService : VpnService() {
         const val EXTRA_VELA_TUN_STACK = "extra_vela_tun_stack"
         const val EXTRA_KILL_SWITCH_ENABLED = "extra_kill_switch_enabled"
         const val EXTRA_LOCAL_PROXY_JSON = "extra_local_proxy_json"
+
+        const val DEFAULT_TUN_MTU = 1400
+        const val DEFAULT_TUN_IPV4 = "10.0.0.1"
+        const val DEFAULT_TUN_IPV6 = "fdfe:dcba:9876::1"
         private const val CHANNEL_ID = "vela_vpn_tunnel"
         const val NOTIFICATION_ID = 2001
         private val IPV4_LITERAL_REGEX = Regex("^\\d{1,3}(\\.\\d{1,3}){3}$")
 
-        fun serviceClassFor(coreType: CoreType): Class<out AppVpnService> = when (coreType) {
-            CoreType.SING_BOX -> SingBoxVpnService::class.java
-            CoreType.XRAY -> XrayVpnService::class.java
+        fun workerClassFor(coreType: CoreType): Class<out BaseVpnWorkerService> = when (coreType) {
+            CoreType.SING_BOX -> SingBoxWorkerService::class.java
+            CoreType.XRAY -> XrayWorkerService::class.java
         }
 
         fun startService(
@@ -1609,18 +1888,12 @@ open class AppVpnService : VpnService() {
             localProxyConfig: LocalProxyConfig = LocalProxySession.DISABLED,
             killSwitchEnabled: Boolean = false,
         ) {
-            val otherClass = when (coreType) {
-                CoreType.SING_BOX -> XrayVpnService::class.java
-                CoreType.XRAY -> SingBoxVpnService::class.java
-            }
-            runCatching { context.stopService(Intent(context, otherClass)) }
-
             val configFilePath = VpnIpcPayloadStore.writePayload(context.filesDir, "cfg", configJson).absolutePath
             val failoverFilePath = failoverContextJson?.takeIf { it.isNotBlank() }?.let {
                 VpnIpcPayloadStore.writePayload(context.filesDir, "fo", it).absolutePath
             }
 
-            val intent = Intent(context, serviceClassFor(coreType)).apply {
+            val intent = Intent(context, VelaVpnService::class.java).apply {
                 action = ACTION_START
                 putExtra(EXTRA_CONFIG_FILE, configFilePath)
                 putExtra(EXTRA_NODE_ID, nodeId)
@@ -1639,7 +1912,7 @@ open class AppVpnService : VpnService() {
                 putExtra(EXTRA_KILL_SWITCH_ENABLED, killSwitchEnabled)
                 putExtra(
                     EXTRA_LOCAL_PROXY_JSON,
-                    kotlinx.serialization.json.Json.encodeToString(LocalProxyConfig.serializer(), localProxyConfig),
+                    Json.encodeToString(LocalProxyConfig.serializer(), localProxyConfig),
                 )
                 if (failoverFilePath != null) {
                     putExtra(EXTRA_FAILOVER_CONTEXT_FILE, failoverFilePath)
@@ -1652,31 +1925,19 @@ open class AppVpnService : VpnService() {
         }
 
         fun stopAllServices(context: Context) {
-            for (svcClass in listOf(SingBoxVpnService::class.java, XrayVpnService::class.java)) {
-                runCatching {
-                    context.startService(
-                        Intent(context, svcClass).apply { action = ACTION_STOP }
-                    )
-                }.onFailure {
-                    runCatching { context.stopService(Intent(context, svcClass)) }
-                }
+            runCatching {
+                context.startService(
+                    Intent(context, VelaVpnService::class.java).apply { action = ACTION_STOP },
+                )
+            }.onFailure {
+                runCatching { context.stopService(Intent(context, VelaVpnService::class.java)) }
             }
         }
 
         fun pauseActiveService(context: Context, activeCore: CoreType? = null) {
-            val resolvedCore = activeCore
-                ?: VpnRuntimeState.activeCore.value
-                ?: VpnIpcBridge.loadPersistedState(context)?.coreType?.let {
-                    runCatching { CoreType.valueOf(it) }.getOrNull()
-                }
-            if (resolvedCore == null) {
-                VpnRuntimeState.appendLog("pauseActiveService: no active core found", LogSource.APP)
-                return
-            }
-            val svcClass = serviceClassFor(resolvedCore)
             runCatching {
                 context.startService(
-                    Intent(context, svcClass).apply { action = ACTION_PAUSE }
+                    Intent(context, VelaVpnService::class.java).apply { action = ACTION_PAUSE },
                 )
             }.onFailure { err ->
                 VpnRuntimeState.appendLog("pauseActiveService warning: ${err.message}", LogSource.APP)
@@ -1687,12 +1948,14 @@ open class AppVpnService : VpnService() {
             pauseActiveService(context)
         }
 
-        fun resumeServiceOrTrampoline(context: Context, coreType: CoreType) {
-            val svcClass = serviceClassFor(coreType)
+        fun resumeServiceOrTrampoline(context: Context, coreType: CoreType? = null) {
             try {
                 ContextCompat.startForegroundService(
                     context,
-                    Intent(context, svcClass).apply { action = ACTION_RESUME },
+                    Intent(context, VelaVpnService::class.java).apply {
+                        action = ACTION_RESUME
+                        if (coreType != null) putExtra(EXTRA_CORE_TYPE, coreType.name)
+                    },
                 )
             } catch (_: Throwable) {
                 runCatching {
@@ -1700,7 +1963,7 @@ open class AppVpnService : VpnService() {
                         Intent(context, WidgetVpnTrampolineActivity::class.java).apply {
                             action = ACTION_RESUME
                             flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                        }
+                        },
                     )
                 }
             }

@@ -312,6 +312,9 @@ private fun VelaRootScreen(
                 blockQuicEnabled = state.blockQuicEnabled,
                 localProxyShareEnabled = state.localProxyShareEnabled,
                 killSwitchEnabled = state.killSwitchEnabled,
+                autoStartOnBoot = state.autoStartOnBoot,
+                isAlwaysOn = state.isAlwaysOn,
+                isLockdownEnabled = state.isLockdownEnabled,
             ),
             onBack = { showTunnelSettings = false },
             onOpenRoutingSettings = {

@@ -242,6 +242,10 @@ class AppPrefsStore @Inject constructor(
         get() = prefs.getBoolean(KEY_AUTO_CONNECT, false)
         set(value) = prefs.edit().putBoolean(KEY_AUTO_CONNECT, value).apply()
 
+    var autoStartOnBoot: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_START_ON_BOOT, false)
+        set(value) = prefs.edit().putBoolean(KEY_AUTO_START_ON_BOOT, value).apply()
+
     var selectedNodeId: Long?
         get() = if (prefs.contains(KEY_SELECTED_NODE_ID)) {
             prefs.getLong(KEY_SELECTED_NODE_ID, -1L).takeIf { it > 0L }
@@ -505,6 +509,7 @@ class AppPrefsStore @Inject constructor(
         const val KEY_SEND_HEADERS = "send_device_headers"
         const val KEY_AUTO_UPDATE_START = "auto_update_on_start"
         const val KEY_AUTO_CONNECT = "auto_connect_on_start"
+        const val KEY_AUTO_START_ON_BOOT = "auto_start_on_boot"
         const val KEY_SELECTED_NODE_ID = "selected_node_id"
         const val KEY_ROUTING_PRESET = "routing_preset"
         const val KEY_ROUTING_PROFILES_ENABLED = "routing_profiles_enabled"

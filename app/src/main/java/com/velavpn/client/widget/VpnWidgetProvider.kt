@@ -5,7 +5,7 @@ import android.appwidget.AppWidgetProvider
 import android.content.Context
 import android.content.Intent
 import android.net.VpnService
-import com.velavpn.client.core.vpn.AppVpnService
+import com.velavpn.client.core.vpn.VelaVpnService
 import com.velavpn.client.core.vpn.LogSource
 import com.velavpn.client.core.vpn.RuleSetManager
 import com.velavpn.client.core.vpn.ServerNodeListFilter
@@ -84,7 +84,7 @@ class VpnWidgetProvider : AppWidgetProvider() {
         }
         val current = VpnRuntimeState.status.value
         if (current == VpnStatus.CONNECTED || current == VpnStatus.CONNECTING || current == VpnStatus.RECONNECTING_BLOCKED) {
-            AppVpnService.stopAllServices(context)
+            VelaVpnService.stopAllServices(context)
             return
         }
 
@@ -98,10 +98,8 @@ class VpnWidgetProvider : AppWidgetProvider() {
 
         if (current == VpnStatus.PAUSED) {
             val pausedCore = VpnRuntimeState.activeCore.value
-            if (pausedCore != null) {
-                AppVpnService.resumeServiceOrTrampoline(context, pausedCore)
-                return
-            }
+            VelaVpnService.resumeServiceOrTrampoline(context, pausedCore)
+            return
         }
 
         val allNodes = ep.subscriptionDao().getSubscriptionsWithNodesOnce().flatMap { it.nodes }

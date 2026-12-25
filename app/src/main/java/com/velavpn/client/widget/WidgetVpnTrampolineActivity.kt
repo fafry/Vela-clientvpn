@@ -8,7 +8,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.lifecycleScope
 import androidx.core.content.ContextCompat
-import com.velavpn.client.core.vpn.AppVpnService
+import com.velavpn.client.core.vpn.VelaVpnService
 import com.velavpn.client.core.vpn.LogSource
 import com.velavpn.client.core.vpn.RuleSetManager
 import com.velavpn.client.core.vpn.ServerNodeListFilter
@@ -80,26 +80,23 @@ class WidgetVpnTrampolineActivity : ComponentActivity() {
     }
 
     private fun dispatchActionAndFinish() {
-        val skipResume = intent?.getBooleanExtra(AppVpnService.EXTRA_SKIP_SERVICE_RESUME, false) == true
+        val skipResume = intent?.getBooleanExtra(VelaVpnService.EXTRA_SKIP_SERVICE_RESUME, false) == true
         if (shouldAttemptServiceResume(intent?.action, skipResume)) {
-            val coreName = intent?.getStringExtra(AppVpnService.EXTRA_CORE_TYPE)
+            val coreName = intent?.getStringExtra(VelaVpnService.EXTRA_CORE_TYPE)
                 ?: VpnIpcBridge.loadPersistedState(this)?.coreType
-            val coreType = coreName?.let { runCatching { CoreType.valueOf(it) }.getOrNull() }
-                ?: VpnRuntimeState.activeCore.value
-            if (coreType != null) {
-                val resumed = runCatching {
-                    ContextCompat.startForegroundService(
-                        applicationContext,
-                        Intent(applicationContext, AppVpnService.serviceClassFor(coreType)).apply {
-                            action = AppVpnService.ACTION_RESUME
-                        },
-                    )
-                }.isSuccess
-                if (resumed) {
-                    VpnWidgetUpdater.updateAllAsync(applicationContext)
-                    finish()
-                    return
-                }
+            val resumed = runCatching {
+                ContextCompat.startForegroundService(
+                    applicationContext,
+                    Intent(applicationContext, VelaVpnService::class.java).apply {
+                        action = VelaVpnService.ACTION_RESUME
+                        if (coreName != null) putExtra(VelaVpnService.EXTRA_CORE_TYPE, coreName)
+                    },
+                )
+            }.isSuccess
+            if (resumed) {
+                VpnWidgetUpdater.updateAllAsync(applicationContext)
+                finish()
+                return
             }
         }
         launchSelectedNodeAndFinish()
@@ -109,7 +106,7 @@ class WidgetVpnTrampolineActivity : ComponentActivity() {
         internal fun shouldAttemptServiceResume(
             action: String?,
             skipServiceResume: Boolean,
-        ): Boolean = action == AppVpnService.ACTION_RESUME && !skipServiceResume
+        ): Boolean = action == VelaVpnService.ACTION_RESUME && !skipServiceResume
     }
 
     private fun launchSelectedNodeAndFinish() {

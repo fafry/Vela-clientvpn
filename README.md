@@ -68,4 +68,9 @@ Pop-Location
 С включёнными ABI-сплитами (`arm64-v8a`, `armeabi-v7a`) APK помещаются в `app/build/outputs/apk/debug/` и `app/build/outputs/apk/release/`.
 Для релизной подписи используйте `keystore.properties` (или переменные окружения `VELA_KEYSTORE_*`), которые не отслеживаются Git.
 
+### Автосборка подписанных релизов (GitHub Actions)
+
+Workflow [`.github/workflows/release.yml`](.github/workflows/release.yml) запускается при push тега `v*.*.*` или вручную (`workflow_dispatch` с параметрами `tag_name` и `dry_run`, по умолчанию `dry_run=true`).
+Пайплайн проверяет совпадение тега с `versionName`, прогоняет проверки и сборку `rust-core` и `vela-tun-core`, скачивает `libbox.aar`/`libv2ray.aar` с проверкой SHA-256, подписывает release APK из секретов репозитория (`VELA_KEYSTORE_BASE64`, `VELA_KEYSTORE_PASSWORD`, `VELA_KEY_ALIAS`, `VELA_KEY_PASSWORD`), очищает временный ключ (`if: always()`), проверяет подпись (`apksigner verify --print-certs`) и состав нативных `.so`, формирует `SHA256SUMS.txt` и загружает артефакты (dry-run) либо создаёт **Draft Release**.
+
 Репозиторий: https://github.com/fafry/Vela-clientvpn

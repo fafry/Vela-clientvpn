@@ -7,11 +7,34 @@ import com.velavpn.client.data.db.RoutingRuleEntity
 import com.velavpn.client.data.db.ServerNodeEntity
 import com.velavpn.client.data.prefs.AppPrefsStore
 import com.velavpn.client.data.prefs.CoreType
-import com.velavpn.client.data.prefs.RoutingPreset
+import com.velavpn.client.data.prefs.ServerSortMode
+import com.velavpn.client.data.prefs.SplitTunnelMode
 import com.velavpn.client.data.prefs.TunnelMode
+import com.velavpn.client.data.prefs.VelaTunStackMode
+import com.velavpn.client.data.prefs.XrayTunEngine
 import com.velavpn.client.ui.components.ServerDisplayFormatter
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
+
+data class PreparedVpnLaunch(
+    val selection: CoreSelectionResult,
+    val configJson: String,
+    val nodeId: Long,
+    val nodeName: String,
+    val splitMode: SplitTunnelMode,
+    val splitPackages: Set<String>,
+    val tunnelMode: TunnelMode,
+    val ipType: com.velavpn.client.data.prefs.IpType,
+    val showSpeedInNotification: Boolean,
+    val wakeLockEnabled: Boolean,
+    val autoFailoverEnabled: Boolean,
+    val isAutoSelectMode: Boolean,
+    val failoverContextJson: String?,
+    val xrayTunEngine: XrayTunEngine,
+    val velaTunStackMode: VelaTunStackMode,
+    val localProxyConfig: LocalProxyConfig,
+    val killSwitchEnabled: Boolean,
+)
 
 object VpnLaunchHelper {
 
@@ -24,7 +47,7 @@ object VpnLaunchHelper {
     ): String {
         val sortedCandidates = ServerNodeListFilter.filterAndSort(
             nodes = allNodes,
-            sortMode = com.velavpn.client.data.prefs.ServerSortMode.BY_PING,
+            sortMode = ServerSortMode.BY_PING,
             hideUnreachable = false,
         ).take(30)
         val ctx = FailoverContextPayload(
@@ -78,8 +101,7 @@ object VpnLaunchHelper {
         return FailoverRuntimeHelper.encodeContext(ctx)
     }
 
-    suspend fun buildAndStartNode(
-        context: Context,
+    suspend fun prepareNodeLaunch(
         node: ServerNodeEntity,
         prefsStore: AppPrefsStore,
         xrayAssetManager: XrayAssetManager,
@@ -89,7 +111,7 @@ object VpnLaunchHelper {
         allCandidates: List<ServerNodeEntity> = emptyList(),
         isAutoSelectMode: Boolean = false,
         autoFailoverEnabled: Boolean = prefsStore.autoFailoverEnabled,
-    ): CoreSelectionResult {
+    ): PreparedVpnLaunch {
         val spec = json.decodeFromString<ProxyOutboundSpec>(node.outboundSpecJson)
             .copy(rawFullConfigJson = node.rawFullSingBoxJson)
 
@@ -120,7 +142,7 @@ object VpnLaunchHelper {
             shareEnabled = prefsStore.localProxyShareEnabled,
             needsSocks = prefsStore.localProxyShareEnabled ||
                 (selection.core == CoreType.XRAY &&
-                    (tunnelMode == TunnelMode.PROXY_ONLY || prefsStore.xrayTunEngine == com.velavpn.client.data.prefs.XrayTunEngine.HEV_SOCKS5)),
+                    (tunnelMode == TunnelMode.PROXY_ONLY || prefsStore.xrayTunEngine == XrayTunEngine.HEV_SOCKS5)),
             needsHttp = prefsStore.localProxyShareEnabled ||
                 (tunnelMode != TunnelMode.TUN_ONLY && prefsStore.updateViaVpnEnabled) ||
                 (selection.core == CoreType.SING_BOX && prefsStore.updateViaVpnEnabled),
@@ -205,11 +227,7 @@ object VpnLaunchHelper {
         }
 
         val baseTitle = ServerDisplayFormatter.formatNodeWithFlag(node.flagEmoji, node.name)
-        val displayName = if (isAutoSelectMode) {
-            "🚀 Авто | $baseTitle"
-        } else {
-            baseTitle
-        }
+        val displayName = if (isAutoSelectMode) "🚀 Авто | $baseTitle" else baseTitle
         val ctxJson = if (allCandidates.size > 1 && autoFailoverEnabled) {
             buildFailoverContextJson(
                 allNodes = allCandidates,
@@ -220,9 +238,8 @@ object VpnLaunchHelper {
             )
         } else null
 
-        AppVpnService.startService(
-            context = context,
-            coreType = selection.core,
+        return PreparedVpnLaunch(
+            selection = selection,
             configJson = cfgJson,
             nodeId = node.id,
             nodeName = displayName,
@@ -240,11 +257,9 @@ object VpnLaunchHelper {
             localProxyConfig = proxyCfg,
             killSwitchEnabled = prefsStore.killSwitchEnabled,
         )
-        return selection
     }
 
-    suspend fun buildAndStartChain(
-        context: Context,
+    suspend fun prepareChainLaunch(
         chain: ProxyChainEntity,
         entryNode: ServerNodeEntity,
         exitNode: ServerNodeEntity,
@@ -253,7 +268,7 @@ object VpnLaunchHelper {
         ruleSetManager: RuleSetManager,
         enabledRules: List<RoutingRuleEntity>,
         json: Json,
-    ): CoreSelectionResult {
+    ): PreparedVpnLaunch {
         val entrySpec = json.decodeFromString<ProxyOutboundSpec>(entryNode.outboundSpecJson)
             .copy(rawFullConfigJson = entryNode.rawFullSingBoxJson)
         val exitSpec = json.decodeFromString<ProxyOutboundSpec>(exitNode.outboundSpecJson)
@@ -280,7 +295,7 @@ object VpnLaunchHelper {
             shareEnabled = prefsStore.localProxyShareEnabled,
             needsSocks = prefsStore.localProxyShareEnabled ||
                 (selection.core == CoreType.XRAY &&
-                    (tunnelMode == TunnelMode.PROXY_ONLY || prefsStore.xrayTunEngine == com.velavpn.client.data.prefs.XrayTunEngine.HEV_SOCKS5)),
+                    (tunnelMode == TunnelMode.PROXY_ONLY || prefsStore.xrayTunEngine == XrayTunEngine.HEV_SOCKS5)),
             needsHttp = prefsStore.localProxyShareEnabled ||
                 (tunnelMode != TunnelMode.TUN_ONLY && prefsStore.updateViaVpnEnabled) ||
                 (selection.core == CoreType.SING_BOX && prefsStore.updateViaVpnEnabled),
@@ -359,9 +374,8 @@ object VpnLaunchHelper {
         }
 
         val displayTitle = "${entryNode.flagEmoji} → ${exitNode.flagEmoji} ${ServerDisplayFormatter.stripLeadingFlagEmoji(exitNode.name)}".trim()
-        AppVpnService.startService(
-            context = context,
-            coreType = selection.core,
+        return PreparedVpnLaunch(
+            selection = selection,
             configJson = cfgJson,
             nodeId = exitNode.id,
             nodeName = displayTitle,
@@ -379,6 +393,95 @@ object VpnLaunchHelper {
             localProxyConfig = chainProxyCfg,
             killSwitchEnabled = prefsStore.killSwitchEnabled,
         )
-        return selection
+    }
+
+    suspend fun buildAndStartNode(
+        context: Context,
+        node: ServerNodeEntity,
+        prefsStore: AppPrefsStore,
+        xrayAssetManager: XrayAssetManager,
+        ruleSetManager: RuleSetManager,
+        enabledRules: List<RoutingRuleEntity>,
+        json: Json,
+        allCandidates: List<ServerNodeEntity> = emptyList(),
+        isAutoSelectMode: Boolean = false,
+        autoFailoverEnabled: Boolean = prefsStore.autoFailoverEnabled,
+    ): CoreSelectionResult {
+        val prepared = prepareNodeLaunch(
+            node = node,
+            prefsStore = prefsStore,
+            xrayAssetManager = xrayAssetManager,
+            ruleSetManager = ruleSetManager,
+            enabledRules = enabledRules,
+            json = json,
+            allCandidates = allCandidates,
+            isAutoSelectMode = isAutoSelectMode,
+            autoFailoverEnabled = autoFailoverEnabled,
+        )
+        VelaVpnService.startService(
+            context = context,
+            coreType = prepared.selection.core,
+            configJson = prepared.configJson,
+            nodeId = prepared.nodeId,
+            nodeName = prepared.nodeName,
+            splitMode = prepared.splitMode,
+            splitPackages = prepared.splitPackages,
+            tunnelMode = prepared.tunnelMode,
+            ipType = prepared.ipType,
+            showSpeedInNotification = prepared.showSpeedInNotification,
+            wakeLockEnabled = prepared.wakeLockEnabled,
+            autoFailoverEnabled = prepared.autoFailoverEnabled,
+            isAutoSelectMode = prepared.isAutoSelectMode,
+            failoverContextJson = prepared.failoverContextJson,
+            xrayTunEngine = prepared.xrayTunEngine,
+            velaTunStackMode = prepared.velaTunStackMode,
+            localProxyConfig = prepared.localProxyConfig,
+            killSwitchEnabled = prepared.killSwitchEnabled,
+        )
+        return prepared.selection
+    }
+
+    suspend fun buildAndStartChain(
+        context: Context,
+        chain: ProxyChainEntity,
+        entryNode: ServerNodeEntity,
+        exitNode: ServerNodeEntity,
+        prefsStore: AppPrefsStore,
+        xrayAssetManager: XrayAssetManager,
+        ruleSetManager: RuleSetManager,
+        enabledRules: List<RoutingRuleEntity>,
+        json: Json,
+    ): CoreSelectionResult {
+        val prepared = prepareChainLaunch(
+            chain = chain,
+            entryNode = entryNode,
+            exitNode = exitNode,
+            prefsStore = prefsStore,
+            xrayAssetManager = xrayAssetManager,
+            ruleSetManager = ruleSetManager,
+            enabledRules = enabledRules,
+            json = json,
+        )
+        VelaVpnService.startService(
+            context = context,
+            coreType = prepared.selection.core,
+            configJson = prepared.configJson,
+            nodeId = prepared.nodeId,
+            nodeName = prepared.nodeName,
+            splitMode = prepared.splitMode,
+            splitPackages = prepared.splitPackages,
+            tunnelMode = prepared.tunnelMode,
+            ipType = prepared.ipType,
+            showSpeedInNotification = prepared.showSpeedInNotification,
+            wakeLockEnabled = prepared.wakeLockEnabled,
+            autoFailoverEnabled = prepared.autoFailoverEnabled,
+            isAutoSelectMode = prepared.isAutoSelectMode,
+            failoverContextJson = prepared.failoverContextJson,
+            xrayTunEngine = prepared.xrayTunEngine,
+            velaTunStackMode = prepared.velaTunStackMode,
+            localProxyConfig = prepared.localProxyConfig,
+            killSwitchEnabled = prepared.killSwitchEnabled,
+        )
+        return prepared.selection
     }
 }
