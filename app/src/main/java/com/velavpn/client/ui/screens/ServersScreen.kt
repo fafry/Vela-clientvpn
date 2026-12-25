@@ -78,7 +78,9 @@ import com.velavpn.client.core.subscription.NodeSharePayload
 import com.velavpn.client.core.subscription.ProxyProtocol
 import com.velavpn.client.core.subscription.resolveSharePayload
 import com.velavpn.client.core.vpn.CoreSelector
-import com.velavpn.client.core.vpn.ServerNodeListFilter
+import com.velavpn.client.core.vpn.ServerListFilter
+import com.velavpn.client.core.vpn.ServerProtocolFilter
+import com.velavpn.client.core.vpn.ServerSortOrder
 import com.velavpn.client.data.db.ProxyChainEntity
 import com.velavpn.client.data.db.ServerNodeEntity
 import com.velavpn.client.data.db.SubscriptionEntity
@@ -122,6 +124,8 @@ fun ServersScreen(
     onPingAll: () -> Unit,
     onAutoSelectFastest: () -> Unit,
     onSetSortMode: (ServerSortMode) -> Unit,
+    onSetSortOrder: (ServerSortOrder) -> Unit = {},
+    onToggleFavoritesFirst: (Boolean) -> Unit = {},
     onToggleHideUnreachable: (Boolean) -> Unit,
     onAddManualUrl: (String, String?) -> Unit,
     onImportFile: () -> Unit,
@@ -129,7 +133,7 @@ fun ServersScreen(
     val haptics = LocalHapticFeedback.current
     val context = LocalContext.current
     var query by rememberSaveable { mutableStateOf("") }
-    var onlyFavorites by rememberSaveable { mutableStateOf(false) }
+    var protocolFilter by rememberSaveable { mutableStateOf(ServerProtocolFilter.ALL) }
     var showChainsTab by rememberSaveable { mutableStateOf(false) }
     var showChainDialog by rememberSaveable { mutableStateOf(false) }
     var showManualDialog by rememberSaveable { mutableStateOf(false) }
@@ -137,6 +141,12 @@ fun ServersScreen(
     var deleteSubTarget by remember { mutableStateOf<SubscriptionEntity?>(null) }
 
     val allNodes = remember(state.subscriptions) { state.subscriptions.flatMap { it.nodes } }
+    val protocolCounts = remember(allNodes, state.favoriteNodeIds) {
+        ServerListFilter.countByFilter(allNodes, state.favoriteNodeIds)
+    }
+    val subTitleById = remember(state.subscriptions) {
+        state.subscriptions.associate { it.subscription.id to it.subscription.title }
+    }
     val chipColors = FilterChipDefaults.filterChipColors(
         containerColor = VelaSurface,
         labelColor = VelaMuted,
@@ -193,7 +203,7 @@ fun ServersScreen(
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
-            placeholder = { Text("Поиск сервера или страны", color = VelaMuted) },
+            placeholder = { Text("Поиск по имени, хосту, стране или подписке", color = VelaMuted) },
             leadingIcon = { Icon(Icons.Rounded.Search, null, tint = VelaMuted) },
             singleLine = true,
             shape = RoundedCornerShape(16.dp),
@@ -226,29 +236,40 @@ fun ServersScreen(
                 label = { Text("Цепочки (${state.proxyChains.size})") },
                 colors = chipColors,
             )
-            FilterChip(
-                selected = onlyFavorites && !showChainsTab,
-                onClick = {
-                    showChainsTab = false
-                    onlyFavorites = !onlyFavorites
-                },
-                label = { Text("Избранное") },
-                colors = chipColors,
-            )
-            FilterChip(
-                selected = state.serverSortMode == ServerSortMode.BY_PING,
-                onClick = {
-                    onSetSortMode(
-                        if (state.serverSortMode == ServerSortMode.BY_PING) {
-                            ServerSortMode.SUBSCRIPTION_ORDER
-                        } else {
-                            ServerSortMode.BY_PING
-                        }
+            ServerProtocolFilter.entries.forEach { pf ->
+                val count = protocolCounts[pf] ?: 0
+                if (pf == ServerProtocolFilter.ALL || pf == ServerProtocolFilter.FAVORITES || count > 0) {
+                    FilterChip(
+                        selected = !showChainsTab && protocolFilter == pf,
+                        onClick = {
+                            showChainsTab = false
+                            protocolFilter = pf
+                        },
+                        label = { Text(if (pf == ServerProtocolFilter.ALL) pf.label else "${pf.label} ($count)") },
+                        colors = chipColors,
                     )
-                },
-                label = { Text("По пингу") },
+                }
+            }
+            FilterChip(
+                selected = state.favoritesFirst,
+                onClick = { onToggleFavoritesFirst(!state.favoritesFirst) },
+                label = { Text("Избранные сверху") },
                 colors = chipColors,
             )
+            ServerSortOrder.entries.forEach { ord ->
+                FilterChip(
+                    selected = state.serverSortOrder == ord,
+                    onClick = {
+                        onSetSortOrder(ord)
+                        onSetSortMode(
+                            if (ord == ServerSortOrder.PING_ASC) ServerSortMode.BY_PING
+                            else ServerSortMode.SUBSCRIPTION_ORDER,
+                        )
+                    },
+                    label = { Text(ord.label) },
+                    colors = chipColors,
+                )
+            }
             FilterChip(
                 selected = state.hideUnreachableServers,
                 onClick = { onToggleHideUnreachable(!state.hideUnreachableServers) },
@@ -292,27 +313,33 @@ fun ServersScreen(
         } else {
             val filteredGroups = remember(
                 state.subscriptions,
-                state.serverSortMode,
+                state.serverSortOrder,
+                state.favoritesFirst,
                 state.hideUnreachableServers,
                 query,
-                onlyFavorites,
+                protocolFilter,
                 state.favoriteNodeIds,
+                subTitleById,
             ) {
-                val q = query.trim()
-                state.subscriptions.map { group ->
-                    val filtered = ServerNodeListFilter
-                        .filterAndSort(group.nodes, state.serverSortMode, state.hideUnreachableServers)
-                        .filter { node ->
-                            val matchesQuery = q.isEmpty() ||
-                                node.name.contains(q, ignoreCase = true) ||
-                                node.countryCode.contains(q, ignoreCase = true) ||
-                                node.flagEmoji.contains(q)
-                            val matchesFav = !onlyFavorites || (node.id in state.favoriteNodeIds)
-                            matchesQuery && matchesFav
-                        }
-                    group to filtered
+                state.subscriptions.mapNotNull { group ->
+                    val filtered = ServerListFilter.filterAndSort(
+                        nodes = group.nodes,
+                        query = query,
+                        subscriptionTitleBySubId = subTitleById,
+                        protocolFilter = protocolFilter,
+                        sortOrder = state.serverSortOrder,
+                        favoritesFirst = state.favoritesFirst,
+                        favoriteIds = state.favoriteNodeIds,
+                        hideUnreachable = state.hideUnreachableServers,
+                    )
+                    if (filtered.isEmpty() && (query.isNotBlank() || protocolFilter != ServerProtocolFilter.ALL || state.hideUnreachableServers)) {
+                        null
+                    } else {
+                        group to filtered
+                    }
                 }
             }
+            val totalFilteredNodes = remember(filteredGroups) { filteredGroups.sumOf { it.second.size } }
 
             LazyColumn(
                 modifier = Modifier
@@ -333,6 +360,42 @@ fun ServersScreen(
                             onSelectAutoMode()
                         },
                     )
+                }
+
+                if (totalFilteredNodes == 0 && allNodes.isNotEmpty()) {
+                    item(key = "empty_filter_state", contentType = "empty") {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 12.dp),
+                            shape = RoundedCornerShape(18.dp),
+                            color = VelaSurface,
+                            border = BorderStroke(1.dp, VelaBorder),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(
+                                    text = "По текущему запросу серверы не найдены",
+                                    color = VelaMuted,
+                                    fontSize = 14.sp,
+                                )
+                                TextButton(
+                                    onClick = {
+                                        query = ""
+                                        protocolFilter = ServerProtocolFilter.ALL
+                                        onToggleHideUnreachable(false)
+                                    },
+                                ) {
+                                    Text("Сбросить фильтры", color = VelaEmerald, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                    }
                 }
 
                 filteredGroups.forEach { (group, filtered) ->
@@ -499,7 +562,7 @@ fun ServersScreen(
                                     shape = RoundedCornerShape(16.dp),
                                 ) {
                                     DropdownMenuItem(
-                                        text = { Text("QR-код", color = VelaText) },
+                                        text = { Text("Показать QR-код", color = VelaText) },
                                         leadingIcon = { Icon(Icons.Rounded.QrCode2, null, tint = VelaEmerald) },
                                         onClick = {
                                             menuOpen = false

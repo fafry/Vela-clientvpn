@@ -42,6 +42,8 @@ import com.velavpn.client.core.subscription.ProxyOutboundSpec
 import com.velavpn.client.core.subscription.SubscriptionRepository
 import com.velavpn.client.core.subscription.SubscriptionSyncWorker
 import com.velavpn.client.core.vpn.AppBypassPacks
+import com.velavpn.client.core.vpn.SplitTunnelPresets
+import com.velavpn.client.core.vpn.ServerSortOrder
 import com.velavpn.client.core.vpn.VelaVpnService
 import com.velavpn.client.core.vpn.CoreSelector
 import com.velavpn.client.core.vpn.LogSource
@@ -145,6 +147,8 @@ data class MainUiState(
     val autoConnectOnStart: Boolean = false,
     val pingMode: PingMode = PingMode.URL_TEST,
     val serverSortMode: ServerSortMode = ServerSortMode.SUBSCRIPTION_ORDER,
+    val serverSortOrder: ServerSortOrder = ServerSortOrder.DEFAULT,
+    val favoritesFirst: Boolean = false,
     val hideUnreachableServers: Boolean = false,
     val dnsMode: DnsMode = DnsMode.DOH,
     val dnsPreset: DnsPreset = DnsPreset.DEFAULT,
@@ -239,6 +243,8 @@ private data class LocalPrefsUiState(
     val autoConnectOnStart: Boolean = false,
     val pingMode: PingMode = PingMode.URL_TEST,
     val serverSortMode: ServerSortMode = ServerSortMode.SUBSCRIPTION_ORDER,
+    val serverSortOrder: ServerSortOrder = ServerSortOrder.DEFAULT,
+    val favoritesFirst: Boolean = false,
     val hideUnreachableServers: Boolean = false,
     val dnsMode: DnsMode = DnsMode.DOH,
     val dnsPreset: DnsPreset = DnsPreset.DEFAULT,
@@ -327,6 +333,8 @@ class MainViewModel @Inject constructor(
             autoConnectOnStart = prefsStore.autoConnectOnStart,
             pingMode = prefsStore.pingMode,
             serverSortMode = prefsStore.serverSortMode,
+            serverSortOrder = prefsStore.serverSortOrder,
+            favoritesFirst = prefsStore.favoritesFirst,
             hideUnreachableServers = prefsStore.hideUnreachableServers,
             dnsMode = prefsStore.dnsMode,
             dnsPreset = prefsStore.dnsPreset,
@@ -433,6 +441,8 @@ class MainViewModel @Inject constructor(
             autoConnectOnStart = local.autoConnectOnStart,
             pingMode = local.pingMode,
             serverSortMode = local.serverSortMode,
+            serverSortOrder = local.serverSortOrder,
+            favoritesFirst = local.favoritesFirst,
             hideUnreachableServers = local.hideUnreachableServers,
             dnsMode = local.dnsMode,
             dnsPreset = local.dnsPreset,
@@ -776,7 +786,20 @@ class MainViewModel @Inject constructor(
 
     fun setServerSortMode(mode: ServerSortMode) {
         prefsStore.serverSortMode = mode
-        localPrefs.update { it.copy(serverSortMode = mode) }
+        val order = if (mode == ServerSortMode.BY_PING) ServerSortOrder.PING_ASC else ServerSortOrder.DEFAULT
+        prefsStore.serverSortOrder = order
+        localPrefs.update { it.copy(serverSortMode = mode, serverSortOrder = order) }
+    }
+
+    fun setServerSortOrder(order: ServerSortOrder) {
+        prefsStore.serverSortOrder = order
+        val legacy = if (order == ServerSortOrder.PING_ASC) ServerSortMode.BY_PING else ServerSortMode.SUBSCRIPTION_ORDER
+        localPrefs.update { it.copy(serverSortOrder = order, serverSortMode = legacy) }
+    }
+
+    fun setFavoritesFirst(enabled: Boolean) {
+        prefsStore.favoritesFirst = enabled
+        localPrefs.update { it.copy(favoritesFirst = enabled) }
     }
 
     fun toggleHideUnreachableServers(hide: Boolean) {
@@ -1261,6 +1284,36 @@ class MainViewModel @Inject constructor(
         val next = AppBypassPacks.togglePackSelection(localPrefs.value.splitPackages, packPackages)
         prefsStore.splitTunnelPackages = next
         localPrefs.update { it.copy(splitPackages = next) }
+    }
+
+    fun applyRuBanksAndGovPreset() {
+        val installed = localPrefs.value.installedApps.map { it.packageName }.toSet()
+        val result = SplitTunnelPresets.applyRuBanksAndGov(
+            currentSelected = localPrefs.value.splitPackages,
+            installedPackages = installed,
+        )
+        prefsStore.splitTunnelPackages = result.selectedPackages
+        localPrefs.update {
+            it.copy(
+                splitPackages = result.selectedPackages,
+                statusMessage = when {
+                    result.matchedInstalledCount == 0 -> "Банки и госсервисы РФ не найдены среди установленных"
+                    result.addedCount == 0 -> "Все найденные приложения (${result.matchedInstalledCount}) уже выбраны"
+                    else -> "Добавлено из пресета: ${result.addedCount} (найдено ${result.matchedInstalledCount})"
+                },
+            )
+        }
+    }
+
+    fun clearAllSplitTunnelPackages() {
+        val empty = SplitTunnelPresets.clearAll()
+        prefsStore.splitTunnelPackages = empty
+        localPrefs.update {
+            it.copy(
+                splitPackages = empty,
+                statusMessage = "Список Split Tunneling очищен",
+            )
+        }
     }
 
     fun setSubscriptionSendHwid(subscriptionId: Long, sendHwid: Boolean?) {

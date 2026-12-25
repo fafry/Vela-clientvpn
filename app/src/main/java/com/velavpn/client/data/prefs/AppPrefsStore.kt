@@ -322,6 +322,35 @@ class AppPrefsStore @Inject constructor(
         }.getOrDefault(ServerSortMode.SUBSCRIPTION_ORDER)
         set(value) = prefs.edit().putString(KEY_SERVER_SORT_MODE, value.name).apply()
 
+    var serverSortOrder: com.velavpn.client.core.vpn.ServerSortOrder
+        get() = runCatching {
+            com.velavpn.client.core.vpn.ServerSortOrder.valueOf(
+                prefs.getString(
+                    KEY_SERVER_SORT_ORDER,
+                    if (serverSortMode == ServerSortMode.BY_PING) {
+                        com.velavpn.client.core.vpn.ServerSortOrder.PING_ASC.name
+                    } else {
+                        com.velavpn.client.core.vpn.ServerSortOrder.DEFAULT.name
+                    },
+                )!!
+            )
+        }.getOrDefault(com.velavpn.client.core.vpn.ServerSortOrder.DEFAULT)
+        set(value) {
+            val legacy = if (value == com.velavpn.client.core.vpn.ServerSortOrder.PING_ASC) {
+                ServerSortMode.BY_PING
+            } else {
+                ServerSortMode.SUBSCRIPTION_ORDER
+            }
+            prefs.edit()
+                .putString(KEY_SERVER_SORT_ORDER, value.name)
+                .putString(KEY_SERVER_SORT_MODE, legacy.name)
+                .apply()
+        }
+
+    var favoritesFirst: Boolean
+        get() = prefs.getBoolean(KEY_FAVORITES_FIRST, false)
+        set(value) = prefs.edit().putBoolean(KEY_FAVORITES_FIRST, value).apply()
+
     var hideUnreachableServers: Boolean
         get() = prefs.getBoolean(KEY_HIDE_UNREACHABLE, false)
         set(value) = prefs.edit().putBoolean(KEY_HIDE_UNREACHABLE, value).apply()
@@ -610,6 +639,8 @@ class AppPrefsStore @Inject constructor(
         const val KEY_CUSTOM_DNS_URL = "custom_dns_url"
         const val KEY_PING_MODE = "ping_mode"
         const val KEY_SERVER_SORT_MODE = "server_sort_mode"
+        const val KEY_SERVER_SORT_ORDER = "server_sort_order"
+        const val KEY_FAVORITES_FIRST = "servers_favorites_first"
         const val KEY_HIDE_UNREACHABLE = "hide_unreachable_servers"
         const val KEY_SPLIT_MODE = "split_tunnel_mode"
         const val KEY_SPLIT_PACKAGES = "split_tunnel_packages"

@@ -95,6 +95,7 @@ import com.velavpn.client.core.update.UpdateDownloadState
 import com.velavpn.client.core.vpn.AppBypassPacks
 import com.velavpn.client.core.vpn.BypassPackId
 import com.velavpn.client.core.vpn.InstalledAppDescriptor
+import com.velavpn.client.core.vpn.SplitTunnelPresets
 import com.velavpn.client.core.vpn.LogSource
 import com.velavpn.client.core.vpn.VelaTunCoreEngine
 import com.velavpn.client.data.prefs.CoreStrategy
@@ -133,21 +134,35 @@ internal fun SplitTunnelSubscreen(
     splitMode: SplitTunnelMode,
     splitPackages: Set<String>,
     installedApps: List<InstalledAppItem>,
+    isLockdownEnabled: Boolean = false,
     onSetSplitMode: (SplitTunnelMode) -> Unit,
     onToggleAppPackage: (String, Boolean) -> Unit,
     onToggleAppPack: (Set<String>) -> Unit,
+    onApplyRuBanksGovPreset: () -> Unit = {},
+    onClearAllSplitPackages: () -> Unit = {},
 ) {
     val haptics = LocalHapticFeedback.current
     var query by rememberSaveable { mutableStateOf("") }
+    var showOnlySelected by rememberSaveable { mutableStateOf(false) }
+    var showSystemApps by rememberSaveable { mutableStateOf(false) }
     val descriptors = remember(installedApps) {
         installedApps.map { InstalledAppDescriptor(it.packageName, it.isSystem) }
     }
-    val filteredApps = remember(installedApps, query, splitPackages) {
+    val installedPackageNames = remember(installedApps) {
+        installedApps.map { it.packageName }.toSet()
+    }
+    val presetResultPreview = remember(splitPackages, installedPackageNames) {
+        SplitTunnelPresets.applyRuBanksAndGov(splitPackages, installedPackageNames)
+    }
+    val filteredApps = remember(installedApps, query, splitPackages, showOnlySelected, showSystemApps) {
         val q = query.trim().lowercase()
-        val base = if (q.isEmpty()) installedApps else installedApps.filter {
-            it.label.lowercase().contains(q) || it.packageName.lowercase().contains(q)
-        }
-        base.sortedByDescending { splitPackages.contains(it.packageName) }
+        installedApps.filter { app ->
+            if (!showSystemApps && app.isSystem && !splitPackages.contains(app.packageName)) return@filter false
+            if (showOnlySelected && !splitPackages.contains(app.packageName)) return@filter false
+            q.isEmpty() ||
+                app.label.lowercase().contains(q) ||
+                app.packageName.lowercase().contains(q)
+        }.sortedByDescending { splitPackages.contains(it.packageName) }
     }
 
     LazyColumn(
@@ -155,6 +170,24 @@ internal fun SplitTunnelSubscreen(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        if (isLockdownEnabled) {
+            item(key = "lockdown_warning", contentType = "warning") {
+                VelaCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    cornerRadius = 16.dp,
+                    containerColor = VelaAmber.copy(alpha = 0.14f),
+                    borderColor = VelaAmber.copy(alpha = 0.45f),
+                    contentPadding = PaddingValues(14.dp),
+                ) {
+                    Text(
+                        text = "Режим Android Lockdown активен: система ограничивает исключения приложений, поэтому трафик вне VPN может быть заблокирован.",
+                        color = VelaAmber,
+                        fontSize = 12.sp,
+                    )
+                }
+            }
+        }
+
         item(key = "split_mode", contentType = "split_mode") {
             SettingsSectionCard(title = "Режим фильтрации") {
                 Row(
@@ -178,13 +211,39 @@ internal fun SplitTunnelSubscreen(
         }
 
         item(key = "split_packs", contentType = "split_packs") {
-            SettingsSectionCard(title = "Быстрые паки") {
+            SettingsSectionCard(title = "Пресеты и быстрые паки") {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    FilterChip(
+                        selected = presetResultPreview.matchedInstalledCount > 0 && presetResultPreview.addedCount == 0,
+                        enabled = presetResultPreview.matchedInstalledCount > 0,
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onApplyRuBanksGovPreset()
+                        },
+                        label = {
+                            val suffix = if (presetResultPreview.addedCount > 0) {
+                                "+${presetResultPreview.addedCount}"
+                            } else {
+                                "${presetResultPreview.matchedInstalledCount}"
+                            }
+                            Text(
+                                "${SplitTunnelPresets.PRESET_RU_BANKS_GOV_TITLE} ($suffix)",
+                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = VELA_TNUM),
+                            )
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        colors = FilterChipDefaults.filterChipColors(
+                            containerColor = VelaSurfaceHigh,
+                            labelColor = VelaMuted,
+                            selectedContainerColor = VelaActiveFill,
+                            selectedLabelColor = VelaEmerald,
+                        ),
+                    )
                     BypassPackId.entries.forEach { packId ->
                         val packInstalled = remember(descriptors, packId) {
                             AppBypassPacks.installedPackagesForPack(packId, descriptors)
@@ -222,27 +281,74 @@ internal fun SplitTunnelSubscreen(
                         )
                     }
                 }
+                if (splitPackages.isNotEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton(onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onClearAllSplitPackages()
+                        }) {
+                            Text("Сбросить всё (${splitPackages.size})", color = VelaRed, fontSize = 12.sp)
+                        }
+                    }
+                }
             }
         }
 
         item(key = "split_search", contentType = "search") {
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                placeholder = { Text("Поиск приложения или пакета", color = VelaMuted) },
-                leadingIcon = { Icon(Icons.Default.Search, null, tint = VelaMuted) },
-                singleLine = true,
-                shape = RoundedCornerShape(16.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = VelaSurface,
-                    unfocusedContainerColor = VelaSurface,
-                    focusedBorderColor = VelaEmerald,
-                    unfocusedBorderColor = VelaBorder,
-                    focusedTextColor = VelaText,
-                    unfocusedTextColor = VelaText,
-                ),
-                modifier = Modifier.fillMaxWidth(),
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text("Поиск приложения или пакета", color = VelaMuted) },
+                    leadingIcon = { Icon(Icons.Default.Search, null, tint = VelaMuted) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = VelaSurface,
+                        unfocusedContainerColor = VelaSurface,
+                        focusedBorderColor = VelaEmerald,
+                        unfocusedBorderColor = VelaBorder,
+                        focusedTextColor = VelaText,
+                        unfocusedTextColor = VelaText,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilterChip(
+                        selected = !showOnlySelected,
+                        onClick = { showOnlySelected = false },
+                        label = { Text("Все") },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = VelaActiveFill,
+                            selectedLabelColor = VelaEmerald,
+                        ),
+                    )
+                    FilterChip(
+                        selected = showOnlySelected,
+                        onClick = { showOnlySelected = true },
+                        label = { Text("Выбранные (${splitPackages.size})") },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = VelaActiveFill,
+                            selectedLabelColor = VelaEmerald,
+                        ),
+                    )
+                    FilterChip(
+                        selected = showSystemApps,
+                        onClick = { showSystemApps = !showSystemApps },
+                        label = { Text("Показать системные") },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = VelaActiveFill,
+                            selectedLabelColor = VelaEmerald,
+                        ),
+                    )
+                }
+            }
         }
 
         items(filteredApps, key = { it.packageName }, contentType = { "installed_app" }) { app ->

@@ -114,6 +114,9 @@ fun SettingsScreen(
     splitMode: SplitTunnelMode,
     splitPackages: Set<String>,
     installedApps: List<InstalledAppItem>,
+    isLockdownEnabled: Boolean = false,
+    onApplyRuBanksGovPreset: () -> Unit = {},
+    onClearAllSplitPackages: () -> Unit = {},
     lastCrashText: String?,
     logs: List<String>,
     autoCheckUpdatesEnabled: Boolean = true,
@@ -218,9 +221,12 @@ fun SettingsScreen(
                         splitMode = splitMode,
                         splitPackages = splitPackages,
                         installedApps = installedApps,
+                        isLockdownEnabled = isLockdownEnabled,
                         onSetSplitMode = onSetSplitMode,
                         onToggleAppPackage = onToggleAppPackage,
                         onToggleAppPack = onToggleAppPack,
+                        onApplyRuBanksGovPreset = onApplyRuBanksGovPreset,
+                        onClearAllSplitPackages = onClearAllSplitPackages,
                     )
 
                     SettingsSubscreen.APPEARANCE -> AppearanceSubscreen(

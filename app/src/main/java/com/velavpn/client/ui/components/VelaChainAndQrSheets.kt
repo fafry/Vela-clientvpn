@@ -62,8 +62,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
 import com.velavpn.client.core.subscription.NodeSharePayload
-import com.velavpn.client.core.subscription.encodeQrBitmap
+import com.velavpn.client.core.subscription.QrCodeCodec
 import com.velavpn.client.core.subscription.resolveSharePayload
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.velavpn.client.data.db.ProxyChainEntity
 import com.velavpn.client.data.db.ServerNodeEntity
 import com.velavpn.client.ui.theme.VelaAmber
@@ -541,12 +543,20 @@ fun NodeQrBottomSheet(
     val payload = remember(node.id) { resolveSharePayload(node) }
 
     var bitmap by remember(node.id) { mutableStateOf<ImageBitmap?>(null) }
+    var qrError by remember(node.id) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(node.id) {
         bitmap = null
+        qrError = null
         val ready = payload as? NodeSharePayload.Ready
         if (ready != null) {
-            bitmap = encodeQrBitmap(ready.uri, 640)?.asImageBitmap()
+            val res = withContext(Dispatchers.Default) {
+                QrCodeCodec.encodeToBitmap(ready.uri, 640)
+            }
+            res.fold(
+                onSuccess = { bitmap = it.asImageBitmap() },
+                onFailure = { qrError = it.message ?: "Не удалось сгенерировать QR-код" },
+            )
         }
     }
 
@@ -610,6 +620,19 @@ fun NodeQrBottomSheet(
                                             .size(230.dp)
                                             .clip(RoundedCornerShape(8.dp)),
                                     )
+                                } else if (qrError != null) {
+                                    Box(
+                                        modifier = Modifier.size(230.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = qrError!!,
+                                            color = Color(0xFFB91C1C),
+                                            fontSize = 12.sp,
+                                            textAlign = TextAlign.Center,
+                                            modifier = Modifier.padding(12.dp),
+                                        )
+                                    }
                                 } else {
                                     Box(
                                         modifier = Modifier
@@ -649,7 +672,7 @@ fun NodeQrBottomSheet(
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text("Копировать URI", fontWeight = FontWeight.SemiBold)
+                        Text("Копировать ссылку", fontWeight = FontWeight.SemiBold)
                     }
                 }
 
@@ -689,7 +712,7 @@ fun NodeQrBottomSheet(
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text("Копировать текст", fontWeight = FontWeight.SemiBold)
+                        Text("Скопировать конфигурацию", fontWeight = FontWeight.SemiBold)
                     }
                 }
             }

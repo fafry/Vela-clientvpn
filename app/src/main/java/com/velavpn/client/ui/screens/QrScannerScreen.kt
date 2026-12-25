@@ -6,10 +6,14 @@ import android.net.Uri
 import android.util.Size
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.border
@@ -29,6 +33,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.rounded.FlashOff
+import androidx.compose.material.icons.rounded.FlashOn
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -60,7 +66,7 @@ import com.google.zxing.BinaryBitmap
 import com.google.zxing.MultiFormatReader
 import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.common.HybridBinarizer
-import com.velavpn.client.core.subscription.QrBitmapDecoder
+import com.velavpn.client.core.subscription.QrCodeCodec
 import kotlinx.coroutines.launch
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -114,6 +120,10 @@ fun QrScannerScreen(
         )
     }
     var scanError by remember { mutableStateOf<String?>(null) }
+    var torchEnabled by remember { mutableStateOf(false) }
+    var hasFlashUnit by remember { mutableStateOf(false) }
+    var activeCamera by remember { mutableStateOf<Camera?>(null) }
+    var cameraProviderRef by remember { mutableStateOf<ProcessCameraProvider?>(null) }
     val handled = remember { AtomicBoolean(false) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -123,11 +133,11 @@ fun QrScannerScreen(
     }
 
     val galleryLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent(),
+        contract = ActivityResultContracts.PickVisualMedia(),
     ) { uri: Uri? ->
         if (uri != null) {
             scope.launch {
-                val decoded = QrBitmapDecoder.decodeFromGalleryUri(context, uri)
+                val decoded = QrCodeCodec.decodeFromGalleryUri(context, uri)
                 if (!decoded.isNullOrBlank()) {
                     handled.set(true)
                     onQrDetected(decoded)
@@ -144,9 +154,24 @@ fun QrScannerScreen(
         }
     }
 
+    LaunchedEffect(torchEnabled, activeCamera, hasFlashUnit) {
+        val cam = activeCamera
+        if (cam != null && hasFlashUnit) {
+            runCatching { cam.cameraControl.enableTorch(torchEnabled) }
+        }
+    }
+
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
     DisposableEffect(Unit) {
-        onDispose { analysisExecutor.shutdown() }
+        onDispose {
+            runCatching {
+                if (hasFlashUnit) activeCamera?.cameraControl?.enableTorch(false)
+            }
+            runCatching { cameraProviderRef?.unbindAll() }
+            activeCamera = null
+            cameraProviderRef = null
+            analysisExecutor.shutdown()
+        }
     }
 
     Surface(
@@ -178,13 +203,28 @@ fun QrScannerScreen(
                         color = VelaText,
                     )
                 }
-                OutlinedButton(
-                    onClick = { galleryLauncher.launch("image/*") },
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = VelaEmerald),
-                ) {
-                    Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.size(6.dp))
-                    Text("Галерея")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (hasCameraPermission && hasFlashUnit) {
+                        IconButton(onClick = { torchEnabled = !torchEnabled }) {
+                            Icon(
+                                imageVector = if (torchEnabled) Icons.Rounded.FlashOn else Icons.Rounded.FlashOff,
+                                contentDescription = if (torchEnabled) "Выключить фонарик" else "Включить фонарик",
+                                tint = if (torchEnabled) VelaEmerald else VelaText,
+                            )
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            galleryLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                            )
+                        },
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = VelaEmerald),
+                    ) {
+                        Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.size(6.dp))
+                        Text("Галерея")
+                    }
                 }
             }
 
@@ -216,8 +256,16 @@ fun QrScannerScreen(
                                 val preview = Preview.Builder().build().apply {
                                     surfaceProvider = previewView.surfaceProvider
                                 }
+                                val resolutionSelector = ResolutionSelector.Builder()
+                                    .setResolutionStrategy(
+                                        ResolutionStrategy(
+                                            Size(1280, 720),
+                                            ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
+                                        ),
+                                    )
+                                    .build()
                                 val analysis = ImageAnalysis.Builder()
-                                    .setTargetResolution(Size(1280, 720))
+                                    .setResolutionSelector(resolutionSelector)
                                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                                     .build()
                                     .apply {
@@ -265,12 +313,15 @@ fun QrScannerScreen(
 
                                 runCatching {
                                     provider.unbindAll()
-                                    provider.bindToLifecycle(
+                                    val camera = provider.bindToLifecycle(
                                         lifecycleOwner,
                                         CameraSelector.DEFAULT_BACK_CAMERA,
                                         preview,
                                         analysis,
                                     )
+                                    cameraProviderRef = provider
+                                    activeCamera = camera
+                                    hasFlashUnit = camera.cameraInfo.hasFlashUnit()
                                 }
                             }, ContextCompat.getMainExecutor(ctx))
                             previewView

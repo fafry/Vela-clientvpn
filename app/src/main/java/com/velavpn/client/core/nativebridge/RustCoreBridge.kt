@@ -291,7 +291,7 @@ object RustCoreBridge {
         scheme: String,
     ): String
 
-    private inline fun <T : Any> decodeEnvelope(
+    private fun <T : Any> decodeEnvelope(
         raw: String,
         dataSerializer: KSerializer<T>,
     ): NativeCallOutcome<T>? {
