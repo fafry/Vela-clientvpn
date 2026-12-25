@@ -63,7 +63,6 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.zxing.BinaryBitmap
-import com.google.zxing.MultiFormatReader
 import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.common.HybridBinarizer
 import com.velavpn.client.core.subscription.QrCodeCodec
@@ -249,7 +248,6 @@ fun QrScannerScreen(
                         factory = { ctx ->
                             val previewView = PreviewView(ctx)
                             val providerFuture = ProcessCameraProvider.getInstance(ctx)
-                            val reader = MultiFormatReader()
 
                             providerFuture.addListener({
                                 val provider = providerFuture.get()
@@ -272,36 +270,32 @@ fun QrScannerScreen(
                                         setAnalyzer(analysisExecutor) { imageProxy ->
                                             try {
                                                 if (!handled.get() && imageProxy.planes.isNotEmpty()) {
-                                                    runCatching {
-                                                        val plane = imageProxy.planes[0]
-                                                        val buffer = plane.buffer
-                                                        val rawBytes = ByteArray(buffer.remaining())
-                                                        buffer.get(rawBytes)
-                                                        val yBytes = copyYPlaneTightly(
-                                                            data = rawBytes,
-                                                            width = imageProxy.width,
-                                                            height = imageProxy.height,
-                                                            rowStride = plane.rowStride,
-                                                            pixelStride = plane.pixelStride,
-                                                        )
-                                                        val source = PlanarYUVLuminanceSource(
-                                                            yBytes,
-                                                            imageProxy.width,
-                                                            imageProxy.height,
-                                                            0,
-                                                            0,
-                                                            imageProxy.width,
-                                                            imageProxy.height,
-                                                            false,
-                                                        )
-                                                        val bitmap = BinaryBitmap(HybridBinarizer(source))
-                                                        val result = reader.decode(bitmap)
-                                                        if (result != null && result.text.isNotBlank() &&
-                                                            handled.compareAndSet(false, true)
-                                                        ) {
-                                                            ContextCompat.getMainExecutor(ctx).execute {
-                                                                onQrDetected(result.text)
-                                                            }
+                                                    val plane = imageProxy.planes[0]
+                                                    val buffer = plane.buffer
+                                                    val rawBytes = ByteArray(buffer.remaining())
+                                                    buffer.get(rawBytes)
+                                                    val yBytes = copyYPlaneTightly(
+                                                        data = rawBytes,
+                                                        width = imageProxy.width,
+                                                        height = imageProxy.height,
+                                                        rowStride = plane.rowStride,
+                                                        pixelStride = plane.pixelStride,
+                                                    )
+                                                    val source = PlanarYUVLuminanceSource(
+                                                        yBytes,
+                                                        imageProxy.width,
+                                                        imageProxy.height,
+                                                        0,
+                                                        0,
+                                                        imageProxy.width,
+                                                        imageProxy.height,
+                                                        false,
+                                                    )
+                                                    val bitmap = BinaryBitmap(HybridBinarizer(source))
+                                                    val text = QrCodeCodec.decodeBinaryBitmap(bitmap)
+                                                    if (!text.isNullOrBlank() && handled.compareAndSet(false, true)) {
+                                                        ContextCompat.getMainExecutor(ctx).execute {
+                                                            onQrDetected(text)
                                                         }
                                                     }
                                                 }

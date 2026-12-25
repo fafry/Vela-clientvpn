@@ -86,8 +86,10 @@ abstract class BaseVpnWorkerService : Service() {
             val safeOptions = options ?: Bundle()
             val safeKind = engineKind.orEmpty()
             val resolvedConfig = configJson?.takeIf { it.isNotBlank() }
-                ?: VpnIpcPayloadStore.readAndDelete(safeOptions.getString(AlwaysOnVpnPolicy.OPT_CONFIG_FILE))
-                    .orEmpty()
+                ?: VpnIpcPayloadStore.readAndDelete(
+                    filesDir,
+                    safeOptions.getString(AlwaysOnVpnPolicy.OPT_CONFIG_FILE),
+                ).orEmpty()
 
             activeHost = host
             val myGen = generation.incrementAndGet()

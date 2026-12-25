@@ -1,6 +1,7 @@
 package com.velavpn.client.core.vpn
 
 import android.content.Context
+import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
@@ -285,6 +286,81 @@ class PlatformInterfaceWrapper(
     }
 
     companion object {
+        const val INCLUDE_ONLY_EMPTY_ERROR =
+            "Режим \"Только выбранные приложения\": ни одно из выбранных приложений не найдено на устройстве. Обновите список в настройках Split Tunneling."
+
+        class SplitTunnelConfigurationException(message: String) : IllegalStateException(message)
+
+        internal fun applySplitTunnelPolicy(
+            splitMode: SplitTunnelMode,
+            splitPackages: Collection<String>,
+            extraExcludePackages: Collection<String>,
+            ownPackageName: String,
+            addAllowed: (String) -> Unit,
+            addDisallowed: (String) -> Boolean,
+            log: (String) -> Unit,
+        ) {
+            if (splitMode == SplitTunnelMode.INCLUDE_ONLY_SELECTED) {
+                val unique = LinkedHashSet<String>()
+                var skippedSelf = false
+                for (raw in splitPackages) {
+                    val pkg = raw.trim()
+                    if (pkg.isEmpty()) continue
+                    if (pkg == ownPackageName) {
+                        skippedSelf = true
+                        continue
+                    }
+                    unique.add(pkg)
+                }
+                if (skippedSelf) {
+                    log("SplitTunnelMode.INCLUDE_ONLY_SELECTED: skipping own package $ownPackageName")
+                }
+                if (unique.isEmpty()) {
+                    log("SplitTunnelMode.INCLUDE_ONLY_SELECTED: empty selected package list; aborting TUN establish (fail-closed)")
+                    throw SplitTunnelConfigurationException(INCLUDE_ONLY_EMPTY_ERROR)
+                }
+                var addedCount = 0
+                val missing = mutableListOf<String>()
+                for (pkg in unique) {
+                    try {
+                        addAllowed(pkg)
+                        addedCount++
+                    } catch (_: PackageManager.NameNotFoundException) {
+                        missing.add(pkg)
+                    } catch (e: IllegalArgumentException) {
+                        missing.add(pkg)
+                        log("SplitTunnelMode.INCLUDE_ONLY_SELECTED: rejected package $pkg (${e.message})")
+                    } catch (e: SecurityException) {
+                        missing.add(pkg)
+                        log("SplitTunnelMode.INCLUDE_ONLY_SELECTED: security error for package $pkg (${e.message})")
+                    }
+                }
+                if (addedCount == 0) {
+                    log("SplitTunnelMode.INCLUDE_ONLY_SELECTED: none of ${unique.size} selected apps could be added; aborting TUN establish (fail-closed)")
+                    throw SplitTunnelConfigurationException(INCLUDE_ONLY_EMPTY_ERROR)
+                }
+                if (missing.isNotEmpty()) {
+                    log("SplitTunnelMode.INCLUDE_ONLY_SELECTED: applied $addedCount/${unique.size} apps; skipped missing/unavailable: ${missing.joinToString(", ")}")
+                }
+                return
+            }
+
+            addDisallowed(ownPackageName)
+            val cleanExclude = splitPackages.asSequence()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && it != ownPackageName }
+                .toSet()
+            for (pkg in cleanExclude) {
+                addDisallowed(pkg)
+            }
+            for (raw in extraExcludePackages) {
+                val pkg = raw.trim()
+                if (pkg.isNotEmpty() && pkg != ownPackageName) {
+                    addDisallowed(pkg)
+                }
+            }
+        }
+
         fun establishFromSpec(
             vpnService: VpnService,
             spec: TunConfigSpec,
@@ -349,56 +425,22 @@ class PlatformInterfaceWrapper(
             val ownPkg = vpnService.packageName
             val splitMode = runCatching { SplitTunnelMode.valueOf(spec.splitMode) }
                 .getOrDefault(SplitTunnelMode.EXCLUDE_SELECTED)
-            val cleanPackages = spec.splitPackages.filter { it.isNotBlank() && it != ownPkg }.toSet()
-            var allowedApplied = false
-            if (splitMode == SplitTunnelMode.INCLUDE_ONLY_SELECTED && cleanPackages.isNotEmpty()) {
-                var addedCount = 0
-                for (pkg in cleanPackages) {
-                    if (runCatching { builder.addAllowedApplication(pkg) }.isSuccess) {
-                        addedCount++
-                    }
-                }
-                allowedApplied = addedCount > 0
-                if (!allowedApplied) {
-                    VpnRuntimeState.appendLog(
-                        "SplitTunnelMode.INCLUDE_ONLY_SELECTED: none of ${cleanPackages.size} selected apps installed; falling back to excluding Vela only",
-                        LogSource.SING_BOX,
+            applySplitTunnelPolicy(
+                splitMode = splitMode,
+                splitPackages = spec.splitPackages,
+                extraExcludePackages = spec.extraExcludePackages,
+                ownPackageName = ownPkg,
+                addAllowed = { pkg -> builder.addAllowedApplication(pkg) },
+                addDisallowed = { pkg ->
+                    AlwaysOnVpnPolicy.applyDisallowedPackageSafely(
+                        builder = builder,
+                        packageName = pkg,
+                        isLockdownEnabled = isLockdownEnabled,
+                        log = { msg -> VpnRuntimeState.appendLog(msg, LogSource.SING_BOX) },
                     )
-                }
-            } else if (splitMode == SplitTunnelMode.INCLUDE_ONLY_SELECTED) {
-                VpnRuntimeState.appendLog(
-                    "SplitTunnelMode.INCLUDE_ONLY_SELECTED has no selected apps; falling back to excluding Vela only",
-                    LogSource.SING_BOX,
-                )
-            }
-            if (!allowedApplied) {
-                AlwaysOnVpnPolicy.applyDisallowedPackageSafely(
-                    builder = builder,
-                    packageName = ownPkg,
-                    isLockdownEnabled = isLockdownEnabled,
-                    log = { msg -> VpnRuntimeState.appendLog(msg, LogSource.SING_BOX) },
-                )
-                if (splitMode != SplitTunnelMode.INCLUDE_ONLY_SELECTED) {
-                    for (pkg in cleanPackages) {
-                        AlwaysOnVpnPolicy.applyDisallowedPackageSafely(
-                            builder = builder,
-                            packageName = pkg,
-                            isLockdownEnabled = isLockdownEnabled,
-                            log = { msg -> VpnRuntimeState.appendLog(msg, LogSource.SING_BOX) },
-                        )
-                    }
-                    for (pkg in spec.extraExcludePackages) {
-                        if (pkg.isNotBlank() && pkg != ownPkg) {
-                            AlwaysOnVpnPolicy.applyDisallowedPackageSafely(
-                                builder = builder,
-                                packageName = pkg,
-                                isLockdownEnabled = isLockdownEnabled,
-                                log = { msg -> VpnRuntimeState.appendLog(msg, LogSource.SING_BOX) },
-                            )
-                        }
-                    }
-                }
-            }
+                },
+                log = { msg -> VpnRuntimeState.appendLog(msg, LogSource.SING_BOX) },
+            )
 
             return runCatching { builder.establish() }.onFailure { err ->
                 VpnRuntimeState.appendLog("VpnService.Builder.establish error: ${err.message}", LogSource.APP)

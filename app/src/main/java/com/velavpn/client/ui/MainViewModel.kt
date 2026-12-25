@@ -1202,7 +1202,13 @@ class MainViewModel @Inject constructor(
 
     fun addOrMoveQuickRoutingRule(target: String, action: QuickRuleAction) {
         viewModelScope.launch {
-            val normalized = repo.addOrMoveQuickRoutingRule(target, action) ?: return@launch
+            val normalized = repo.addOrMoveQuickRoutingRule(target, action)
+            if (normalized == null) {
+                val msg = com.velavpn.client.core.connections.QuickRoutingRuleHelper.INVALID_TARGET_ERROR
+                localPrefs.update { it.copy(statusMessage = msg) }
+                VpnRuntimeState.appendLog("Quick rule rejected (invalid target): $target", LogSource.APP)
+                return@launch
+            }
             if (!prefsStore.routingProfilesEnabled) {
                 prefsStore.routingProfilesEnabled = true
                 localPrefs.update { it.copy(routingProfilesEnabled = true) }

@@ -72,6 +72,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.velavpn.client.core.connections.ConnectionEvent
 import com.velavpn.client.core.connections.DomainUtils
+import com.velavpn.client.core.connections.QuickRoutingRuleHelper
 import com.velavpn.client.core.vpn.VpnStatus
 import com.velavpn.client.data.db.RoutingAction
 import com.velavpn.client.data.db.RoutingMatchType
@@ -157,26 +158,37 @@ fun LiveConnectionsScreen(
     }
 
     val triggerRuleAdded: (String, RoutingMatchType, RoutingAction, String) -> Unit =
-        { pattern, matchType, action, label ->
-            onAddDomainRule(pattern, matchType, action)
-            showReconnectBanner = true
-            scope.launch {
-                snackbarHostState.currentSnackbarData?.dismiss()
-                if (vpnStatus == VpnStatus.CONNECTED) {
-                    val res = snackbarHostState.showSnackbar(
-                        message = label,
-                        actionLabel = "Применить сейчас",
-                        duration = SnackbarDuration.Long,
-                    )
-                    if (res == SnackbarResult.ActionPerformed) {
-                        onReconnectVpn()
-                        showReconnectBanner = false
-                    }
-                } else {
+        { pattern, _, action, label ->
+            val normalized = QuickRoutingRuleHelper.normalizeTarget(pattern)
+            if (normalized == null) {
+                scope.launch {
+                    snackbarHostState.currentSnackbarData?.dismiss()
                     snackbarHostState.showSnackbar(
-                        message = label,
+                        message = QuickRoutingRuleHelper.INVALID_TARGET_ERROR,
                         duration = SnackbarDuration.Short,
                     )
+                }
+            } else {
+                onAddDomainRule(normalized.pattern, normalized.matchType, action)
+                showReconnectBanner = true
+                scope.launch {
+                    snackbarHostState.currentSnackbarData?.dismiss()
+                    if (vpnStatus == VpnStatus.CONNECTED) {
+                        val res = snackbarHostState.showSnackbar(
+                            message = label,
+                            actionLabel = "Применить сейчас",
+                            duration = SnackbarDuration.Long,
+                        )
+                        if (res == SnackbarResult.ActionPerformed) {
+                            onReconnectVpn()
+                            showReconnectBanner = false
+                        }
+                    } else {
+                        snackbarHostState.showSnackbar(
+                            message = label,
+                            duration = SnackbarDuration.Short,
+                        )
+                    }
                 }
             }
         }

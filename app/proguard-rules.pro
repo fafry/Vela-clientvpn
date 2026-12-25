@@ -36,6 +36,7 @@
 -keep class com.velavpn.client.core.vpn.XrayWorkerService { *; }
 -keep class com.velavpn.client.core.vpn.SingBoxWorkerService { *; }
 -keep class com.velavpn.client.core.vpn.BootCompletedReceiver { *; }
+# PersistedRuntimeState includes v1.2.1 fields: sessionGeneration, lastHeartbeatAtMs
 -keep class com.velavpn.client.core.vpn.VpnIpcBridge$PersistedRuntimeState { *; }
 -keepclassmembers class * implements android.os.Parcelable {
     public static final android.os.Parcelable$Creator CREATOR;

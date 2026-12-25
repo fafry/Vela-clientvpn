@@ -69,13 +69,16 @@ class ConnectionLogBuffer(private val maxSize: Int = MAX_CONNECTION_EVENTS) {
             val next = if (_groupByDomain.value) {
                 val lowerHost = cleanHost.lowercase()
                 val lowerOutbound = outbound.lowercase()
+                val lowerNetwork = network.trim().lowercase()
                 val existing = current.firstOrNull {
                     it.host.lowercase() == lowerHost &&
-                        it.outbound.lowercase() == lowerOutbound
+                        it.outbound.lowercase() == lowerOutbound &&
+                        it.network.trim().lowercase() == lowerNetwork &&
+                        it.port == port
                 }
                 if (existing != null) {
                     val merged = existing.copy(
-                        port = if (port > 0) port else existing.port,
+                        port = port,
                         network = network,
                         rawTag = rawTag.ifBlank { existing.rawTag },
                         core = core,

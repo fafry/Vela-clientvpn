@@ -104,9 +104,9 @@ class ReleaseReadinessFixesTest {
             val file = VpnIpcPayloadStore.writePayload(dir, "cfg", payload)
             assertTrue(file.exists())
 
-            assertEquals(payload, VpnIpcPayloadStore.readAndDelete(file.absolutePath))
+            assertEquals(payload, VpnIpcPayloadStore.readAndDelete(dir, file.name))
             assertFalse(file.exists())
-            assertNull(VpnIpcPayloadStore.readAndDelete(file.absolutePath))
+            assertNull(VpnIpcPayloadStore.readAndDelete(dir, file.name))
 
             val cooldowns = mapOf(1L to 1_000L, 2L to 2_000L)
             val encoded = VpnIpcPayloadStore.encodeCooldowns(cooldowns)

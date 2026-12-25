@@ -8,13 +8,23 @@ import javax.crypto.spec.SecretKeySpec
 
 /**
  * Decryption hook for custom encrypted subscription payloads (`myvpn://crypt/...`
- * or `happ://crypt...` / AES-256-GCM envelope).
+ * or `AES256GCM:` envelope).
  *
  * Supported formats:
- * 1) Plain URL inside `myvpn://crypt/base64:<url_or_body>`
- * 2) Custom AES-256-GCM payload: `AES256GCM:<base64(iv_12bytes + ciphertext_with_tag)>`
- *    when a shared key or pass-phrase is provided.
+ * 1) Plain URL or body inside `myvpn://crypt/base64:<base64_utf8>`
+ * 2) Legacy AES-256-GCM envelope: `AES256GCM:<base64(iv_12bytes || ciphertext || gcm_tag_16bytes)>`
+ *    (optionally prefixed with `myvpn://crypt/`).
  * 3) Pass-through for standard unencrypted payloads.
+ *
+ * Legacy key derivation contract (kept unchanged for compatibility with existing
+ * encrypted subscriptions and third-party generators):
+ * - `keyBytes = SHA-256(UTF-8(passphrase))` (32 bytes / AES-256 key, no salt or stretching).
+ * - Cipher: `AES/GCM/NoPadding`, random 12-byte IV, 128-bit authentication tag, no AAD.
+ * - Because no slow KDF is applied, callers/providers **must** supply high-entropy keys
+ *   (at least 128 bits of randomness, e.g. 22+ Base64URL chars or 32+ hex chars), never
+ *   short human-memorized passwords.
+ *
+ * Security invariant: neither `keySeed` nor the decrypted payload is ever logged by this class.
  */
 object SubscriptionDecryptor {
 

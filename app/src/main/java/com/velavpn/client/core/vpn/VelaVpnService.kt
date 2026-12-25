@@ -235,6 +235,7 @@ class VelaVpnService : VpnService() {
 
     private fun handleExplicitStart(intent: Intent) {
         val configJson = VpnIpcPayloadStore.readAndDelete(
+            filesDir,
             intent.getStringExtra(EXTRA_CONFIG_FILE),
         ) ?: intent.getStringExtra(EXTRA_CONFIG_JSON)
         val nodeId = intent.getLongExtra(EXTRA_NODE_ID, -1L).takeIf { it > 0L }
@@ -258,6 +259,7 @@ class VelaVpnService : VpnService() {
         val autoFailoverEnabled = intent.getBooleanExtra(EXTRA_FAILOVER_ENABLED, false)
         val autoSelectMode = intent.getBooleanExtra(EXTRA_AUTO_SELECT_MODE, false)
         val failoverContextJson = VpnIpcPayloadStore.readAndDelete(
+            filesDir,
             intent.getStringExtra(EXTRA_FAILOVER_CONTEXT_FILE),
         ) ?: intent.getStringExtra(EXTRA_FAILOVER_CONTEXT_JSON)
         val preservedCooldowns = VpnIpcPayloadStore.decodeCooldowns(
@@ -782,7 +784,7 @@ class VelaVpnService : VpnService() {
         val bytes = configJson.toByteArray(Charsets.UTF_8)
         return if (bytes.size > AlwaysOnVpnPolicy.MAX_INLINE_CONFIG_BYTES) {
             val file = VpnIpcPayloadStore.writePayload(filesDir, "wcfg", configJson)
-            options.putString(AlwaysOnVpnPolicy.OPT_CONFIG_FILE, file.absolutePath)
+            options.putString(AlwaysOnVpnPolicy.OPT_CONFIG_FILE, file.name)
             ""
         } else {
             configJson
@@ -834,11 +836,23 @@ class VelaVpnService : VpnService() {
             if (spec == null) return null
             if (myGen != stateGeneration.get()) return null
             val lockdown = AlwaysOnVpnPolicy.isLockdownEnabledCompat(this@VelaVpnService)
-            val pfd = PlatformInterfaceWrapper.establishFromSpec(
-                vpnService = this@VelaVpnService,
-                spec = spec,
-                isLockdownEnabled = lockdown,
-            ) ?: return null
+            val pfd = try {
+                PlatformInterfaceWrapper.establishFromSpec(
+                    vpnService = this@VelaVpnService,
+                    spec = spec,
+                    isLockdownEnabled = lockdown,
+                )
+            } catch (e: PlatformInterfaceWrapper.Companion.SplitTunnelConfigurationException) {
+                val msg = e.message ?: PlatformInterfaceWrapper.INCLUDE_ONLY_EMPTY_ERROR
+                failClosedSplitErrorGen = myGen
+                VpnRuntimeState.appendLog("openTun aborted (fail-closed): $msg", LogSource.APP)
+                serviceScope.launch {
+                    if (myGen == stateGeneration.get()) {
+                        handleTunnelErrorLocked(myGen, nodeId, nodeName, coreType, msg)
+                    }
+                }
+                return null
+            } ?: return null
 
             val stored = runBlocking {
                 lifecycleMutex.withLock {
@@ -878,6 +892,10 @@ class VelaVpnService : VpnService() {
             val msg = message.orEmpty().ifBlank { "Engine error" }
             if (myGen != stateGeneration.get()) {
                 VpnRuntimeState.appendLog("Ignoring stale core error (gen=$myGen): $msg", LogSource.APP)
+                return
+            }
+            if (failClosedSplitErrorGen == myGen) {
+                VpnRuntimeState.appendLog("Ignoring follow-up core error after fail-closed split tunneling abort: $msg", LogSource.APP)
                 return
             }
             VpnRuntimeState.appendLog("Core error: $msg", LogSource.APP)
@@ -1793,7 +1811,10 @@ class VelaVpnService : VpnService() {
         super.onRevoke()
     }
 
+    @Volatile private var failClosedSplitErrorGen: Long = -1L
+
     override fun onDestroy() {
+        VpnIpcBridge.stopWorkerHeartbeat()
         startJob?.cancel()
         pauseJob?.cancel()
         pauseJob = null
@@ -2066,14 +2087,14 @@ class VelaVpnService : VpnService() {
             localProxyConfig: LocalProxyConfig = LocalProxySession.DISABLED,
             killSwitchEnabled: Boolean = false,
         ) {
-            val configFilePath = VpnIpcPayloadStore.writePayload(context.filesDir, "cfg", configJson).absolutePath
-            val failoverFilePath = failoverContextJson?.takeIf { it.isNotBlank() }?.let {
-                VpnIpcPayloadStore.writePayload(context.filesDir, "fo", it).absolutePath
+            val configFileName = VpnIpcPayloadStore.writePayload(context.filesDir, "cfg", configJson).name
+            val failoverFileName = failoverContextJson?.takeIf { it.isNotBlank() }?.let {
+                VpnIpcPayloadStore.writePayload(context.filesDir, "fo", it).name
             }
 
             val intent = Intent(context, VelaVpnService::class.java).apply {
                 action = ACTION_START
-                putExtra(EXTRA_CONFIG_FILE, configFilePath)
+                putExtra(EXTRA_CONFIG_FILE, configFileName)
                 putExtra(EXTRA_NODE_ID, nodeId)
                 putExtra(EXTRA_NODE_NAME, nodeName)
                 putExtra(EXTRA_CORE_TYPE, coreType.name)
@@ -2092,8 +2113,8 @@ class VelaVpnService : VpnService() {
                     EXTRA_LOCAL_PROXY_JSON,
                     Json.encodeToString(LocalProxyConfig.serializer(), localProxyConfig),
                 )
-                if (failoverFilePath != null) {
-                    putExtra(EXTRA_FAILOVER_CONTEXT_FILE, failoverFilePath)
+                if (failoverFileName != null) {
+                    putExtra(EXTRA_FAILOVER_CONTEXT_FILE, failoverFileName)
                 }
                 if (failoverCooldowns.isNotEmpty()) {
                     putExtra(EXTRA_FAILOVER_COOLDOWNS, VpnIpcPayloadStore.encodeCooldowns(failoverCooldowns))

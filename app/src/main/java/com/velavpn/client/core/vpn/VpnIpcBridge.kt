@@ -14,18 +14,23 @@ import com.velavpn.client.core.connections.SingBoxConnectionLogParser
 import com.velavpn.client.core.connections.XrayAccessLogParser
 import com.velavpn.client.data.prefs.CoreType
 import com.velavpn.client.widget.VpnWidgetUpdater
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.encodeToString
 import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.io.FileInputStream
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.atomic.AtomicLong
 
 object ProcessHelper {
     fun currentProcessName(context: Context? = null): String {
@@ -58,7 +63,10 @@ object ProcessHelper {
 
 /**
  * Lightweight broadcast bridge syncing VPN state, traffic, and core logs
- * from the isolated :singbox / :xray service processes into the main UI process.
+ * from the isolated :vpn / :singbox / :xray service processes into the main UI process.
+ *
+ * Uses monotonic [sessionGeneration], per-query [requestId], and periodic heartbeat
+ * timestamps so stale broadcasts or slow cold starts never clobber valid runtime state.
  */
 object VpnIpcBridge {
     private const val ACTION_IPC_STATUS = "com.velavpn.client.ipc.VPN_STATUS"
@@ -66,6 +74,7 @@ object VpnIpcBridge {
     private const val ACTION_IPC_LOG = "com.velavpn.client.ipc.VPN_LOG"
     private const val ACTION_IPC_CONN = "com.velavpn.client.ipc.VPN_CONN"
     const val ACTION_QUERY_STATE = "com.velavpn.client.ipc.QUERY_STATE"
+    const val ACTION_STATE_SNAPSHOT = "com.velavpn.client.ipc.STATE_SNAPSHOT"
 
     private const val EXTRA_STATUS = "status"
     private const val EXTRA_NODE_ID = "node_id"
@@ -77,6 +86,9 @@ object VpnIpcBridge {
     private const val EXTRA_KILL_SWITCH_BLOCKING = "kill_switch_blocking"
     private const val EXTRA_IS_ALWAYS_ON = "is_always_on"
     private const val EXTRA_IS_LOCKDOWN_ENABLED = "is_lockdown_enabled"
+    const val EXTRA_SESSION_GENERATION = "session_generation"
+    const val EXTRA_REQUEST_ID = "request_id"
+    const val EXTRA_HEARTBEAT_AT_MS = "last_heartbeat_at_ms"
 
     private const val EXTRA_UP_BYTES = "up_bytes"
     private const val EXTRA_DOWN_BYTES = "down_bytes"
@@ -94,6 +106,8 @@ object VpnIpcBridge {
     private const val EXTRA_CONN_CORE = "conn_core"
 
     private const val STATE_FILE_NAME = "runtime_state.json"
+    private const val HEARTBEAT_INTERVAL_MS = 15_000L
+    val DEFAULT_VERIFY_TIMEOUTS_MS: LongArray = longArrayOf(750L, 1250L)
 
     @Serializable
     data class PersistedRuntimeState(
@@ -108,16 +122,38 @@ object VpnIpcBridge {
         val isAlwaysOn: Boolean = false,
         val isLockdownEnabled: Boolean = false,
         val updatedAtMs: Long = 0L,
+        val sessionGeneration: Long = 0L,
+        val lastHeartbeatAtMs: Long = 0L,
     )
 
     private val stateJson = Json { ignoreUnknownKeys = true }
     private val syncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    private val workerSessionGen = AtomicLong(0L)
+    private val observedSessionGen = AtomicLong(0L)
+    private val requestIdGen = AtomicLong(0L)
+    private val activeRequestId = AtomicLong(0L)
+    private val lastHeartbeatAtMs = AtomicLong(0L)
+
     @Volatile
-    private var lastWorkerReplyMs: Long = 0L
+    private var pendingSnapshotReply: CompletableDeferred<Boolean>? = null
+
+    @Volatile
+    private var heartbeatJob: Job? = null
 
     private fun stateFile(context: Context): File =
         File(File(context.filesDir, "ipc").apply { mkdirs() }, STATE_FILE_NAME)
+
+    internal fun nextWorkerSessionGeneration(context: Context): Long {
+        val persistedGen = loadPersistedState(context)?.sessionGeneration ?: 0L
+        return workerSessionGen.updateAndGet { current ->
+            maxOf(current, persistedGen) + 1L
+        }
+    }
+
+    internal fun currentWorkerSessionGeneration(): Long = workerSessionGen.get()
+
+    internal fun currentLastHeartbeatMs(): Long = lastHeartbeatAtMs.get()
 
     fun persistState(
         context: Context,
@@ -130,10 +166,14 @@ object VpnIpcBridge {
         localProxyConfig: LocalProxyConfig? = VpnRuntimeState.localProxyConfig,
         isAlwaysOn: Boolean = VpnRuntimeState.isAlwaysOn.value,
         isLockdownEnabled: Boolean = VpnRuntimeState.isLockdownEnabled.value,
+        sessionGeneration: Long = workerSessionGen.get().coerceAtLeast(observedSessionGen.get()),
+        heartbeatMs: Long = lastHeartbeatAtMs.get(),
     ) {
         runCatching {
             val target = stateFile(context)
             val tmp = File(target.parentFile, "$STATE_FILE_NAME.${Process.myPid()}.tmp")
+            val now = System.currentTimeMillis()
+            val effectiveHeartbeat = if (heartbeatMs > 0L) heartbeatMs else now
             val payload = PersistedRuntimeState(
                 status = status.name,
                 nodeId = nodeId,
@@ -145,7 +185,9 @@ object VpnIpcBridge {
                 isKillSwitchBlocking = status == VpnStatus.RECONNECTING_BLOCKED,
                 isAlwaysOn = isAlwaysOn,
                 isLockdownEnabled = isLockdownEnabled,
-                updatedAtMs = System.currentTimeMillis(),
+                updatedAtMs = now,
+                sessionGeneration = sessionGeneration,
+                lastHeartbeatAtMs = effectiveHeartbeat,
             )
             tmp.writeText(stateJson.encodeToString(payload), StandardCharsets.UTF_8)
             if (!tmp.renameTo(target)) {
@@ -165,6 +207,12 @@ object VpnIpcBridge {
         val persisted = loadPersistedState(context) ?: return
         val status = runCatching { VpnStatus.valueOf(persisted.status) }.getOrNull() ?: return
         val coreType = persisted.coreType?.let { runCatching { CoreType.valueOf(it) }.getOrNull() }
+        if (persisted.sessionGeneration > 0L) {
+            observedSessionGen.updateAndGet { maxOf(it, persisted.sessionGeneration) }
+        }
+        if (persisted.lastHeartbeatAtMs > 0L) {
+            lastHeartbeatAtMs.updateAndGet { maxOf(it, persisted.lastHeartbeatAtMs) }
+        }
         if (!persisted.clashApiSecret.isNullOrBlank()) {
             VpnRuntimeState.clashApiSecret = persisted.clashApiSecret
         }
@@ -200,30 +248,184 @@ object VpnIpcBridge {
 
     private fun isAnyWorkerProcessAlive(context: Context): Boolean = isVpnHostProcessAlive(context)
 
-    private fun verifyHydratedStateAsync(context: Context, syncStartedMs: Long) {
+    /**
+     * Evaluates whether an incoming status/snapshot broadcast should be accepted.
+     * Drops replies with mismatched [requestId] or older [sessionGeneration].
+     */
+    internal fun shouldAcceptIncomingStatus(
+        incomingStatus: VpnStatus,
+        incomingCore: CoreType?,
+        incomingSessionGen: Long,
+        currentSessionGen: Long,
+        incomingRequestId: Long,
+        expectedRequestId: Long,
+        currentStatus: VpnStatus,
+        activeCore: CoreType?,
+    ): Boolean {
+        if (incomingRequestId != 0L && expectedRequestId != 0L && incomingRequestId != expectedRequestId) {
+            return false
+        }
+        if (incomingSessionGen > 0L && currentSessionGen > 0L && incomingSessionGen < currentSessionGen) {
+            return false
+        }
+        return !shouldIgnoreStaleStatus(
+            incomingStatus = incomingStatus,
+            incomingCore = incomingCore,
+            currentStatus = currentStatus,
+            activeCore = activeCore,
+        )
+    }
+
+    /**
+     * Determines whether a hydrated CONNECTED/CONNECTING state should be reset to DISCONNECTED.
+     * Never resets unless every retry attempt timed out AND the worker process is confirmed absent.
+     */
+    internal fun shouldResetHydratedToDisconnected(
+        hydratedStatus: VpnStatus,
+        receivedValidReply: Boolean,
+        allAttemptsTimedOut: Boolean,
+        workerProcessAlive: Boolean,
+    ): Boolean {
+        if (hydratedStatus != VpnStatus.CONNECTED && hydratedStatus != VpnStatus.CONNECTING) {
+            return false
+        }
+        if (receivedValidReply) return false
+        return allAttemptsTimedOut && !workerProcessAlive
+    }
+
+    /**
+     * Pure retry loop for state hydration verification, extracted for deterministic unit tests.
+     * Returns `true` if state should be reset to DISCONNECTED, `false` to preserve it.
+     */
+    internal suspend fun verifyStateWithRetries(
+        hydratedStatus: VpnStatus,
+        retryTimeoutsMs: LongArray = DEFAULT_VERIFY_TIMEOUTS_MS,
+        sendQuery: (requestId: Long) -> Unit,
+        awaitReply: suspend (requestId: Long, timeoutMs: Long) -> Boolean,
+        isWorkerAlive: () -> Boolean,
+        nextReqId: () -> Long = { requestIdGen.incrementAndGet() },
+    ): Boolean {
+        if (hydratedStatus != VpnStatus.CONNECTED && hydratedStatus != VpnStatus.CONNECTING) {
+            return false
+        }
+        var gotReply = false
+        for (timeoutMs in retryTimeoutsMs) {
+            val reqId = nextReqId()
+            sendQuery(reqId)
+            if (awaitReply(reqId, timeoutMs)) {
+                gotReply = true
+                break
+            }
+        }
+        return shouldResetHydratedToDisconnected(
+            hydratedStatus = hydratedStatus,
+            receivedValidReply = gotReply,
+            allAttemptsTimedOut = !gotReply,
+            workerProcessAlive = if (gotReply) true else isWorkerAlive(),
+        )
+    }
+
+    private fun verifyHydratedStateAsync(
+        context: Context,
+        retryTimeoutsMs: LongArray = DEFAULT_VERIFY_TIMEOUTS_MS,
+    ) {
         val ctx = context.applicationContext
         val statusAfterHydrate = VpnRuntimeState.status.value
-        // Keep legitimate PAUSED state across worker/UI restarts.
         if (statusAfterHydrate != VpnStatus.CONNECTED && statusAfterHydrate != VpnStatus.CONNECTING) {
             return
         }
         syncScope.launch {
-            delay(600L)
-            if (lastWorkerReplyMs >= syncStartedMs) return@launch
+            val shouldReset = verifyStateWithRetries(
+                hydratedStatus = statusAfterHydrate,
+                retryTimeoutsMs = retryTimeoutsMs,
+                sendQuery = { reqId ->
+                    val deferred = CompletableDeferred<Boolean>()
+                    activeRequestId.set(reqId)
+                    pendingSnapshotReply = deferred
+                    requestStateSync(ctx, reqId)
+                },
+                awaitReply = { _, timeoutMs ->
+                    val deferred = pendingSnapshotReply
+                    val ok = deferred != null && (withTimeoutOrNull(timeoutMs) { deferred.await() } == true)
+                    if (ok) {
+                        pendingSnapshotReply = null
+                    }
+                    ok
+                },
+                isWorkerAlive = { isAnyWorkerProcessAlive(ctx) },
+            )
+            pendingSnapshotReply = null
+            activeRequestId.set(0L)
+            if (!shouldReset) return@launch
             val current = VpnRuntimeState.status.value
             if (current != VpnStatus.CONNECTED && current != VpnStatus.CONNECTING) return@launch
-            if (!isAnyWorkerProcessAlive(ctx)) {
-                persistState(ctx, VpnStatus.DISCONNECTED, null, null, null, null, null)
-                VpnRuntimeState.updateStatus(VpnStatus.DISCONNECTED)
-                VpnWidgetUpdater.updateAllAsync(ctx)
-            }
+            val nextGen = observedSessionGen.incrementAndGet()
+            persistState(
+                ctx,
+                VpnStatus.DISCONNECTED,
+                null,
+                null,
+                null,
+                null,
+                null,
+                sessionGeneration = nextGen,
+            )
+            VpnRuntimeState.updateStatus(VpnStatus.DISCONNECTED)
+            VpnWidgetUpdater.updateAllAsync(ctx)
         }
     }
 
-    fun requestStateSync(context: Context) {
+    fun requestStateSync(context: Context, requestId: Long = requestIdGen.incrementAndGet()) {
         runCatching {
-            val intent = Intent(ACTION_QUERY_STATE).apply { setPackage(context.packageName) }
+            val intent = Intent(ACTION_QUERY_STATE).apply {
+                setPackage(context.packageName)
+                putExtra(EXTRA_REQUEST_ID, requestId)
+            }
             context.sendBroadcast(intent)
+        }
+    }
+
+    fun stopWorkerHeartbeat() {
+        heartbeatJob?.cancel()
+        heartbeatJob = null
+    }
+
+    private fun startOrMaintainWorkerHeartbeat(
+        ctx: Context,
+        status: VpnStatus,
+        sendSnapshot: (Long) -> Unit,
+    ) {
+        val active = status == VpnStatus.CONNECTED ||
+            status == VpnStatus.CONNECTING ||
+            status == VpnStatus.PAUSED ||
+            status == VpnStatus.RECONNECTING_BLOCKED
+        if (!active) {
+            stopWorkerHeartbeat()
+            return
+        }
+        if (heartbeatJob?.isActive == true) return
+        heartbeatJob = syncScope.launch {
+            while (isActive) {
+                delay(HEARTBEAT_INTERVAL_MS)
+                val current = VpnRuntimeState.status.value
+                if (current == VpnStatus.DISCONNECTED || current == VpnStatus.ERROR) {
+                    break
+                }
+                val now = System.currentTimeMillis()
+                lastHeartbeatAtMs.set(now)
+                persistState(
+                    context = ctx,
+                    status = current,
+                    nodeId = VpnRuntimeState.activeNodeId.value,
+                    nodeName = VpnRuntimeState.activeNodeName.value,
+                    coreType = VpnRuntimeState.activeCore.value,
+                    error = VpnRuntimeState.lastError.value,
+                    clashApiSecret = VpnRuntimeState.clashApiSecret,
+                    sessionGeneration = workerSessionGen.get(),
+                    heartbeatMs = now,
+                )
+                sendSnapshot(0L)
+            }
         }
     }
 
@@ -234,11 +436,16 @@ object VpnIpcBridge {
 
     fun installWorkerRelay(appContext: Context) {
         val ctx = appContext.applicationContext
-        val broadcastStatus: (VpnStatus, Long?, String?, CoreType?, String?) -> Unit =
-            { status, nodeId, nodeName, coreType, error ->
+        val seedGen = loadPersistedState(ctx)?.sessionGeneration ?: 0L
+        workerSessionGen.updateAndGet { maxOf(it, seedGen) }
+
+        val sendStatusBroadcast: (String, VpnStatus, Long?, String?, CoreType?, String?, Long, Long) -> Unit =
+            { action, status, nodeId, nodeName, coreType, error, sessionGen, requestId ->
                 val proxyCfg = VpnRuntimeState.localProxyConfig
                 val alwaysOn = VpnRuntimeState.isAlwaysOn.value
                 val lockdown = VpnRuntimeState.isLockdownEnabled.value
+                val hb = System.currentTimeMillis()
+                lastHeartbeatAtMs.set(hb)
                 persistState(
                     ctx,
                     status,
@@ -250,11 +457,16 @@ object VpnIpcBridge {
                     proxyCfg,
                     isAlwaysOn = alwaysOn,
                     isLockdownEnabled = lockdown,
+                    sessionGeneration = sessionGen,
+                    heartbeatMs = hb,
                 )
                 runCatching {
-                    val intent = Intent(ACTION_IPC_STATUS).apply {
+                    val intent = Intent(action).apply {
                         setPackage(ctx.packageName)
                         putExtra(EXTRA_STATUS, status.name)
+                        putExtra(EXTRA_SESSION_GENERATION, sessionGen)
+                        putExtra(EXTRA_HEARTBEAT_AT_MS, hb)
+                        if (requestId != 0L) putExtra(EXTRA_REQUEST_ID, requestId)
                         if (nodeId != null) putExtra(EXTRA_NODE_ID, nodeId)
                         if (nodeName != null) putExtra(EXTRA_NODE_NAME, nodeName)
                         if (coreType != null) putExtra(EXTRA_CORE_TYPE, coreType.name)
@@ -270,6 +482,41 @@ object VpnIpcBridge {
                     ctx.sendBroadcast(intent)
                 }
             }
+
+        val sendHeartbeatSnapshot: (Long) -> Unit = { reqId ->
+            val current = VpnRuntimeState.status.value
+            val gen = workerSessionGen.get().coerceAtLeast(1L)
+            sendStatusBroadcast(
+                ACTION_STATE_SNAPSHOT,
+                current,
+                VpnRuntimeState.activeNodeId.value,
+                VpnRuntimeState.activeNodeName.value,
+                VpnRuntimeState.activeCore.value,
+                VpnRuntimeState.lastError.value,
+                gen,
+                reqId,
+            )
+        }
+
+        val broadcastStatus: (VpnStatus, Long?, String?, CoreType?, String?) -> Unit =
+            { status, nodeId, nodeName, coreType, error ->
+                val gen = if (status == VpnStatus.CONNECTING || workerSessionGen.get() == 0L) {
+                    nextWorkerSessionGeneration(ctx)
+                } else {
+                    workerSessionGen.get()
+                }
+                sendStatusBroadcast(
+                    ACTION_IPC_STATUS,
+                    status,
+                    nodeId,
+                    nodeName,
+                    coreType,
+                    error,
+                    gen,
+                    0L,
+                )
+                startOrMaintainWorkerHeartbeat(ctx, status, sendHeartbeatSnapshot)
+            }
         VpnRuntimeState.statusRelay = broadcastStatus
         if (!workerQueryReceiverRegistered) {
             val queryFilter = IntentFilter(ACTION_QUERY_STATE)
@@ -279,12 +526,17 @@ object VpnIpcBridge {
                     val current = VpnRuntimeState.status.value
                     // Only respond if this worker process owns an active/paused/connecting session.
                     if (current != VpnStatus.DISCONNECTED) {
-                        broadcastStatus(
+                        val reqId = intent.getLongExtra(EXTRA_REQUEST_ID, 0L)
+                        val gen = workerSessionGen.get().let { if (it > 0L) it else nextWorkerSessionGeneration(ctx) }
+                        sendStatusBroadcast(
+                            ACTION_STATE_SNAPSHOT,
                             current,
                             VpnRuntimeState.activeNodeId.value,
                             VpnRuntimeState.activeNodeName.value,
                             VpnRuntimeState.activeCore.value,
                             VpnRuntimeState.lastError.value,
+                            gen,
+                            reqId,
                         )
                     }
                 }
@@ -336,6 +588,7 @@ object VpnIpcBridge {
         val ctx = appContext.applicationContext
         val filter = IntentFilter().apply {
             addAction(ACTION_IPC_STATUS)
+            addAction(ACTION_STATE_SNAPSHOT)
             addAction(ACTION_IPC_TRAFFIC)
             addAction(ACTION_IPC_LOG)
             addAction(ACTION_IPC_CONN)
@@ -343,8 +596,8 @@ object VpnIpcBridge {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
                 when (intent?.action) {
-                    ACTION_IPC_STATUS -> {
-                        lastWorkerReplyMs = System.currentTimeMillis()
+                    ACTION_IPC_STATUS, ACTION_STATE_SNAPSHOT -> {
+                        val isSnapshot = intent.action == ACTION_STATE_SNAPSHOT
                         val statusName = intent.getStringExtra(EXTRA_STATUS) ?: return
                         val status = runCatching { VpnStatus.valueOf(statusName) }.getOrNull() ?: return
                         val nodeId = if (intent.hasExtra(EXTRA_NODE_ID)) intent.getLongExtra(EXTRA_NODE_ID, -1L) else null
@@ -352,6 +605,37 @@ object VpnIpcBridge {
                         val coreType = intent.getStringExtra(EXTRA_CORE_TYPE)
                             ?.let { runCatching { CoreType.valueOf(it) }.getOrNull() }
                         val error = intent.getStringExtra(EXTRA_ERROR)
+                        val incomingGen = intent.getLongExtra(EXTRA_SESSION_GENERATION, 0L)
+                        val incomingReqId = intent.getLongExtra(EXTRA_REQUEST_ID, 0L)
+                        val incomingHb = intent.getLongExtra(EXTRA_HEARTBEAT_AT_MS, 0L)
+                        val expectedReqId = if (isSnapshot) activeRequestId.get() else 0L
+
+                        if (!shouldAcceptIncomingStatus(
+                                incomingStatus = status,
+                                incomingCore = coreType,
+                                incomingSessionGen = incomingGen,
+                                currentSessionGen = observedSessionGen.get(),
+                                incomingRequestId = incomingReqId,
+                                expectedRequestId = expectedReqId,
+                                currentStatus = VpnRuntimeState.status.value,
+                                activeCore = VpnRuntimeState.activeCore.value,
+                            )
+                        ) {
+                            VpnRuntimeState.appendLog(
+                                "[IPC] Ignored stale status=$status (gen=$incomingGen/${observedSessionGen.get()}, req=$incomingReqId/$expectedReqId, core=$coreType)",
+                                LogSource.APP,
+                            )
+                            return
+                        }
+
+                        if (incomingGen > 0L) {
+                            observedSessionGen.updateAndGet { maxOf(it, incomingGen) }
+                        }
+                        if (incomingHb > 0L) {
+                            lastHeartbeatAtMs.updateAndGet { maxOf(it, incomingHb) }
+                        }
+                        pendingSnapshotReply?.complete(true)
+
                         if (intent.hasExtra(EXTRA_IS_ALWAYS_ON) || intent.hasExtra(EXTRA_IS_LOCKDOWN_ENABLED)) {
                             VpnRuntimeState.updateSystemVpnFlags(
                                 alwaysOn = intent.getBooleanExtra(EXTRA_IS_ALWAYS_ON, VpnRuntimeState.isAlwaysOn.value),
@@ -369,19 +653,6 @@ object VpnIpcBridge {
                             }.getOrNull()
                         } else if (status == VpnStatus.DISCONNECTED || status == VpnStatus.ERROR || status == VpnStatus.RECONNECTING_BLOCKED) {
                             VpnRuntimeState.localProxyConfig = null
-                        }
-                        if (shouldIgnoreStaleStatus(
-                                incomingStatus = status,
-                                incomingCore = coreType,
-                                currentStatus = VpnRuntimeState.status.value,
-                                activeCore = VpnRuntimeState.activeCore.value,
-                            )
-                        ) {
-                            VpnRuntimeState.appendLog(
-                                "[IPC] Ignored stale status=$status from core=$coreType (current=${VpnRuntimeState.status.value}, activeCore=${VpnRuntimeState.activeCore.value})",
-                                LogSource.APP,
-                            )
-                            return
                         }
                         VpnRuntimeState.updateStatus(status, nodeId, nodeName, coreType, error)
                         VpnWidgetUpdater.updateAllAsync(ctx)
@@ -438,10 +709,8 @@ object VpnIpcBridge {
         }
         ContextCompat.registerReceiver(ctx, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
         receiverRegistered = true
-        val syncStartedMs = System.currentTimeMillis()
         hydrateFromPersistedState(ctx)
-        requestStateSync(ctx)
-        verifyHydratedStateAsync(ctx, syncStartedMs)
+        verifyHydratedStateAsync(ctx)
     }
 
     /**
