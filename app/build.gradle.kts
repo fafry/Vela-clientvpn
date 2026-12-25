@@ -11,12 +11,12 @@ plugins {
 }
 
 android {
-    namespace = "com.happvpn.client"
+    namespace = "com.velavpn.client"
     compileSdk = 35
     buildToolsVersion = "35.0.0"
 
     defaultConfig {
-        applicationId = "com.happvpn.client"
+        applicationId = "com.velavpn.client"
         minSdk = 26
         targetSdk = 35
         versionCode = 2

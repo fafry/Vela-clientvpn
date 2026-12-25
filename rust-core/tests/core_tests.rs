@@ -1,14 +1,14 @@
-use happ_core::config::{
+use vela_core::config::{
     build_singbox_config, build_xray_chain_config, build_xray_config, extract_proxy_host,
     normalize_xray_json,
 };
-use happ_core::domain::extract_root_domain;
-use happ_core::flags::{parse_subscription_headers, resolve_country_flag};
-use happ_core::jni_bridge::envelope_guard;
-use happ_core::logs::{parse_singbox_connections, parse_xray_log_line};
-use happ_core::model::{ProxyProtocol, SingBoxBuildOptionsDto, XrayBuildOptionsDto};
-use happ_core::parser::{parse_subscription_body, parse_uri};
-use happ_core::routing::{classify_pattern, parse_routing_profile};
+use vela_core::domain::extract_root_domain;
+use vela_core::flags::{parse_subscription_headers, resolve_country_flag};
+use vela_core::jni_bridge::envelope_guard;
+use vela_core::logs::{parse_singbox_connections, parse_xray_log_line};
+use vela_core::model::{ProxyProtocol, SingBoxBuildOptionsDto, XrayBuildOptionsDto};
+use vela_core::parser::{parse_subscription_body, parse_uri};
+use vela_core::routing::{classify_pattern, parse_routing_profile};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 

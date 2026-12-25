@@ -23,6 +23,6 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "HappLikeVpn"
+rootProject.name = "Vela"
 include(":app")
 include(":baselineprofile")

@@ -1,10 +1,10 @@
 [package]
-name = "happ_core"
+name = "vela_core"
 version = "0.1.0"
 edition = "2021"
 
 [lib]
-name = "happ_core"
+name = "vela_core"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]

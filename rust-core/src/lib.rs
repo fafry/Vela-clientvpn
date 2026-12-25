@@ -1,4 +1,4 @@
-//! Core business logic for happ-like-vpn.
+//! Core business logic for Vela.
 //!
 //! No `panic = "abort"` is used; every JNI entry point guards against panics
 //! using `std::panic::catch_unwind`.

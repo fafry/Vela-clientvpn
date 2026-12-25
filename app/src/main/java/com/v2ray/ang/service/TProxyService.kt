@@ -1,8 +1,8 @@
 package com.v2ray.ang.service
 
 import android.content.Context
-import com.happvpn.client.core.vpn.LogSource
-import com.happvpn.client.core.vpn.VpnRuntimeState
+import com.velavpn.client.core.vpn.LogSource
+import com.velavpn.client.core.vpn.VpnRuntimeState
 import java.io.File
 
 /**

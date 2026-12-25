@@ -5,7 +5,7 @@ plugins {
 }
 
 android {
-    namespace = "com.happvpn.baselineprofile"
+    namespace = "com.velavpn.baselineprofile"
     compileSdk = 35
 
     compileOptions {
@@ -43,7 +43,7 @@ androidComponents {
         val artifactsLoader = v.artifacts.getBuiltArtifactsLoader()
         v.instrumentationRunnerArguments.put(
             "targetAppId",
-            v.testedApks.map { artifactsLoader.load(it)?.applicationId ?: "com.happvpn.client" },
+            v.testedApks.map { artifactsLoader.load(it)?.applicationId ?: "com.velavpn.client" },
         )
     }
 }

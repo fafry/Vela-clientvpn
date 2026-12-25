@@ -1,17 +1,17 @@
-//! Chain routing / routing profile tests for `happ_core`.
+//! Chain routing / routing profile tests for `vela_core`.
 //!
 //! Covers:
 //!   * `build_xray_chain_config` + `extract_proxy_host`
 //!   * `build_singbox_chain_config`
 //!   * `parse_routing_profile` / `encode_routing_profile` / `envelope_guard`
 
-use happ_core::config::{build_singbox_chain_config, build_xray_chain_config, extract_proxy_host};
-use happ_core::jni_bridge::envelope_guard;
-use happ_core::model::{
+use vela_core::config::{build_singbox_chain_config, build_xray_chain_config, extract_proxy_host};
+use vela_core::jni_bridge::envelope_guard;
+use vela_core::model::{
     ProxyOutboundSpec, ProxyProtocol, RoutingRuleDto, SingBoxBuildOptionsDto,
     XrayBuildOptionsDto,
 };
-use happ_core::routing::{encode_routing_profile, parse_routing_profile};
+use vela_core::routing::{encode_routing_profile, parse_routing_profile};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 

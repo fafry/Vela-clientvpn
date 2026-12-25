@@ -66,18 +66,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "happ_core"
-version = "0.1.0"
-dependencies = [
- "base64",
- "jni",
- "regex",
- "serde",
- "serde_json",
- "url",
-]
-
-[[package]]
 name = "icu_collections"
 version = "2.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -470,6 +458,18 @@ name = "utf_types"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a3b425286980a367278453f3b6d28cdcb134b574e5a35824a6ff5eebad50bb6"
+
+[[package]]
+name = "vela_core"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "jni",
+ "regex",
+ "serde",
+ "serde_json",
+ "url",
+]
 
 [[package]]
 name = "walkdir"

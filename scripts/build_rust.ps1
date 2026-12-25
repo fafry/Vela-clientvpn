@@ -84,7 +84,7 @@ try {
         $ndkArgs += "-t"
         $ndkArgs += $abi
     }
-    Write-Host "[build_rust] Building release libhapp_core.so for: $($Abis -join ', ')..." -ForegroundColor Cyan
+    Write-Host "[build_rust] Building release libvela_core.so for: $($Abis -join ', ')..." -ForegroundColor Cyan
     & cargo ndk @ndkArgs -P 26 -o $jniLibsDir build --release
     if ($LASTEXITCODE -ne 0) {
         throw "cargo ndk build failed with exit code $LASTEXITCODE"
@@ -95,7 +95,7 @@ try {
 
 Write-Host "[build_rust] Built shared libraries:" -ForegroundColor Green
 foreach ($abi in $Abis) {
-    $soPath = Join-Path $jniLibsDir "$abi\libhapp_core.so"
+    $soPath = Join-Path $jniLibsDir "$abi\libvela_core.so"
     if (Test-Path $soPath) {
         $len = (Get-Item $soPath).Length
         $kb = [math]::Round($len / 1KB, 1)

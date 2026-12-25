@@ -1,13 +1,13 @@
 # Vela
 
-Android VPN-клиент с тёмной OLED-палитрой **Deep Emerald**, двухъядерной архитектурой (**Xray-core** + **sing-box**) и нативным Rust-ядром (`happ_core`).
+Android VPN-клиент с тёмной OLED-палитрой **Deep Emerald**, двухъядерной архитектурой (**Xray-core** + **sing-box**) и нативным Rust-ядром (`vela_core`).
 
 ## Возможности
 
 - **Два VPN-ядра:**
   - `Xray-core` (`vela-tun.aar` с прямым Go/sing-tun gVisor TUN по умолчанию; резервный режим `libv2ray.aar` + `hev-socks5-tunnel`) — `VLESS` (`Reality`, `Vision`, `XHTTP`/`SplitHTTP`, `WebSocket`, `gRPC`, `HTTPUpgrade`, TLS Fragment), `VMess`, `Trojan`, `Shadowsocks` и raw Xray JSON.
   - `sing-box` (`libbox.aar`) — `Hysteria 2` (`obfs=salamander`, `up_mbps`/`down_mbps`, port hopping), raw sing-box JSON и резервный режим.
-- **Нативное Rust-ядро (`rust-core/` → `libhapp_core.so`):** быстрый парсинг подписок и URI, нормализация JSON, сборка конфигов с защитой от паник на границе JNI.
+- **Нативное Rust-ядро (`rust-core/` → `libvela_core.so`):** быстрый парсинг подписок и URI, нормализация JSON, сборка конфигов с защитой от паник на границе JNI.
 - **Цепочки прокси (Proxy Chaining):** многоходовые цепочки через `dialerProxy` (Xray) и `detour` (sing-box).
 - **Надёжность соединения:** автовыбор узла с минимальной задержкой и автоматическое переключение при обрыве (Auto-Failover).
 - **Маршрутизация и Geo-базы:** правила доменов/IP/приложений, импорт профилей `vela://routing/` и `happ://routing/`, менеджер Geo-баз и обновление подписок поверх активного VPN.

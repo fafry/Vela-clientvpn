@@ -75,7 +75,7 @@ fn to_jstring(env: &mut JNIEnv, response: String) -> jstring {
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_happvpn_client_core_nativebridge_RustCoreBridge_nativeParseSubscriptionBody(
+pub extern "system" fn Java_com_velavpn_client_core_nativebridge_RustCoreBridge_nativeParseSubscriptionBody(
     mut env: JNIEnv,
     _class: JClass,
     body: JString,
@@ -86,7 +86,7 @@ pub extern "system" fn Java_com_happvpn_client_core_nativebridge_RustCoreBridge_
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_happvpn_client_core_nativebridge_RustCoreBridge_nativeParseSubscriptionHeaders(
+pub extern "system" fn Java_com_velavpn_client_core_nativebridge_RustCoreBridge_nativeParseSubscriptionHeaders(
     mut env: JNIEnv,
     _class: JClass,
     headers_json: JString,
@@ -101,7 +101,7 @@ pub extern "system" fn Java_com_happvpn_client_core_nativebridge_RustCoreBridge_
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_happvpn_client_core_nativebridge_RustCoreBridge_nativeParseUri(
+pub extern "system" fn Java_com_velavpn_client_core_nativebridge_RustCoreBridge_nativeParseUri(
     mut env: JNIEnv,
     _class: JClass,
     uri: JString,
@@ -112,7 +112,7 @@ pub extern "system" fn Java_com_happvpn_client_core_nativebridge_RustCoreBridge_
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_happvpn_client_core_nativebridge_RustCoreBridge_nativeDetectBodyFormat(
+pub extern "system" fn Java_com_velavpn_client_core_nativebridge_RustCoreBridge_nativeDetectBodyFormat(
     mut env: JNIEnv,
     _class: JClass,
     body: JString,
@@ -123,7 +123,7 @@ pub extern "system" fn Java_com_happvpn_client_core_nativebridge_RustCoreBridge_
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_happvpn_client_core_nativebridge_RustCoreBridge_nativeResolveCountryFlag(
+pub extern "system" fn Java_com_velavpn_client_core_nativebridge_RustCoreBridge_nativeResolveCountryFlag(
     mut env: JNIEnv,
     _class: JClass,
     name: JString,
@@ -134,7 +134,7 @@ pub extern "system" fn Java_com_happvpn_client_core_nativebridge_RustCoreBridge_
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_happvpn_client_core_nativebridge_RustCoreBridge_nativeNormalizeXrayJson(
+pub extern "system" fn Java_com_velavpn_client_core_nativebridge_RustCoreBridge_nativeNormalizeXrayJson(
     mut env: JNIEnv,
     _class: JClass,
     raw_json: JString,
@@ -155,7 +155,7 @@ pub extern "system" fn Java_com_happvpn_client_core_nativebridge_RustCoreBridge_
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_happvpn_client_core_nativebridge_RustCoreBridge_nativeBuildXrayConfig(
+pub extern "system" fn Java_com_velavpn_client_core_nativebridge_RustCoreBridge_nativeBuildXrayConfig(
     mut env: JNIEnv,
     _class: JClass,
     node_json: JString,
@@ -178,7 +178,7 @@ pub extern "system" fn Java_com_happvpn_client_core_nativebridge_RustCoreBridge_
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_happvpn_client_core_nativebridge_RustCoreBridge_nativeBuildSingBoxConfig(
+pub extern "system" fn Java_com_velavpn_client_core_nativebridge_RustCoreBridge_nativeBuildSingBoxConfig(
     mut env: JNIEnv,
     _class: JClass,
     node_json: JString,
@@ -201,7 +201,7 @@ pub extern "system" fn Java_com_happvpn_client_core_nativebridge_RustCoreBridge_
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_happvpn_client_core_nativebridge_RustCoreBridge_nativeParseXrayLogLine(
+pub extern "system" fn Java_com_velavpn_client_core_nativebridge_RustCoreBridge_nativeParseXrayLogLine(
     mut env: JNIEnv,
     _class: JClass,
     line: JString,
@@ -215,7 +215,7 @@ pub extern "system" fn Java_com_happvpn_client_core_nativebridge_RustCoreBridge_
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_happvpn_client_core_nativebridge_RustCoreBridge_nativeParseSingBoxConnections(
+pub extern "system" fn Java_com_velavpn_client_core_nativebridge_RustCoreBridge_nativeParseSingBoxConnections(
     mut env: JNIEnv,
     _class: JClass,
     json: JString,
@@ -229,7 +229,7 @@ pub extern "system" fn Java_com_happvpn_client_core_nativebridge_RustCoreBridge_
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_happvpn_client_core_nativebridge_RustCoreBridge_nativeExtractRootDomain(
+pub extern "system" fn Java_com_velavpn_client_core_nativebridge_RustCoreBridge_nativeExtractRootDomain(
     mut env: JNIEnv,
     _class: JClass,
     host: JString,
@@ -240,7 +240,7 @@ pub extern "system" fn Java_com_happvpn_client_core_nativebridge_RustCoreBridge_
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_happvpn_client_core_nativebridge_RustCoreBridge_nativeBuildXrayChainConfig(
+pub extern "system" fn Java_com_velavpn_client_core_nativebridge_RustCoreBridge_nativeBuildXrayChainConfig(
     mut env: JNIEnv,
     _class: JClass,
     entry_json: JString,
@@ -267,7 +267,7 @@ pub extern "system" fn Java_com_happvpn_client_core_nativebridge_RustCoreBridge_
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_happvpn_client_core_nativebridge_RustCoreBridge_nativeBuildSingBoxChainConfig(
+pub extern "system" fn Java_com_velavpn_client_core_nativebridge_RustCoreBridge_nativeBuildSingBoxChainConfig(
     mut env: JNIEnv,
     _class: JClass,
     entry_json: JString,
@@ -294,7 +294,7 @@ pub extern "system" fn Java_com_happvpn_client_core_nativebridge_RustCoreBridge_
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_happvpn_client_core_nativebridge_RustCoreBridge_nativeParseRoutingProfile(
+pub extern "system" fn Java_com_velavpn_client_core_nativebridge_RustCoreBridge_nativeParseRoutingProfile(
     mut env: JNIEnv,
     _class: JClass,
     input: JString,
@@ -305,7 +305,7 @@ pub extern "system" fn Java_com_happvpn_client_core_nativebridge_RustCoreBridge_
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_happvpn_client_core_nativebridge_RustCoreBridge_nativeEncodeRoutingProfile(
+pub extern "system" fn Java_com_velavpn_client_core_nativebridge_RustCoreBridge_nativeEncodeRoutingProfile(
     mut env: JNIEnv,
     _class: JClass,
     name: JString,

@@ -1,4 +1,4 @@
-//! Data models mirrored from the Kotlin `happ` core models.
+//! Data models mirrored from the Kotlin `vela` core models.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

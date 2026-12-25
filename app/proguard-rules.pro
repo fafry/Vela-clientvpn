@@ -17,28 +17,28 @@
     native <methods>;
 }
 
-# Rust JNI bridge (libhapp_core.so)
--keep class com.happvpn.client.core.nativebridge.RustCoreBridge { *; }
--keep class com.happvpn.client.core.nativebridge.RustCoreBridge$** { *; }
--keepclassmembers,includedescriptorclasses class com.happvpn.client.core.nativebridge.RustCoreBridge {
+# Rust JNI bridge (libvela_core.so)
+-keep class com.velavpn.client.core.nativebridge.RustCoreBridge { *; }
+-keep class com.velavpn.client.core.nativebridge.RustCoreBridge$** { *; }
+-keepclassmembers,includedescriptorclasses class com.velavpn.client.core.nativebridge.RustCoreBridge {
     native <methods>;
 }
 
 # Core VPN, Subscription, Backup, Connections & Native Bridge packages
--keep class com.happvpn.client.core.** { *; }
--keep class com.happvpn.client.core.backup.BackupManualNodeDto { *; }
--keep class com.happvpn.client.core.backup.VelaBackupDto { *; }
--keep class com.happvpn.client.core.backup.BackupRestoreMode { *; }
--keep class com.happvpn.client.core.backup.BackupRestoreSummary { *; }
--keep class com.happvpn.client.core.connections.ConnectionEvent { *; }
--keepclassmembers enum com.happvpn.client.** {
+-keep class com.velavpn.client.core.** { *; }
+-keep class com.velavpn.client.core.backup.BackupManualNodeDto { *; }
+-keep class com.velavpn.client.core.backup.VelaBackupDto { *; }
+-keep class com.velavpn.client.core.backup.BackupRestoreMode { *; }
+-keep class com.velavpn.client.core.backup.BackupRestoreSummary { *; }
+-keep class com.velavpn.client.core.connections.ConnectionEvent { *; }
+-keepclassmembers enum com.velavpn.client.** {
     public static **[] values();
     public static ** valueOf(java.lang.String);
 }
 
 # Room entities, DAOs, database & encrypted prefs
--keep class com.happvpn.client.data.db.** { *; }
--keep class com.happvpn.client.data.prefs.** { *; }
+-keep class com.velavpn.client.data.db.** { *; }
+-keep class com.velavpn.client.data.prefs.** { *; }
 -keep @androidx.room.Entity class * { *; }
 -keep @androidx.room.Dao interface * { *; }
 -keep class * extends androidx.room.RoomDatabase { *; }
@@ -47,12 +47,12 @@
 -keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod,RuntimeVisibleAnnotations,RuntimeInvisibleAnnotations
 
 # Strictly preserve Kotlinx Serialization models, Companions and $$serializer under R8 fullMode
--keep,includedescriptorclasses class com.happvpn.client.**$$serializer { *; }
--keep,includedescriptorclasses class com.happvpn.client.**$Companion {
+-keep,includedescriptorclasses class com.velavpn.client.**$$serializer { *; }
+-keep,includedescriptorclasses class com.velavpn.client.**$Companion {
     kotlinx.serialization.KSerializer serializer(...);
     *;
 }
--keep @kotlinx.serialization.Serializable class com.happvpn.client.** { *; }
+-keep @kotlinx.serialization.Serializable class com.velavpn.client.** { *; }
 -keepclassmembers class * {
     @kotlinx.serialization.Serializable <fields>;
     @kotlinx.serialization.SerialName <fields>;
