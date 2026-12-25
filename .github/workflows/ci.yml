@@ -345,18 +345,18 @@ jobs:
             echo "$listing" | grep "lib/${abi}/" || true
 
             for required in libvela_core.so libvelatunjni.so libhev-socks5-tunnel.so; do
-              if ! echo "$listing" | grep -q "lib/${abi}/${required}$"; then
+              if ! grep -q "lib/${abi}/${required}$" <<< "$listing"; then
                 echo "ERROR: missing lib/${abi}/${required} in $apk" >&2
                 exit 1
               fi
             done
 
-            if ! echo "$listing" | grep -qE "lib/${abi}/(libbox|libv2ray|libgojni)\.so$"; then
+            if ! grep -qE "lib/${abi}/(libbox|libv2ray|libgojni)\.so$" <<< "$listing"; then
               echo "ERROR: missing libbox / libv2ray native library for $abi in $apk" >&2
               exit 1
             fi
 
-            if echo "$listing" | grep -q "libhapp_core\.so"; then
+            if grep -q "libhapp_core\.so" <<< "$listing"; then
               echo "ERROR: forbidden legacy libhapp_core.so found in $apk" >&2
               exit 1
             fi

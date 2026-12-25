@@ -509,11 +509,11 @@ jobs:
             cert_out="$("$APKSIGNER" verify --print-certs "$apk")"
             echo "$cert_out"
 
-            if ! echo "$cert_out" | grep -q "CN=Vela"; then
+            if ! grep -q "CN=Vela" <<< "$cert_out"; then
               echo "ERROR: signer certificate for $apk is missing CN=Vela" >&2
               exit 1
             fi
-            if echo "$cert_out" | grep -qi "Android Debug"; then
+            if grep -qi "Android Debug" <<< "$cert_out"; then
               echo "ERROR: $apk appears to be signed with Android Debug certificate" >&2
               exit 1
             fi
@@ -535,12 +535,12 @@ jobs:
             listing="$(unzip -l "$apk")"
             echo "$listing" | grep "lib/${abi}/" || true
             for required in libvela_core.so libvelatunjni.so libhev-socks5-tunnel.so libbox.so libgojni.so; do
-              if ! echo "$listing" | grep -q "lib/${abi}/${required}$"; then
+              if ! grep -q "lib/${abi}/${required}$" <<< "$listing"; then
                 echo "ERROR: missing lib/${abi}/${required} in $apk" >&2
                 exit 1
               fi
             done
-            if echo "$listing" | grep -q "libhapp_core\.so"; then
+            if grep -q "libhapp_core\.so" <<< "$listing"; then
               echo "ERROR: forbidden legacy libhapp_core.so found in $apk" >&2
               exit 1
             fi
