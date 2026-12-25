@@ -1150,3 +1150,137 @@ fn t18_dns_presets_doq_and_fakeip() {
     assert_eq!(dns_rules[1]["server"], json!("fakeip-dns"));
     assert_eq!(sb_doq_dual["route"]["rules"][0]["action"], json!("sniff"));
 }
+
+#[test]
+fn t19_wireguard_and_amneziawg() {
+    let priv_key = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=";
+    let pub_key = "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=";
+    let psk = "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM=";
+
+    // 1. Parse wg:// URI with reserved bytes and IPv4+IPv6 addresses
+    let wg_uri = format!(
+        "wg://{priv_key}@wg.example.com:51820?publickey={pub_key}&presharedkey={psk}&address=10.0.0.2/32,fd00::2/128&dns=1.1.1.1&allowedips=0.0.0.0/0,::/0&mtu=1280&keepalive=25&reserved=1,2,3#🇩🇪 WG-DE"
+    );
+    let spec = parse_uri(&wg_uri).expect("wg uri must parse");
+    assert_eq!(spec.protocol, ProxyProtocol::Wireguard);
+    assert_eq!(spec.display_protocol.as_deref(), Some("WIREGUARD"));
+    assert_eq!(spec.host, "wg.example.com");
+    assert_eq!(spec.port, 51820);
+    assert_eq!(spec.uuid_or_password, priv_key);
+    assert_eq!(spec.wg_public_key.as_deref(), Some(pub_key));
+    assert_eq!(spec.wg_pre_shared_key.as_deref(), Some(psk));
+    assert_eq!(spec.wg_address, vec!["10.0.0.2/32", "fd00::2/128"]);
+    assert_eq!(spec.wg_mtu, Some(1280));
+    assert_eq!(spec.wg_keep_alive, Some(25));
+    assert_eq!(spec.wg_reserved, vec![1, 2, 3]);
+    assert_eq!(spec.country_code, "DE");
+
+    // 2. Xray config generation: native wireguard, noKernelTun=true, NO streamSettings, NO mux
+    let xray_cfg = parse(
+        &build_xray_config(
+            &spec,
+            &XrayBuildOptionsDto {
+                mux_enabled: true,
+                ..Default::default()
+            },
+        )
+        .expect("xray wg config"),
+    );
+    let x_out = &xray_cfg["outbounds"][0];
+    assert_eq!(x_out["protocol"], json!("wireguard"));
+    assert!(x_out.get("streamSettings").is_none());
+    assert!(x_out.get("mux").is_none());
+    assert_eq!(x_out["settings"]["noKernelTun"], json!(true));
+    assert_eq!(x_out["settings"]["mtu"], json!(1280));
+    assert_eq!(x_out["settings"]["reserved"], json!([1, 2, 3]));
+    assert_eq!(x_out["settings"]["secretKey"], json!(priv_key));
+    assert_eq!(x_out["settings"]["peers"][0]["publicKey"], json!(pub_key));
+    assert_eq!(x_out["settings"]["peers"][0]["preSharedKey"], json!(psk));
+    assert_eq!(x_out["settings"]["peers"][0]["keepAlive"], json!(25));
+    assert_eq!(
+        x_out["settings"]["peers"][0]["endpoint"],
+        json!("wg.example.com:51820")
+    );
+
+    // 3. sing-box config generation: WireGuard outbound, NO multiplex
+    let sb_cfg = parse(
+        &build_singbox_config(
+            &spec,
+            &SingBoxBuildOptionsDto {
+                mux_enabled: true,
+                ..Default::default()
+            },
+        )
+        .expect("singbox wg config"),
+    );
+    let s_out = sb_cfg["outbounds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["tag"] == "proxy-out")
+        .unwrap();
+    assert_eq!(s_out["type"], json!("wireguard"));
+    assert!(s_out.get("multiplex").is_none());
+    assert_eq!(s_out["server"], json!("wg.example.com"));
+    assert_eq!(s_out["server_port"], json!(51820));
+    assert_eq!(s_out["private_key"], json!(priv_key));
+    assert_eq!(s_out["peer_public_key"], json!(pub_key));
+    assert_eq!(s_out["pre_shared_key"], json!(psk));
+    assert_eq!(s_out["mtu"], json!(1280));
+    assert_eq!(s_out["persistent_keepalive_interval"], json!(25));
+    assert_eq!(s_out["reserved"], json!([1, 2, 3]));
+
+    // 4. Parse AmneziaWG .conf INI (preserves Jc/Jmin/Jmax/S1/S2/H1..H4 and tags as AWG)
+    let awg_conf = format!(
+        r#"
+[Interface]
+PrivateKey = {priv_key}
+Address = 10.8.1.2/32, fd00:8::2/128
+DNS = 1.1.1.1, 8.8.8.8
+MTU = 1360
+Jc = 4
+Jmin = 40
+Jmax = 70
+S1 = 15
+S2 = 25
+H1 = 123456789
+H2 = 223456789
+H3 = 323456789
+H4 = 3000000000
+
+[Peer]
+PublicKey = {pub_key}
+PresharedKey = {psk}
+Endpoint = 1.2.3.4:51821
+AllowedIPs = 0.0.0.0/0, ::/0
+PersistentKeepalive = 20
+"#
+    );
+    let parsed_body = parse_subscription_body(&awg_conf);
+    assert_eq!(parsed_body.detected_format, "wireguard-conf");
+    assert_eq!(parsed_body.nodes.len(), 1);
+    let awg = &parsed_body.nodes[0];
+    assert_eq!(awg.protocol, ProxyProtocol::Wireguard);
+    assert_eq!(awg.display_protocol.as_deref(), Some("AWG"));
+    assert_eq!(awg.wg_jc, Some(4));
+    assert_eq!(awg.wg_jmin, Some(40));
+    assert_eq!(awg.wg_jmax, Some(70));
+    assert_eq!(awg.wg_s1, Some(15));
+    assert_eq!(awg.wg_s2, Some(25));
+    assert_eq!(awg.wg_h1, Some(123456789));
+    assert_eq!(awg.wg_h4, Some(3000000000));
+
+    // 5. Validation rejections: bad key, bad MTU, Jmin > Jmax
+    assert!(parse_uri(&format!(
+        "wg://badkey@wg.example.com:51820?publickey={pub_key}"
+    ))
+    .is_none());
+    assert!(parse_uri(&format!(
+        "wg://{priv_key}@wg.example.com:51820?publickey={pub_key}&mtu=100"
+    ))
+    .is_none());
+    assert!(parse_uri(&format!(
+        "wg://{priv_key}@wg.example.com:51820?publickey={pub_key}&jmin=90&jmax=40"
+    ))
+    .is_none());
+}

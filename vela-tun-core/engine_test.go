@@ -813,3 +813,35 @@ func TestStartProxyOnlyAndConcurrentMeasureDelay(t *testing.T) {
 		t.Fatal("Stop must clear activeEngine")
 	}
 }
+
+func TestValidateGeneratedWireGuardConfig(t *testing.T) {
+	cfg := `{
+		"log": { "loglevel": "info" },
+		"outbounds": [
+			{
+				"protocol": "wireguard",
+				"tag": "proxy",
+				"settings": {
+					"secretKey": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+					"address": ["10.0.0.2/32", "fd00::2/128"],
+					"peers": [
+						{
+							"publicKey": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=",
+							"preSharedKey": "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM=",
+							"endpoint": "wg.example.com:51820",
+							"keepAlive": 25,
+							"allowedIPs": ["0.0.0.0/0", "::/0"]
+						}
+					],
+					"mtu": 1420,
+					"noKernelTun": true,
+					"reserved": [1, 2, 3]
+				}
+			},
+			{ "protocol": "freedom", "tag": "direct" }
+		]
+	}`
+	if _, err := core.LoadConfig("json", strings.NewReader(cfg)); err != nil {
+		t.Fatalf("LoadConfig failed for generated WireGuard config: %v", err)
+	}
+}

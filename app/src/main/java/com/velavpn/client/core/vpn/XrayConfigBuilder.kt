@@ -877,7 +877,9 @@ object XrayConfigBuilder {
             put("protocol", spec.protocol.name.lowercase())
             put("tag", "proxy")
             put("settings", proxySettings(spec))
-            put("streamSettings", streamSettings(spec, options))
+            if (spec.protocol != ProxyProtocol.WIREGUARD) {
+                put("streamSettings", streamSettings(spec, options))
+            }
             if (options.muxEnabled && isMuxSupported(spec)) {
                 put("mux", muxObject())
             }
@@ -956,6 +958,38 @@ object XrayConfigBuilder {
                     )
                 },
             )
+            ProxyProtocol.WIREGUARD -> {
+                val endpoint = if (spec.host.contains(':') && !spec.host.startsWith('[')) {
+                    "[${spec.host}]:${spec.port}"
+                } else {
+                    "${spec.host}:${spec.port}"
+                }
+                val addrs = spec.wgAddress.ifEmpty { listOf("10.0.0.2/32") }
+                val allowed = spec.wgAllowedIps.ifEmpty { listOf("0.0.0.0/0", "::/0") }
+                put("secretKey", spec.uuidOrPassword)
+                put("address", buildJsonArray { addrs.forEach { add(JsonPrimitive(it)) } })
+                put(
+                    "peers",
+                    buildJsonArray {
+                        add(
+                            buildJsonObject {
+                                put("publicKey", spec.wgPublicKey.orEmpty())
+                                if (!spec.wgPreSharedKey.isNullOrBlank()) {
+                                    put("preSharedKey", spec.wgPreSharedKey)
+                                }
+                                put("endpoint", endpoint)
+                                spec.wgKeepAlive?.takeIf { it > 0 }?.let { put("keepAlive", it) }
+                                put("allowedIPs", buildJsonArray { allowed.forEach { add(JsonPrimitive(it)) } })
+                            },
+                        )
+                    },
+                )
+                put("mtu", spec.wgMtu ?: 1420)
+                put("noKernelTun", true)
+                if (spec.wgReserved.size == 3) {
+                    put("reserved", buildJsonArray { spec.wgReserved.forEach { add(JsonPrimitive(it)) } })
+                }
+            }
             else -> {}
         }
     }

@@ -588,6 +588,37 @@ fn build_proxy_outbound(spec: &ProxyOutboundSpec, options: &SingBoxBuildOptionsD
                 put_multiplex(&mut obj);
             }
         }
+        ProxyProtocol::Wireguard => {
+            let addrs = if spec.wg_address.is_empty() {
+                vec!["10.0.0.2/32".to_string()]
+            } else {
+                spec.wg_address.clone()
+            };
+            obj.insert("type".to_string(), json!("wireguard"));
+            obj.insert("tag".to_string(), json!(PROXY_TAG));
+            obj.insert("server".to_string(), json!(spec.host));
+            obj.insert("server_port".to_string(), json!(spec.port));
+            obj.insert("local_address".to_string(), json!(addrs));
+            obj.insert("private_key".to_string(), json!(spec.uuid_or_password));
+            obj.insert(
+                "peer_public_key".to_string(),
+                json!(spec.wg_public_key.clone().unwrap_or_default()),
+            );
+            if let Some(psk) = spec
+                .wg_pre_shared_key
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+            {
+                obj.insert("pre_shared_key".to_string(), json!(psk.trim()));
+            }
+            obj.insert("mtu".to_string(), json!(spec.wg_mtu.unwrap_or(1420)));
+            if let Some(ka) = spec.wg_keep_alive.filter(|v| *v > 0) {
+                obj.insert("persistent_keepalive_interval".to_string(), json!(ka));
+            }
+            if spec.wg_reserved.len() == 3 {
+                obj.insert("reserved".to_string(), json!(spec.wg_reserved));
+            }
+        }
         ProxyProtocol::RawSingbox | ProxyProtocol::RawXray => {
             obj.insert("type".to_string(), json!("direct"));
             obj.insert("tag".to_string(), json!(PROXY_TAG));

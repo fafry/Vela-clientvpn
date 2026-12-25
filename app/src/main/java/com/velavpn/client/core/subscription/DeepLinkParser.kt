@@ -15,7 +15,7 @@ sealed interface ImportInput {
 
 object DeepLinkParser {
 
-    private val DIRECT_PROXY_SCHEMES = listOf("vless://", "hy2://", "hysteria2://", "trojan://", "vmess://", "ss://")
+    private val DIRECT_PROXY_SCHEMES = listOf("vless://", "hy2://", "hysteria2://", "trojan://", "vmess://", "ss://", "wg://", "wireguard://", "amneziawg://")
 
     private const val MAX_RECURSION_DEPTH = 4
 
@@ -39,6 +39,10 @@ object DeepLinkParser {
 
         if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
             return ImportInput.RawSingBoxJson(trimmed)
+        }
+
+        if (ProxyUriParser.hasWireGuardConfBlock(trimmed)) {
+            return ImportInput.DirectLinks(trimmed)
         }
 
         if (trimmed.startsWith("http://", ignoreCase = true)) {

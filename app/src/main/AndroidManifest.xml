@@ -68,6 +68,9 @@
                 <data android:scheme="trojan" />
                 <data android:scheme="ss" />
                 <data android:scheme="vmess" />
+                <data android:scheme="wg" />
+                <data android:scheme="wireguard" />
+                <data android:scheme="amneziawg" />
             </intent-filter>
         </activity>
 

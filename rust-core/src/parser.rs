@@ -162,6 +162,8 @@ fn normalize_protocol_badge(raw_proto: &str) -> String {
         "trojan" => "TROJAN".to_string(),
         "shadowsocks" | "ss" => "SHADOWSOCKS".to_string(),
         "hysteria" | "hysteria2" | "hy2" => "HYSTERIA2".to_string(),
+        "wireguard" | "wg" => "WIREGUARD".to_string(),
+        "amneziawg" | "awg" => "AWG".to_string(),
         _ => {
             let up = raw_proto.to_uppercase();
             if up.is_empty() {
@@ -244,6 +246,9 @@ pub fn detect_body_format(raw_body: &str) -> String {
     if tl.starts_with("<!doctype") || tl.starts_with("<html") {
         return "html".to_string();
     }
+    if has_wireguard_conf_block(&t) {
+        return "wireguard-conf".to_string();
+    }
     if t.starts_with('{') || t.starts_with('[') {
         return match detect_json_config_format(&t) {
             Some(ProxyProtocol::RawXray) => "xray-json".to_string(),
@@ -308,6 +313,17 @@ pub fn parse_subscription_body(raw_body: &str) -> ParsedSubscriptionBody {
         trimmed
     };
 
+    if has_wireguard_conf_block(&effective) {
+        let wg_nodes = parse_wireguard_conf(&effective);
+        if !wg_nodes.is_empty() {
+            return ParsedSubscriptionBody {
+                nodes: wg_nodes,
+                detected_format: "wireguard-conf".to_string(),
+                is_happ_encrypted: false,
+            };
+        }
+    }
+
     if effective.starts_with('{') || effective.starts_with('[') {
         let json_nodes = parse_json_nodes(&effective);
         if !json_nodes.is_empty() {
@@ -363,8 +379,404 @@ pub fn parse_uri(raw_uri: &str) -> Option<ProxyOutboundSpec> {
         "trojan" => parse_trojan(payload, fragment, uri),
         "vmess" => parse_vmess(payload, fragment, uri),
         "ss" => parse_shadowsocks(payload, fragment, uri),
+        "wg" | "wireguard" | "amneziawg" => parse_wireguard_uri(payload, fragment, uri),
         _ => None,
     }
+}
+
+/* ---------------- WireGuard / AmneziaWG ---------------- */
+
+const DEFAULT_WG_PORT: i32 = 51820;
+
+fn has_wireguard_conf_block(text: &str) -> bool {
+    let mut has_iface = false;
+    let mut has_peer = false;
+    for line in text.lines() {
+        let t = line.trim();
+        if t.eq_ignore_ascii_case("[Interface]") {
+            has_iface = true;
+        } else if t.eq_ignore_ascii_case("[Peer]") {
+            has_peer = true;
+        }
+        if has_iface && has_peer {
+            return true;
+        }
+    }
+    false
+}
+
+fn decode_wg_key(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().replace(' ', "+");
+    if trimmed.is_empty() {
+        return None;
+    }
+    let bytes = decode_base64_flexible(&trimmed)?;
+    if bytes.len() != 32 {
+        return None;
+    }
+    // Re-encode canonically as standard base64 with '=' padding (44 chars)
+    use base64::Engine;
+    Some(base64::engine::general_purpose::STANDARD.encode(bytes))
+}
+
+fn split_csv_list(raw: Option<&str>) -> Vec<String> {
+    match raw {
+        Some(v) => v
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect(),
+        None => Vec::new(),
+    }
+}
+
+fn normalize_wg_addresses(raw: Vec<String>) -> Vec<String> {
+    let mut out = Vec::new();
+    for item in raw {
+        let s = item.trim();
+        if s.is_empty() {
+            continue;
+        }
+        if s.contains('/') {
+            out.push(s.to_string());
+        } else if s.contains(':') {
+            out.push(format!("{s}/128"));
+        } else {
+            out.push(format!("{s}/32"));
+        }
+    }
+    out
+}
+
+fn parse_wg_reserved(raw: Option<&str>) -> Vec<i32> {
+    let parts: Vec<i32> = split_csv_list(raw)
+        .into_iter()
+        .filter_map(|s| s.parse::<i32>().ok())
+        .filter(|v| (0..=255).contains(v))
+        .collect();
+    if parts.len() == 3 {
+        parts
+    } else {
+        Vec::new()
+    }
+}
+
+fn parse_wg_mtu(raw: Option<&str>) -> Option<i32> {
+    let v = raw?.trim().parse::<i32>().ok()?;
+    if (576..=9000).contains(&v) {
+        Some(v)
+    } else {
+        None
+    }
+}
+
+fn parse_wg_keepalive(raw: Option<&str>) -> Option<i32> {
+    let v = raw?.trim().parse::<i32>().ok()?;
+    if (0..=65535).contains(&v) {
+        Some(v)
+    } else {
+        None
+    }
+}
+
+fn parse_awg_u32(raw: Option<&str>) -> Option<i64> {
+    raw?.trim().parse::<u32>().ok().map(i64::from)
+}
+
+fn has_awg_params(spec: &ProxyOutboundSpec) -> bool {
+    spec.wg_jc.is_some()
+        || spec.wg_jmin.is_some()
+        || spec.wg_jmax.is_some()
+        || spec.wg_s1.is_some()
+        || spec.wg_s2.is_some()
+        || spec.wg_h1.is_some()
+        || spec.wg_h2.is_some()
+        || spec.wg_h3.is_some()
+        || spec.wg_h4.is_some()
+}
+
+fn valid_awg_junk_bounds(jmin: Option<i32>, jmax: Option<i32>) -> bool {
+    match (jmin, jmax) {
+        (Some(lo), Some(hi)) => lo >= 0 && hi >= lo,
+        (Some(lo), None) => lo >= 0,
+        (None, Some(hi)) => hi >= 0,
+        (None, None) => true,
+    }
+}
+
+fn parse_wireguard_uri(
+    payload: &str,
+    fragment: Option<&str>,
+    raw_uri: &str,
+) -> Option<ProxyOutboundSpec> {
+    let (authority, query) = split_query(payload);
+    let q_lower: HashMap<String, String> = query
+        .into_iter()
+        .map(|(k, v)| (k.trim().to_ascii_lowercase(), v))
+        .collect();
+    let get = |keys: &[&str]| -> Option<&str> {
+        for k in keys {
+            if let Some(v) = q_lower.get(*k) {
+                if !v.trim().is_empty() {
+                    return Some(v.as_str());
+                }
+            }
+        }
+        None
+    };
+
+    let (raw_priv, endpoint_raw) = if let Some(at) = authority.rfind('@') {
+        if at == 0 {
+            return None;
+        }
+        (
+            url_decode_java(&authority[..at]),
+            authority[at + 1..].to_string(),
+        )
+    } else {
+        let priv_from_q = get(&["privatekey", "secretkey", "private_key"])?.to_string();
+        (priv_from_q, authority.to_string())
+    };
+
+    let private_key = decode_wg_key(&raw_priv)?;
+    let public_key = decode_wg_key(get(&[
+        "publickey",
+        "pk",
+        "peer_public_key",
+        "peerpublickey",
+    ])?)?;
+    let psk = match get(&["presharedkey", "psk", "pre_shared_key"]) {
+        Some(raw) => Some(decode_wg_key(raw)?),
+        None => None,
+    };
+
+    let (host, port) = parse_host_port(&endpoint_raw, DEFAULT_WG_PORT);
+    if host.is_empty() || !(1..=65535).contains(&port) {
+        return None;
+    }
+
+    let raw_mtu = get(&["mtu"]);
+    let mtu = if raw_mtu.is_some() {
+        Some(parse_wg_mtu(raw_mtu)?)
+    } else {
+        None
+    };
+
+    let wg_jmin = get(&["jmin"]).and_then(|s| s.trim().parse::<i32>().ok());
+    let wg_jmax = get(&["jmax"]).and_then(|s| s.trim().parse::<i32>().ok());
+    if !valid_awg_junk_bounds(wg_jmin, wg_jmax) {
+        return None;
+    }
+
+    let addresses = normalize_wg_addresses(split_csv_list(get(&["address", "ip"])));
+    let allowed_ips = split_csv_list(get(&["allowedips", "allowed_ips"]));
+    let dns = split_csv_list(get(&["dns"]));
+
+    let name = fragment
+        .map(url_decode_java)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| format!("{host}:{port}"));
+
+    let mut spec = ProxyOutboundSpec {
+        protocol: ProxyProtocol::Wireguard,
+        name,
+        host,
+        port,
+        uuid_or_password: private_key,
+        network: "udp".to_string(),
+        wg_public_key: Some(public_key),
+        wg_pre_shared_key: psk,
+        wg_address: if addresses.is_empty() {
+            vec!["10.0.0.2/32".to_string()]
+        } else {
+            addresses
+        },
+        wg_dns: dns,
+        wg_allowed_ips: if allowed_ips.is_empty() {
+            vec!["0.0.0.0/0".to_string(), "::/0".to_string()]
+        } else {
+            allowed_ips
+        },
+        wg_mtu: mtu,
+        wg_keep_alive: parse_wg_keepalive(get(&["keepalive", "persistentkeepalive"])),
+        wg_reserved: parse_wg_reserved(get(&["reserved"])),
+        wg_jc: get(&["jc"]).and_then(|s| s.trim().parse::<i32>().ok()),
+        wg_jmin,
+        wg_jmax,
+        wg_s1: get(&["s1"]).and_then(|s| s.trim().parse::<i32>().ok()),
+        wg_s2: get(&["s2"]).and_then(|s| s.trim().parse::<i32>().ok()),
+        wg_h1: parse_awg_u32(get(&["h1"])),
+        wg_h2: parse_awg_u32(get(&["h2"])),
+        wg_h3: parse_awg_u32(get(&["h3"])),
+        wg_h4: parse_awg_u32(get(&["h4"])),
+        raw_uri: raw_uri.to_string(),
+        ..Default::default()
+    };
+    spec.display_protocol = Some(if has_awg_params(&spec) {
+        "AWG".to_string()
+    } else {
+        "WIREGUARD".to_string()
+    });
+    Some(finalize(spec))
+}
+
+fn parse_wireguard_conf(raw: &str) -> Vec<ProxyOutboundSpec> {
+    let mut section = "";
+    let mut iface: HashMap<String, String> = HashMap::new();
+    let mut peers: Vec<HashMap<String, String>> = Vec::new();
+    let mut current_peer: Option<HashMap<String, String>> = None;
+
+    for raw_line in strip_bom(raw).lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            if let Some(p) = current_peer.take() {
+                if !p.is_empty() {
+                    peers.push(p);
+                }
+            }
+            let sec = line[1..line.len() - 1].trim().to_ascii_lowercase();
+            match sec.as_str() {
+                "interface" => section = "interface",
+                "peer" => {
+                    section = "peer";
+                    current_peer = Some(HashMap::new());
+                }
+                _ => section = "",
+            }
+            continue;
+        }
+        let Some(eq) = line.find('=') else {
+            continue;
+        };
+        let key = line[..eq].trim().to_ascii_lowercase();
+        let val = line[eq + 1..].trim();
+        // Strip inline comments preceded by whitespace
+        let val = if let Some(hash_idx) = val.find(" #") {
+            val[..hash_idx].trim()
+        } else {
+            val
+        };
+        if key.is_empty() || val.is_empty() {
+            continue;
+        }
+        match section {
+            "interface" => {
+                iface.insert(key, val.to_string());
+            }
+            "peer" => {
+                if let Some(p) = current_peer.as_mut() {
+                    p.insert(key, val.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(p) = current_peer {
+        if !p.is_empty() {
+            peers.push(p);
+        }
+    }
+
+    let private_key = match iface.get("privatekey").and_then(|s| decode_wg_key(s)) {
+        Some(k) => k,
+        None => return Vec::new(),
+    };
+    let mtu = match iface.get("mtu") {
+        Some(raw_mtu) => match parse_wg_mtu(Some(raw_mtu.as_str())) {
+            Some(m) => Some(m),
+            None => return Vec::new(),
+        },
+        None => None,
+    };
+    let wg_jmin = iface.get("jmin").and_then(|s| s.trim().parse::<i32>().ok());
+    let wg_jmax = iface.get("jmax").and_then(|s| s.trim().parse::<i32>().ok());
+    if !valid_awg_junk_bounds(wg_jmin, wg_jmax) {
+        return Vec::new();
+    }
+    let addresses =
+        normalize_wg_addresses(split_csv_list(iface.get("address").map(String::as_str)));
+    let dns = split_csv_list(iface.get("dns").map(String::as_str));
+    let reserved = parse_wg_reserved(iface.get("reserved").map(String::as_str));
+    let wg_jc = iface.get("jc").and_then(|s| s.trim().parse::<i32>().ok());
+    let wg_s1 = iface.get("s1").and_then(|s| s.trim().parse::<i32>().ok());
+    let wg_s2 = iface.get("s2").and_then(|s| s.trim().parse::<i32>().ok());
+    let wg_h1 = parse_awg_u32(iface.get("h1").map(String::as_str));
+    let wg_h2 = parse_awg_u32(iface.get("h2").map(String::as_str));
+    let wg_h3 = parse_awg_u32(iface.get("h3").map(String::as_str));
+    let wg_h4 = parse_awg_u32(iface.get("h4").map(String::as_str));
+
+    let mut result = Vec::new();
+    for (idx, peer) in peers.into_iter().enumerate() {
+        let Some(public_key) = peer.get("publickey").and_then(|s| decode_wg_key(s)) else {
+            continue;
+        };
+        let psk = match peer.get("presharedkey") {
+            Some(raw_psk) => match decode_wg_key(raw_psk) {
+                Some(k) => Some(k),
+                None => continue,
+            },
+            None => None,
+        };
+        let Some(endpoint) = peer.get("endpoint") else {
+            continue;
+        };
+        let (host, port) = parse_host_port(endpoint, DEFAULT_WG_PORT);
+        if host.is_empty() || !(1..=65535).contains(&port) {
+            continue;
+        }
+        let allowed_ips = split_csv_list(peer.get("allowedips").map(String::as_str));
+        let keep_alive = parse_wg_keepalive(peer.get("persistentkeepalive").map(String::as_str));
+        let name = if idx == 0 {
+            format!("WG {host}:{port}")
+        } else {
+            format!("WG {} {host}:{port}", idx + 1)
+        };
+        let mut spec = ProxyOutboundSpec {
+            protocol: ProxyProtocol::Wireguard,
+            name,
+            host,
+            port,
+            uuid_or_password: private_key.clone(),
+            network: "udp".to_string(),
+            wg_public_key: Some(public_key),
+            wg_pre_shared_key: psk,
+            wg_address: if addresses.is_empty() {
+                vec!["10.0.0.2/32".to_string()]
+            } else {
+                addresses.clone()
+            },
+            wg_dns: dns.clone(),
+            wg_allowed_ips: if allowed_ips.is_empty() {
+                vec!["0.0.0.0/0".to_string(), "::/0".to_string()]
+            } else {
+                allowed_ips
+            },
+            wg_mtu: mtu,
+            wg_keep_alive: keep_alive,
+            wg_reserved: reserved.clone(),
+            wg_jc,
+            wg_jmin,
+            wg_jmax,
+            wg_s1,
+            wg_s2,
+            wg_h1,
+            wg_h2,
+            wg_h3,
+            wg_h4,
+            raw_uri: raw.trim().to_string(),
+            ..Default::default()
+        };
+        spec.display_protocol = Some(if has_awg_params(&spec) {
+            "AWG".to_string()
+        } else {
+            "WIREGUARD".to_string()
+        });
+        result.push(finalize(spec));
+    }
+    result
 }
 
 fn parse_vless(payload: &str, fragment: Option<&str>, raw_uri: &str) -> Option<ProxyOutboundSpec> {

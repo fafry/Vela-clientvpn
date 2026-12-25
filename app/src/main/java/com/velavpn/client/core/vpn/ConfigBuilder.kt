@@ -819,6 +819,20 @@ object ConfigBuilder {
                 put("password", spec.uuidOrPassword)
                 if (attachMultiplex) putMultiplex()
             }
+            ProxyProtocol.WIREGUARD -> buildJsonObject {
+                val addrs = spec.wgAddress.ifEmpty { listOf("10.0.0.2/32") }
+                put("type", "wireguard"); put("tag", PROXY_TAG)
+                put("server", spec.host); put("server_port", spec.port)
+                put("local_address", buildJsonArray { addrs.forEach { add(JsonPrimitive(it)) } })
+                put("private_key", spec.uuidOrPassword)
+                put("peer_public_key", spec.wgPublicKey.orEmpty())
+                if (!spec.wgPreSharedKey.isNullOrBlank()) put("pre_shared_key", spec.wgPreSharedKey)
+                put("mtu", spec.wgMtu ?: 1420)
+                spec.wgKeepAlive?.takeIf { it > 0 }?.let { put("persistent_keepalive_interval", it) }
+                if (spec.wgReserved.size == 3) {
+                    put("reserved", buildJsonArray { spec.wgReserved.forEach { add(JsonPrimitive(it)) } })
+                }
+            }
             ProxyProtocol.RAW_SINGBOX, ProxyProtocol.RAW_XRAY -> buildJsonObject {
                 put("type", "direct"); put("tag", PROXY_TAG)
             }

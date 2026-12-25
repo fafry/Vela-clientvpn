@@ -9,6 +9,7 @@ enum class ProxyProtocol {
     TROJAN,
     VMESS,
     SHADOWSOCKS,
+    WIREGUARD,
     RAW_SINGBOX,
     RAW_XRAY,
 }
@@ -45,6 +46,23 @@ data class ProxyOutboundSpec(
     val hy2PortHopping: String? = null,
     val hy2PinSha256: String? = null,
     val ssMethod: String? = null,
+    val wgPublicKey: String? = null,
+    val wgPreSharedKey: String? = null,
+    val wgAddress: List<String> = emptyList(),
+    val wgDns: List<String> = emptyList(),
+    val wgAllowedIps: List<String> = emptyList(),
+    val wgMtu: Int? = null,
+    val wgKeepAlive: Int? = null,
+    val wgReserved: List<Int> = emptyList(),
+    val wgJc: Int? = null,
+    val wgJmin: Int? = null,
+    val wgJmax: Int? = null,
+    val wgS1: Int? = null,
+    val wgS2: Int? = null,
+    val wgH1: Long? = null,
+    val wgH2: Long? = null,
+    val wgH3: Long? = null,
+    val wgH4: Long? = null,
     val vmessAlterId: Int = 0,
     val vmessSecurity: String = "auto",
     val vmessHeaderType: String? = null,
@@ -53,7 +71,12 @@ data class ProxyOutboundSpec(
     val flagEmoji: String = "\uD83C\uDF10",
     val countryCode: String = "XX",
     val displayProtocol: String? = null,
-)
+) {
+    val hasAmneziaWgParams: Boolean
+        get() = wgJc != null || wgJmin != null || wgJmax != null ||
+            wgS1 != null || wgS2 != null ||
+            wgH1 != null || wgH2 != null || wgH3 != null || wgH4 != null
+}
 
 data class SubscriptionMeta(
     val title: String? = null,

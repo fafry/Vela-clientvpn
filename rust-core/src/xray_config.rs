@@ -1144,7 +1144,9 @@ pub(crate) fn proxy_outbound(
     obj.insert("protocol".into(), json!(spec.protocol.as_xray_str()));
     obj.insert("tag".into(), json!("proxy"));
     obj.insert("settings".into(), proxy_settings(spec));
-    obj.insert("streamSettings".into(), stream_settings(spec, options)?);
+    if spec.protocol != ProxyProtocol::Wireguard {
+        obj.insert("streamSettings".into(), stream_settings(spec, options)?);
+    }
     if options.mux_enabled && is_xray_mux_supported(spec) {
         obj.insert("mux".into(), mux_object());
     }
@@ -1212,6 +1214,45 @@ fn proxy_settings(spec: &ProxyOutboundSpec) -> Value {
                     "password": spec.uuid_or_password
                 }]),
             );
+        }
+        ProxyProtocol::Wireguard => {
+            let endpoint = if spec.host.contains(':') && !spec.host.starts_with('[') {
+                format!("[{}]:{}", spec.host, spec.port)
+            } else {
+                format!("{}:{}", spec.host, spec.port)
+            };
+            let mut peer = Map::new();
+            peer.insert(
+                "publicKey".into(),
+                json!(spec.wg_public_key.clone().unwrap_or_default()),
+            );
+            if let Some(psk) = non_blank(&spec.wg_pre_shared_key) {
+                peer.insert("preSharedKey".into(), json!(psk));
+            }
+            peer.insert("endpoint".into(), json!(endpoint));
+            if let Some(ka) = spec.wg_keep_alive.filter(|v| *v > 0) {
+                peer.insert("keepAlive".into(), json!(ka));
+            }
+            let allowed = if spec.wg_allowed_ips.is_empty() {
+                vec!["0.0.0.0/0".to_string(), "::/0".to_string()]
+            } else {
+                spec.wg_allowed_ips.clone()
+            };
+            peer.insert("allowedIPs".into(), json!(allowed));
+
+            let addrs = if spec.wg_address.is_empty() {
+                vec!["10.0.0.2/32".to_string()]
+            } else {
+                spec.wg_address.clone()
+            };
+            settings.insert("secretKey".into(), json!(spec.uuid_or_password));
+            settings.insert("address".into(), json!(addrs));
+            settings.insert("peers".into(), json!([Value::Object(peer)]));
+            settings.insert("mtu".into(), json!(spec.wg_mtu.unwrap_or(1420)));
+            settings.insert("noKernelTun".into(), json!(true));
+            if spec.wg_reserved.len() == 3 {
+                settings.insert("reserved".into(), json!(spec.wg_reserved));
+            }
         }
         _ => {}
     }

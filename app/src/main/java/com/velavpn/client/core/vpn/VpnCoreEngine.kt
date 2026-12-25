@@ -98,7 +98,8 @@ object CoreSelector {
             ProxyProtocol.VLESS,
             ProxyProtocol.VMESS,
             ProxyProtocol.TROJAN,
-            ProxyProtocol.SHADOWSOCKS -> when (strategy) {
+            ProxyProtocol.SHADOWSOCKS,
+            ProxyProtocol.WIREGUARD -> when (strategy) {
                 CoreStrategy.AUTO -> CoreSelectionResult(CoreType.XRAY)
                 CoreStrategy.PREFER_XRAY -> CoreSelectionResult(CoreType.XRAY)
                 CoreStrategy.PREFER_SINGBOX -> CoreSelectionResult(CoreType.SING_BOX)

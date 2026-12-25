@@ -248,6 +248,7 @@ object ProxyUriParser {
         if (t.startsWith("happ://crypt", ignoreCase = true)) return "happ-encrypted"
         if (t.startsWith("AES256GCM:", ignoreCase = true)) return "aes-encrypted"
         if (t.startsWith("<!DOCTYPE", ignoreCase = true) || t.startsWith("<html", ignoreCase = true)) return "html"
+        if (hasWireGuardConfBlock(t)) return "wireguard-conf"
         if (t.startsWith("{") || t.startsWith("[")) {
             return when (detectJsonConfigFormat(t)) {
                 ProxyProtocol.RAW_XRAY -> "xray-json"
@@ -306,6 +307,13 @@ object ProxyUriParser {
             decrypted
         }
 
+        if (hasWireGuardConfBlock(effectiveText)) {
+            val wgNodes = parseWireGuardConf(effectiveText)
+            if (wgNodes.isNotEmpty()) {
+                return ParsedSubscription(meta = baseMeta, nodes = wgNodes)
+            }
+        }
+
         if (effectiveText.startsWith("{") || effectiveText.startsWith("[")) {
             val jsonNodes = parseSingBoxJsonNodes(effectiveText)
             if (jsonNodes.isNotEmpty()) {
@@ -346,8 +354,247 @@ object ProxyUriParser {
             "trojan" -> parseTrojan(payload, fragment, uri)
             "vmess" -> parseVmess(payload, fragment, uri)
             "ss" -> parseShadowsocks(payload, fragment, uri)
+            "wg", "wireguard", "amneziawg" -> parseWireGuardUri(payload, fragment, uri)
             else -> null
         }
+    }
+
+    /* ---------------- wireguard / amneziawg ---------------- */
+
+    private const val DEFAULT_WG_PORT = 51820
+
+    internal fun hasWireGuardConfBlock(text: String): Boolean {
+        var hasIface = false
+        var hasPeer = false
+        for (line in text.lineSequence()) {
+            val t = line.trim()
+            if (t.equals("[Interface]", ignoreCase = true)) hasIface = true
+            else if (t.equals("[Peer]", ignoreCase = true)) hasPeer = true
+            if (hasIface && hasPeer) return true
+        }
+        return false
+    }
+
+    internal fun decodeWgKey(raw: String): String? {
+        val trimmed = raw.trim().replace(' ', '+')
+        if (trimmed.isEmpty()) return null
+        val bytes = runCatching { SubscriptionDecryptor.decodeBase64Flexible(trimmed) }.getOrNull() ?: return null
+        if (bytes.size != 32) return null
+        return java.util.Base64.getEncoder().encodeToString(bytes)
+    }
+
+    private fun splitCsvList(raw: String?): List<String> =
+        raw?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
+
+    private fun normalizeWgAddresses(raw: List<String>): List<String> =
+        raw.mapNotNull { item ->
+            val s = item.trim()
+            when {
+                s.isEmpty() -> null
+                s.contains('/') -> s
+                s.contains(':') -> "$s/128"
+                else -> "$s/32"
+            }
+        }
+
+    private fun parseWgReserved(raw: String?): List<Int> {
+        val parts = splitCsvList(raw).mapNotNull { it.toIntOrNull() }.filter { it in 0..255 }
+        return if (parts.size == 3) parts else emptyList()
+    }
+
+    private fun parseWgMtu(raw: String?): Int? {
+        val v = raw?.trim()?.toIntOrNull() ?: return null
+        return if (v in 576..9000) v else null
+    }
+
+    private fun parseWgKeepAlive(raw: String?): Int? {
+        val v = raw?.trim()?.toIntOrNull() ?: return null
+        return if (v in 0..65535) v else null
+    }
+
+    private fun parseAwgU32(raw: String?): Long? {
+        val v = raw?.trim()?.toLongOrNull() ?: return null
+        return if (v in 0L..0xFFFF_FFFFL) v else null
+    }
+
+    private fun isValidAwgJunkBounds(jmin: Int?, jmax: Int?): Boolean = when {
+        jmin != null && jmax != null -> jmin >= 0 && jmax >= jmin
+        jmin != null -> jmin >= 0
+        jmax != null -> jmax >= 0
+        else -> true
+    }
+
+    private fun parseWireGuardUri(payload: String, fragment: String?, rawUri: String): ProxyOutboundSpec? {
+        val (authority, rawQuery) = splitQuery(payload)
+        val q = rawQuery.entries.associate { (k, v) -> k.trim().lowercase() to v }
+        fun get(vararg keys: String): String? =
+            keys.firstNotNullOfOrNull { k -> q[k]?.takeIf { it.isNotBlank() } }
+
+        val (rawPriv, endpointRaw) = if (authority.contains('@')) {
+            val at = authority.lastIndexOf('@')
+            if (at <= 0) return null
+            urlDecode(authority.substring(0, at)) to authority.substring(at + 1)
+        } else {
+            val privQ = get("privatekey", "secretkey", "private_key") ?: return null
+            privQ to authority
+        }
+
+        val privateKey = decodeWgKey(rawPriv) ?: return null
+        val publicKey = decodeWgKey(get("publickey", "pk", "peer_public_key", "peerpublickey") ?: return null) ?: return null
+        val pskRaw = get("presharedkey", "psk", "pre_shared_key")
+        val psk = if (pskRaw != null) decodeWgKey(pskRaw) ?: return null else null
+
+        val (host, port) = parseHostPort(endpointRaw, DEFAULT_WG_PORT)
+        if (host.isBlank() || port !in 1..65535) return null
+
+        val rawMtu = get("mtu")
+        val mtu = if (rawMtu != null) parseWgMtu(rawMtu) ?: return null else null
+
+        val wgJmin = get("jmin")?.trim()?.toIntOrNull()
+        val wgJmax = get("jmax")?.trim()?.toIntOrNull()
+        if (!isValidAwgJunkBounds(wgJmin, wgJmax)) return null
+
+        val addresses = normalizeWgAddresses(splitCsvList(get("address", "ip")))
+            .ifEmpty { listOf("10.0.0.2/32") }
+        val allowedIps = splitCsvList(get("allowedips", "allowed_ips"))
+            .ifEmpty { listOf("0.0.0.0/0", "::/0") }
+        val dns = splitCsvList(get("dns"))
+        val name = fragment?.let(::urlDecode)?.takeIf { it.isNotBlank() } ?: "$host:$port"
+
+        val base = ProxyOutboundSpec(
+            protocol = ProxyProtocol.WIREGUARD,
+            name = name,
+            host = host,
+            port = port,
+            uuidOrPassword = privateKey,
+            network = "udp",
+            wgPublicKey = publicKey,
+            wgPreSharedKey = psk,
+            wgAddress = addresses,
+            wgDns = dns,
+            wgAllowedIps = allowedIps,
+            wgMtu = mtu,
+            wgKeepAlive = parseWgKeepAlive(get("keepalive", "persistentkeepalive")),
+            wgReserved = parseWgReserved(get("reserved")),
+            wgJc = get("jc")?.trim()?.toIntOrNull(),
+            wgJmin = wgJmin,
+            wgJmax = wgJmax,
+            wgS1 = get("s1")?.trim()?.toIntOrNull(),
+            wgS2 = get("s2")?.trim()?.toIntOrNull(),
+            wgH1 = parseAwgU32(get("h1")),
+            wgH2 = parseAwgU32(get("h2")),
+            wgH3 = parseAwgU32(get("h3")),
+            wgH4 = parseAwgU32(get("h4")),
+            rawUri = rawUri,
+        )
+        val (flag, country) = CountryFlagResolver.resolve(name)
+        return base.copy(
+            flagEmoji = flag,
+            countryCode = country,
+            displayProtocol = if (base.hasAmneziaWgParams) "AWG" else "WIREGUARD",
+        )
+    }
+
+    internal fun parseWireGuardConf(raw: String): List<ProxyOutboundSpec> {
+        var section = ""
+        val iface = HashMap<String, String>()
+        val peers = ArrayList<HashMap<String, String>>()
+        var currentPeer: HashMap<String, String>? = null
+
+        for (rawLine in raw.replace("\uFEFF", "").lines()) {
+            val line = rawLine.trim()
+            if (line.isEmpty() || line.startsWith('#') || line.startsWith(';')) continue
+            if (line.startsWith('[') && line.endsWith(']')) {
+                currentPeer?.takeIf { it.isNotEmpty() }?.let(peers::add)
+                currentPeer = null
+                section = when (line.substring(1, line.length - 1).trim().lowercase()) {
+                    "interface" -> "interface"
+                    "peer" -> {
+                        currentPeer = HashMap()
+                        "peer"
+                    }
+                    else -> ""
+                }
+                continue
+            }
+            val eq = line.indexOf('=')
+            if (eq <= 0) continue
+            val key = line.substring(0, eq).trim().lowercase()
+            val rawVal = line.substring(eq + 1).trim()
+            val valStr = rawVal.substringBefore(" #").trim()
+            if (key.isEmpty() || valStr.isEmpty()) continue
+            when (section) {
+                "interface" -> iface[key] = valStr
+                "peer" -> currentPeer?.set(key, valStr)
+            }
+        }
+        currentPeer?.takeIf { it.isNotEmpty() }?.let(peers::add)
+
+        val privateKey = iface["privatekey"]?.let(::decodeWgKey) ?: return emptyList()
+        val mtu = iface["mtu"]?.let { parseWgMtu(it) ?: return emptyList() }
+        val wgJmin = iface["jmin"]?.toIntOrNull()
+        val wgJmax = iface["jmax"]?.toIntOrNull()
+        if (!isValidAwgJunkBounds(wgJmin, wgJmax)) return emptyList()
+
+        val addresses = normalizeWgAddresses(splitCsvList(iface["address"]))
+            .ifEmpty { listOf("10.0.0.2/32") }
+        val dns = splitCsvList(iface["dns"])
+        val reserved = parseWgReserved(iface["reserved"])
+        val wgJc = iface["jc"]?.toIntOrNull()
+        val wgS1 = iface["s1"]?.toIntOrNull()
+        val wgS2 = iface["s2"]?.toIntOrNull()
+        val wgH1 = parseAwgU32(iface["h1"])
+        val wgH2 = parseAwgU32(iface["h2"])
+        val wgH3 = parseAwgU32(iface["h3"])
+        val wgH4 = parseAwgU32(iface["h4"])
+
+        val result = ArrayList<ProxyOutboundSpec>(peers.size)
+        for ((idx, peer) in peers.withIndex()) {
+            val publicKey = peer["publickey"]?.let(::decodeWgKey) ?: continue
+            val pskRaw = peer["presharedkey"]
+            val psk = if (pskRaw != null) decodeWgKey(pskRaw) ?: continue else null
+            val endpoint = peer["endpoint"] ?: continue
+            val (host, port) = parseHostPort(endpoint, DEFAULT_WG_PORT)
+            if (host.isBlank() || port !in 1..65535) continue
+            val allowedIps = splitCsvList(peer["allowedips"]).ifEmpty { listOf("0.0.0.0/0", "::/0") }
+            val keepAlive = parseWgKeepAlive(peer["persistentkeepalive"])
+            val name = if (idx == 0) "WG $host:$port" else "WG ${idx + 1} $host:$port"
+            val base = ProxyOutboundSpec(
+                protocol = ProxyProtocol.WIREGUARD,
+                name = name,
+                host = host,
+                port = port,
+                uuidOrPassword = privateKey,
+                network = "udp",
+                wgPublicKey = publicKey,
+                wgPreSharedKey = psk,
+                wgAddress = addresses,
+                wgDns = dns,
+                wgAllowedIps = allowedIps,
+                wgMtu = mtu,
+                wgKeepAlive = keepAlive,
+                wgReserved = reserved,
+                wgJc = wgJc,
+                wgJmin = wgJmin,
+                wgJmax = wgJmax,
+                wgS1 = wgS1,
+                wgS2 = wgS2,
+                wgH1 = wgH1,
+                wgH2 = wgH2,
+                wgH3 = wgH3,
+                wgH4 = wgH4,
+                rawUri = raw.trim(),
+            )
+            val (flag, country) = CountryFlagResolver.resolve(name)
+            result.add(
+                base.copy(
+                    flagEmoji = flag,
+                    countryCode = country,
+                    displayProtocol = if (base.hasAmneziaWgParams) "AWG" else "WIREGUARD",
+                ),
+            )
+        }
+        return result
     }
 
     /* ---------------- vless ---------------- */

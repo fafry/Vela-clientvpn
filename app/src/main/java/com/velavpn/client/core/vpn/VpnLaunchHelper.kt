@@ -126,6 +126,12 @@ object VpnLaunchHelper {
         val customDnsEnabled = prefsStore.customDnsEnabled
         val customDnsUrl = prefsStore.customDnsUrl
 
+        if (spec.hasAmneziaWgParams) {
+            VpnRuntimeState.appendLog(
+                "AmneziaWG params detected (Jc/Jmin/Jmax/S1/S2/H1..H4) for ${node.name}: bundled xray-core v1.260327.0 and libbox.aar 2.1.6 support native WireGuard only; obfuscation params are preserved but not applied",
+                LogSource.APP,
+            )
+        }
         if (muxEnabled) {
             val muxSafe = when (selection.core) {
                 CoreType.XRAY -> XrayConfigBuilder.isMuxSupported(spec)
