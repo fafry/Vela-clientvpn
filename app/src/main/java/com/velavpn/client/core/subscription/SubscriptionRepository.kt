@@ -13,6 +13,9 @@ import com.velavpn.client.core.backup.BackupSubscriptionDto
 import com.velavpn.client.core.backup.VelaBackupDto
 import com.velavpn.client.core.nativebridge.RustCoreBridge
 import com.velavpn.client.core.nativebridge.RustCoreBridge.NativeCallOutcome
+import com.velavpn.client.core.routing.RoutingProfile
+import com.velavpn.client.core.routing.RoutingProfileCodec
+import com.velavpn.client.core.routing.RoutingProfileTemplateKind
 import com.velavpn.client.core.vpn.VpnProxyClientFactory
 import com.velavpn.client.core.vpn.VpnRuntimeState
 import com.velavpn.client.core.vpn.VpnStatus
@@ -29,6 +32,7 @@ import com.velavpn.client.data.db.SubscriptionDao
 import com.velavpn.client.data.db.SubscriptionEntity
 import com.velavpn.client.data.db.SubscriptionWithNodes
 import com.velavpn.client.data.prefs.AppPrefsStore
+import com.velavpn.client.data.prefs.RoutingPreset
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -115,6 +119,148 @@ class SubscriptionRepository @Inject constructor(
         serverNodeDao.updateLatenciesBatch(updates)
     }
 
+    suspend fun ensureRoutingProfilesInitialized(): Pair<List<RoutingProfile>, String> {
+        val currentRules = routingRuleDao.getAllOnce()
+        val existing = prefsStore.getRoutingProfiles()
+        val (profiles, activeId) = RoutingProfile.migrateIfEmpty(
+            existingProfiles = existing,
+            existingActiveId = prefsStore.activeRoutingProfileId,
+            legacyPreset = prefsStore.routingPreset,
+            legacyCountryCode = prefsStore.bypassCountryCode,
+            legacyRules = currentRules,
+        )
+        if (existing.isEmpty() || prefsStore.activeRoutingProfileId != activeId) {
+            prefsStore.saveRoutingProfiles(profiles)
+            prefsStore.activeRoutingProfileId = activeId
+        }
+        return profiles to activeId
+    }
+
+    suspend fun syncActiveRoutingProfileFromDb(
+        presetOverride: RoutingPreset? = null,
+        countryCodeOverride: String? = null,
+    ): Pair<List<RoutingProfile>, String> {
+        val (profiles, activeId) = ensureRoutingProfilesInitialized()
+        val currentRules = routingRuleDao.getAllOnce()
+        val preset = presetOverride ?: prefsStore.routingPreset
+        val country = (countryCodeOverride ?: prefsStore.bypassCountryCode).trim().lowercase().ifBlank { "ru" }
+        val updated = profiles.map { p ->
+            if (p.id == activeId) {
+                RoutingProfile.fromRules(
+                    id = p.id,
+                    name = p.name,
+                    preset = preset,
+                    bypassCountryCode = country,
+                    rules = currentRules,
+                )
+            } else {
+                p
+            }
+        }
+        prefsStore.saveRoutingProfiles(updated)
+        return updated to activeId
+    }
+
+    private suspend fun applyProfileRulesToDb(profile: RoutingProfile) {
+        val entities = profile.toRuleEntities()
+        db.withTransaction {
+            routingRuleDao.deleteAll()
+            for (entity in entities) {
+                routingRuleDao.insert(entity)
+            }
+        }
+        prefsStore.routingPreset = profile.resolvedPreset
+        prefsStore.bypassCountryCode = profile.bypassCountryCode
+    }
+
+    suspend fun switchRoutingProfile(targetProfileId: String): Pair<List<RoutingProfile>, String>? {
+        val (synced, currentActiveId) = syncActiveRoutingProfileFromDb()
+        val target = synced.firstOrNull { it.id == targetProfileId } ?: return null
+        if (target.id == currentActiveId) return synced to currentActiveId
+        applyProfileRulesToDb(target)
+        prefsStore.activeRoutingProfileId = target.id
+        return synced to target.id
+    }
+
+    suspend fun createRoutingProfile(
+        name: String,
+        template: RoutingProfileTemplateKind?,
+        copyCurrent: Boolean,
+    ): Pair<List<RoutingProfile>, String> {
+        val (synced, currentActiveId) = syncActiveRoutingProfileFromDb()
+        val cleanName = name.trim().take(RoutingProfileCodec.MAX_PROFILE_NAME_LENGTH)
+            .ifBlank { template?.title ?: "Новый профиль" }
+        val newId = "prof-${java.util.UUID.randomUUID().toString().take(8)}"
+        val created = when {
+            copyCurrent -> {
+                val base = synced.firstOrNull { it.id == currentActiveId }
+                    ?: RoutingProfile.fromTemplate(RoutingProfileTemplateKind.EMPTY, newId, cleanName)
+                base.copy(id = newId, name = cleanName, updatedAtMs = System.currentTimeMillis())
+            }
+            template != null -> RoutingProfile.fromTemplate(template, newId, cleanName)
+            else -> RoutingProfile.fromTemplate(RoutingProfileTemplateKind.EMPTY, newId, cleanName)
+        }
+        val next = synced + created
+        prefsStore.saveRoutingProfiles(next)
+        applyProfileRulesToDb(created)
+        prefsStore.activeRoutingProfileId = created.id
+        return next to created.id
+    }
+
+    suspend fun renameRoutingProfile(
+        profileId: String,
+        newName: String,
+    ): Pair<List<RoutingProfile>, String>? {
+        val cleanName = newName.trim().take(RoutingProfileCodec.MAX_PROFILE_NAME_LENGTH)
+        if (cleanName.isEmpty()) return null
+        val (profiles, activeId) = ensureRoutingProfilesInitialized()
+        if (profiles.none { it.id == profileId }) return null
+        val updated = profiles.map { p ->
+            if (p.id == profileId) p.copy(name = cleanName, updatedAtMs = System.currentTimeMillis()) else p
+        }
+        prefsStore.saveRoutingProfiles(updated)
+        return updated to activeId
+    }
+
+    suspend fun deleteRoutingProfile(
+        profileId: String,
+    ): Result<Pair<List<RoutingProfile>, String>> {
+        val (profiles, activeId) = ensureRoutingProfilesInitialized()
+        if (profiles.size <= 1) {
+            return Result.failure(IllegalStateException("Нельзя удалить последний оставшийся профиль"))
+        }
+        val remaining = profiles.filterNot { it.id == profileId }
+        if (remaining.size == profiles.size) {
+            return Result.failure(IllegalArgumentException("Профиль не найден"))
+        }
+        prefsStore.saveRoutingProfiles(remaining)
+        val nextActiveId = if (activeId == profileId) {
+            val fallback = remaining.first()
+            applyProfileRulesToDb(fallback)
+            prefsStore.activeRoutingProfileId = fallback.id
+            fallback.id
+        } else {
+            activeId
+        }
+        return Result.success(remaining to nextActiveId)
+    }
+
+    suspend fun saveAndActivateRoutingProfile(profile: RoutingProfile): Pair<List<RoutingProfile>, String> {
+        val (synced, _) = syncActiveRoutingProfileFromDb()
+        val uniqueId = if (synced.any { it.id == profile.id }) {
+            "imp-${java.util.UUID.randomUUID().toString().take(8)}"
+        } else {
+            profile.id
+        }
+        val stored = profile.copy(id = uniqueId, updatedAtMs = System.currentTimeMillis())
+        val next = synced + stored
+        prefsStore.saveRoutingProfiles(next)
+        applyProfileRulesToDb(stored)
+        prefsStore.activeRoutingProfileId = stored.id
+        prefsStore.routingProfilesEnabled = true
+        return next to stored.id
+    }
+
     suspend fun addRoutingRule(rule: RoutingRuleEntity) {
         val cleanPattern = rule.pattern.trim()
         if (cleanPattern.isEmpty()) return
@@ -130,6 +276,7 @@ class SubscriptionRepository @Inject constructor(
         } else {
             routingRuleDao.insert(rule.copy(pattern = cleanPattern))
         }
+        syncActiveRoutingProfileFromDb()
     }
 
     /**
@@ -157,15 +304,18 @@ class SubscriptionRepository @Inject constructor(
         } else {
             routingRuleDao.insert(targetRule)
         }
+        syncActiveRoutingProfileFromDb()
         return normalized
     }
 
     suspend fun toggleRoutingRule(rule: RoutingRuleEntity) {
         routingRuleDao.update(rule.copy(enabled = !rule.enabled))
+        syncActiveRoutingProfileFromDb()
     }
 
     suspend fun deleteRoutingRule(rule: RoutingRuleEntity) {
         routingRuleDao.delete(rule)
+        syncActiveRoutingProfileFromDb()
     }
 
     suspend fun deleteSubscription(sub: SubscriptionEntity) {
@@ -345,6 +495,13 @@ class SubscriptionRepository @Inject constructor(
 
     suspend fun importRoutingProfile(rawInput: String): Result<String> = withContext(Dispatchers.IO) {
         try {
+            if (RoutingProfileCodec.isVelaRoutingDataUri(rawInput) || RoutingProfileCodec.isVelaRoutingJson(rawInput)) {
+                val decodedProfile = RoutingProfileCodec.decode(rawInput).getOrThrow()
+                saveAndActivateRoutingProfile(decodedProfile)
+                return@withContext Result.success(
+                    "Импортирован профиль «${decodedProfile.name}» (Direct ${decodedProfile.directCount}, Proxy ${decodedProfile.proxyCount}, Block ${decodedProfile.blockCount})"
+                )
+            }
             val outcome = RustCoreBridge.parseRoutingProfileOutcome(rawInput)
             val profile = when (outcome) {
                 is NativeCallOutcome.Success -> outcome.value
@@ -451,6 +608,7 @@ class SubscriptionRepository @Inject constructor(
             val hasAnyContent = dto.subscriptions.isNotEmpty() ||
                 dto.manualNodes.isNotEmpty() ||
                 dto.routingRules.isNotEmpty() ||
+                dto.routingProfiles.isNotEmpty() ||
                 dto.chains.isNotEmpty()
             require(hasAnyContent) { "Резервная копия не содержит данных для восстановления" }
         }
@@ -682,6 +840,36 @@ class SubscriptionRepository @Inject constructor(
                 prefsStore.selectedNodeId = firstRestoredNodeId
             }
             prefsStore.favoriteNodeIds = prefsStore.favoriteNodeIds + restoredFavorites
+        }
+
+        if (dto.routingProfiles.isNotEmpty()) {
+            val existingProfiles = prefsStore.getRoutingProfiles()
+            val mergedProfiles = if (mode == BackupRestoreMode.REPLACE) {
+                dto.routingProfiles
+            } else {
+                val byId = linkedMapOf<String, RoutingProfile>()
+                existingProfiles.forEach { byId[it.id] = it }
+                dto.routingProfiles.forEach { byId[it.id] = it }
+                byId.values.toList()
+            }
+            val nextActiveId = dto.activeRoutingProfileId
+                ?.takeIf { id -> mergedProfiles.any { it.id == id } }
+                ?: prefsStore.activeRoutingProfileId.takeIf { id -> mergedProfiles.any { it.id == id } }
+                ?: mergedProfiles.first().id
+            prefsStore.saveRoutingProfiles(mergedProfiles)
+            prefsStore.activeRoutingProfileId = nextActiveId
+            if (rulesToAdd.isEmpty()) {
+                mergedProfiles.firstOrNull { it.id == nextActiveId }?.let { activeProfile ->
+                    applyProfileRulesToDb(activeProfile)
+                }
+            }
+        } else {
+            val restoredPreset = runCatching { RoutingPreset.valueOf(dto.routingPreset) }
+                .getOrDefault(prefsStore.routingPreset)
+            syncActiveRoutingProfileFromDb(
+                presetOverride = restoredPreset,
+                countryCodeOverride = dto.bypassCountryCode,
+            )
         }
 
         return BackupRestoreSummary(

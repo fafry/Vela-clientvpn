@@ -27,6 +27,12 @@ import com.velavpn.client.core.backup.BackupRoutingRuleDto
 import com.velavpn.client.core.backup.BackupSubscriptionDto
 import com.velavpn.client.core.backup.BackupTunnelSettingsDto
 import com.velavpn.client.core.backup.VelaBackupDto
+import com.velavpn.client.core.diagnostics.DiagnosticReportSanitizer
+import com.velavpn.client.core.diagnostics.DiagnosticsSnapshot
+import com.velavpn.client.core.diagnostics.NetworkDiagnosticsRunner
+import com.velavpn.client.core.routing.RoutingProfile
+import com.velavpn.client.core.routing.RoutingProfileCodec
+import com.velavpn.client.core.routing.RoutingProfileTemplateKind
 import com.velavpn.client.core.connections.ConnectionEvent
 import com.velavpn.client.core.connections.ConnectionTracker
 import com.velavpn.client.core.connections.QuickRuleAction
@@ -135,6 +141,8 @@ data class MainUiState(
     val updateDownloadState: UpdateDownloadState = UpdateDownloadState.Idle,
     val updateStatusMessage: String? = null,
     val routingRules: ImmutableList<RoutingRuleEntity> = persistentListOf(),
+    val routingProfiles: ImmutableList<RoutingProfile> = persistentListOf(),
+    val activeRoutingProfileId: String = RoutingProfile.DEFAULT_PROFILE_ID,
     val routingPreset: RoutingPreset = RoutingPreset.ALL_VPN,
     val bypassCountryCode: String = "ru",
     val splitTunnelMode: SplitTunnelMode = SplitTunnelMode.EXCLUDE_SELECTED,
@@ -232,6 +240,8 @@ private data class LocalPrefsUiState(
     val updateDownloadState: UpdateDownloadState = UpdateDownloadState.Idle,
     val updateStatusMessage: String? = null,
     val routingPreset: RoutingPreset = RoutingPreset.ALL_VPN,
+    val routingProfiles: List<RoutingProfile> = emptyList(),
+    val activeRoutingProfileId: String = RoutingProfile.DEFAULT_PROFILE_ID,
     val bypassCountryCode: String = "ru",
     val splitTunnelMode: SplitTunnelMode = SplitTunnelMode.EXCLUDE_SELECTED,
     val splitPackages: Set<String> = emptySet(),
@@ -303,8 +313,12 @@ class MainViewModel @Inject constructor(
     private val connectionsPoller: SingBoxConnectionsPoller,
     private val updateChecker: UpdateChecker,
     private val updateDownloader: UpdateDownloader,
+    private val diagnosticsRunner: NetworkDiagnosticsRunner,
     private val json: Json,
 ) : ViewModel() {
+
+    private val _diagnosticsSnapshot = MutableStateFlow(DiagnosticsSnapshot())
+    val diagnosticsSnapshot: StateFlow<DiagnosticsSnapshot> = _diagnosticsSnapshot
 
     val liveConnections: StateFlow<List<ConnectionEvent>> = ConnectionTracker.events
     val connectionsPaused: StateFlow<Boolean> = ConnectionTracker.isPaused
@@ -429,6 +443,8 @@ class MainViewModel @Inject constructor(
             updateDownloadState = local.updateDownloadState,
             updateStatusMessage = local.updateStatusMessage,
             routingRules = rules.toImmutableList(),
+            routingProfiles = local.routingProfiles.toImmutableList(),
+            activeRoutingProfileId = local.activeRoutingProfileId,
             routingPreset = local.routingPreset,
             bypassCountryCode = local.bypassCountryCode,
             splitTunnelMode = local.splitTunnelMode,
@@ -499,6 +515,7 @@ class MainViewModel @Inject constructor(
     init {
         loadInstalledApps()
         refreshGeoSummary()
+        initRoutingProfiles()
         SubscriptionSyncWorker.scheduleGlobalFallback(appContext)
         viewModelScope.launch {
             combine(
@@ -1032,6 +1049,137 @@ class MainViewModel @Inject constructor(
     fun setRoutingPreset(preset: RoutingPreset) {
         prefsStore.routingPreset = preset
         localPrefs.update { it.copy(routingPreset = preset) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val (profiles, activeId) = repo.syncActiveRoutingProfileFromDb(presetOverride = preset)
+            localPrefs.update { it.copy(routingProfiles = profiles, activeRoutingProfileId = activeId) }
+        }
+    }
+
+    private fun initRoutingProfiles() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val (profiles, activeId) = repo.ensureRoutingProfilesInitialized()
+            localPrefs.update {
+                it.copy(
+                    routingProfiles = profiles,
+                    activeRoutingProfileId = activeId,
+                )
+            }
+        }
+    }
+
+    fun switchRoutingProfile(profileId: String, onSwitchedWhileActive: () -> Unit = {}) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = repo.switchRoutingProfile(profileId) ?: return@launch
+            val (profiles, activeId) = res
+            val active = profiles.firstOrNull { it.id == activeId }
+            localPrefs.update {
+                it.copy(
+                    routingProfiles = profiles,
+                    activeRoutingProfileId = activeId,
+                    routingPreset = active?.resolvedPreset ?: prefsStore.routingPreset,
+                    bypassCountryCode = active?.bypassCountryCode ?: prefsStore.bypassCountryCode,
+                    routingProfilesEnabled = true,
+                )
+            }
+            val vpnSt = VpnRuntimeState.status.value
+            if (vpnSt == VpnStatus.CONNECTED || vpnSt == VpnStatus.CONNECTING) {
+                withContext(Dispatchers.Main) { onSwitchedWhileActive() }
+            }
+        }
+    }
+
+    fun createRoutingProfile(
+        name: String,
+        template: RoutingProfileTemplateKind?,
+        copyCurrent: Boolean,
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val (profiles, activeId) = repo.createRoutingProfile(name, template, copyCurrent)
+            val active = profiles.firstOrNull { it.id == activeId }
+            localPrefs.update {
+                it.copy(
+                    routingProfiles = profiles,
+                    activeRoutingProfileId = activeId,
+                    routingPreset = active?.resolvedPreset ?: prefsStore.routingPreset,
+                    bypassCountryCode = active?.bypassCountryCode ?: prefsStore.bypassCountryCode,
+                    routingProfilesEnabled = true,
+                    statusMessage = "Создан профиль «${active?.name ?: name}»",
+                )
+            }
+        }
+    }
+
+    fun renameRoutingProfile(profileId: String, newName: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = repo.renameRoutingProfile(profileId, newName) ?: return@launch
+            val (profiles, activeId) = res
+            localPrefs.update {
+                it.copy(
+                    routingProfiles = profiles,
+                    activeRoutingProfileId = activeId,
+                    statusMessage = "Профиль переименован",
+                )
+            }
+        }
+    }
+
+    fun deleteRoutingProfile(profileId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.deleteRoutingProfile(profileId).fold(
+                onSuccess = { (profiles, activeId) ->
+                    val active = profiles.firstOrNull { it.id == activeId }
+                    localPrefs.update {
+                        it.copy(
+                            routingProfiles = profiles,
+                            activeRoutingProfileId = activeId,
+                            routingPreset = active?.resolvedPreset ?: prefsStore.routingPreset,
+                            bypassCountryCode = active?.bypassCountryCode ?: prefsStore.bypassCountryCode,
+                            statusMessage = "Профиль удалён",
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    localPrefs.update { it.copy(statusMessage = err.message ?: "Не удалось удалить профиль") }
+                },
+            )
+        }
+    }
+
+    fun refreshDiagnosticsSummary() {
+        val activeName = currentActiveProfileName()
+        _diagnosticsSnapshot.update {
+            it.copy(summaryLines = diagnosticsRunner.buildSummaryLines(activeName))
+        }
+    }
+
+    fun runNetworkDiagnostics() {
+        if (_diagnosticsSnapshot.value.isRunning) return
+        val activeName = currentActiveProfileName()
+        viewModelScope.launch {
+            diagnosticsRunner.runAll(activeName) { snap ->
+                _diagnosticsSnapshot.value = snap
+            }
+        }
+    }
+
+    fun buildSanitizedDiagnosticsReport(): String {
+        val snap = _diagnosticsSnapshot.value.let {
+            if (it.summaryLines.isEmpty()) {
+                it.copy(summaryLines = diagnosticsRunner.buildSummaryLines(currentActiveProfileName()))
+            } else {
+                it
+            }
+        }
+        return DiagnosticReportSanitizer.buildReport(snap, VpnRuntimeState.logs.value)
+    }
+
+    fun exportDiagnosticsReportUri(reportText: String): Result<Uri> =
+        diagnosticsRunner.writeSanitizedReportFile(reportText)
+
+    private fun currentActiveProfileName(): String {
+        val local = localPrefs.value
+        return local.routingProfiles.firstOrNull { it.id == local.activeRoutingProfileId }?.name
+            ?: RoutingProfile.DEFAULT_PROFILE_NAME
     }
 
     fun setApplyRoutingToRawJson(enabled: Boolean) {
@@ -1181,6 +1329,10 @@ class MainViewModel @Inject constructor(
     fun setBypassCountryCode(code: String) {
         prefsStore.bypassCountryCode = code
         localPrefs.update { it.copy(bypassCountryCode = code.lowercase()) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val (profiles, activeId) = repo.syncActiveRoutingProfileFromDb(countryCodeOverride = code)
+            localPrefs.update { it.copy(routingProfiles = profiles, activeRoutingProfileId = activeId) }
+        }
     }
 
     fun addRoutingRule(pattern: String, matchType: RoutingMatchType, action: RoutingAction) {
@@ -1591,12 +1743,32 @@ class MainViewModel @Inject constructor(
         viewModelScope.launch {
             localPrefs.update { it.copy(statusMessage = "Импорт профиля маршрутизации...") }
             val res = repo.importRoutingProfile(rawInput)
+            val (profiles, activeId) = withContext(Dispatchers.IO) {
+                repo.ensureRoutingProfilesInitialized()
+            }
+            val active = profiles.firstOrNull { it.id == activeId }
             localPrefs.update {
                 it.copy(
                     routingProfilesEnabled = true,
+                    routingProfiles = profiles,
+                    activeRoutingProfileId = activeId,
+                    routingPreset = active?.resolvedPreset ?: prefsStore.routingPreset,
+                    bypassCountryCode = active?.bypassCountryCode ?: prefsStore.bypassCountryCode,
                     statusMessage = res.getOrElse { err -> "Ошибка импорта маршрутизации: ${err.message}" },
                 )
             }
+        }
+    }
+
+    fun exportActiveRoutingProfileForShare(onReady: (profile: RoutingProfile, uriResult: Result<String>, jsonText: String) -> Unit) {
+        viewModelScope.launch {
+            val (profiles, activeId) = withContext(Dispatchers.IO) {
+                repo.syncActiveRoutingProfileFromDb()
+            }
+            val active = profiles.firstOrNull { it.id == activeId } ?: return@launch
+            val uriRes = RoutingProfileCodec.encodeToUri(active)
+            val jsonText = RoutingProfileCodec.encodeToJson(active)
+            onReady(active, uriRes, jsonText)
         }
     }
 
@@ -1679,6 +1851,7 @@ class MainViewModel @Inject constructor(
         val favKeys = allNodes.filter { it.id in prefsStore.favoriteNodeIds }
             .map { BackupCodec.nodeKey(it.name, it.host, it.port) }
 
+        val (profilesSnapshot, activeProfileId) = repo.syncActiveRoutingProfileFromDb()
         val dto = VelaBackupDto(
             schemaVersion = 1,
             appName = "Vela",
@@ -1687,6 +1860,8 @@ class MainViewModel @Inject constructor(
             subscriptions = subDtos,
             manualNodes = manualNodeDtos,
             routingRules = ruleDtos,
+            routingProfiles = profilesSnapshot,
+            activeRoutingProfileId = activeProfileId,
             splitTunnelMode = prefsStore.splitTunnelMode.name,
             splitTunnelPackages = prefsStore.splitTunnelPackages.toList().sorted(),
             tunnelSettings = BackupTunnelSettingsDto(
@@ -1821,6 +1996,8 @@ class MainViewModel @Inject constructor(
                     killSwitchEnabled = prefsStore.killSwitchEnabled,
                     applyRoutingToRawJson = prefsStore.applyRoutingToRawJson,
                     routingPreset = prefsStore.routingPreset,
+                    routingProfiles = prefsStore.getRoutingProfiles(),
+                    activeRoutingProfileId = prefsStore.activeRoutingProfileId,
                     bypassCountryCode = prefsStore.bypassCountryCode,
                     geoSource = prefsStore.geoSource,
                     updateViaVpnEnabled = prefsStore.updateViaVpnEnabled,

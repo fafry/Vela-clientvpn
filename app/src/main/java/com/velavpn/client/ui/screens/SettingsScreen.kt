@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Settings
@@ -153,6 +154,7 @@ fun SettingsScreen(
     onOpenTunnelSettings: () -> Unit,
     onOpenRoutingScreen: () -> Unit,
     onOpenLiveConnections: () -> Unit,
+    onOpenNetworkDiagnostics: () -> Unit = {},
     onCheckRealIp: () -> Unit,
     onTestUrlScheme: (String) -> Unit,
     onSubscreenOpenChange: (Boolean) -> Unit = {},
@@ -183,6 +185,7 @@ fun SettingsScreen(
                 geoSource = geoSource,
                 onOpenSub = { activeSub = it },
                 onOpenTunnelSettings = onOpenTunnelSettings,
+                onOpenNetworkDiagnostics = onOpenNetworkDiagnostics,
             )
         } else {
             Column(
@@ -333,6 +336,7 @@ private fun RootSettingsDirectory(
     geoSource: GeoSource,
     onOpenSub: (SettingsSubscreen) -> Unit,
     onOpenTunnelSettings: () -> Unit,
+    onOpenNetworkDiagnostics: () -> Unit,
 ) {
     Column(
         modifier = Modifier
@@ -403,6 +407,14 @@ private fun RootSettingsDirectory(
                         title = "Geo-базы и маршруты",
                         valueText = SettingsValueFormatter.geoSourceValue(geoSource),
                         onClick = { onOpenSub(SettingsSubscreen.GEO_ROUTING) },
+                    )
+                    SettingsHairlineDivider()
+                    SettingsNavigationRow(
+                        icon = Icons.Rounded.NetworkCheck,
+                        iconTint = VelaEmerald,
+                        title = "Диагностика сети",
+                        valueText = "Запустить",
+                        onClick = onOpenNetworkDiagnostics,
                     )
                 }
             }

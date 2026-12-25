@@ -5,7 +5,10 @@ import android.content.SharedPreferences
 import android.util.Log
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import com.velavpn.client.core.routing.RoutingProfile
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.Json
 import java.io.File
 import java.io.IOException
 import java.security.GeneralSecurityException
@@ -289,6 +292,35 @@ class AppPrefsStore @Inject constructor(
     var bypassCountryCode: String
         get() = prefs.getString(KEY_BYPASS_COUNTRY, "ru") ?: "ru"
         set(value) = prefs.edit().putString(KEY_BYPASS_COUNTRY, value.trim().lowercase().ifBlank { "ru" }).apply()
+
+    private val profilesJson = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+        isLenient = true
+        explicitNulls = false
+    }
+
+    fun getRoutingProfiles(): List<RoutingProfile> {
+        val raw = prefs.getString(KEY_ROUTING_PROFILES_JSON, null)?.trim().orEmpty()
+        if (raw.isEmpty()) return emptyList()
+        return runCatching {
+            profilesJson.decodeFromString(ListSerializer(RoutingProfile.serializer()), raw)
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveRoutingProfiles(profiles: List<RoutingProfile>) {
+        val encoded = profilesJson.encodeToString(ListSerializer(RoutingProfile.serializer()), profiles)
+        prefs.edit().putString(KEY_ROUTING_PROFILES_JSON, encoded).apply()
+    }
+
+    var activeRoutingProfileId: String
+        get() = prefs.getString(KEY_ACTIVE_ROUTING_PROFILE_ID, RoutingProfile.DEFAULT_PROFILE_ID)
+            ?.takeIf { it.isNotBlank() }
+            ?: RoutingProfile.DEFAULT_PROFILE_ID
+        set(value) = prefs.edit().putString(
+            KEY_ACTIVE_ROUTING_PROFILE_ID,
+            value.trim().ifBlank { RoutingProfile.DEFAULT_PROFILE_ID },
+        ).apply()
 
     var fakeIpEnabled: Boolean
         get() = prefs.getBoolean(KEY_FAKE_IP, false)
@@ -627,6 +659,8 @@ class AppPrefsStore @Inject constructor(
         const val KEY_SELECTED_NODE_ID = "selected_node_id"
         const val KEY_ROUTING_PRESET = "routing_preset"
         const val KEY_ROUTING_PROFILES_ENABLED = "routing_profiles_enabled"
+        const val KEY_ROUTING_PROFILES_JSON = "routing_profiles_json"
+        const val KEY_ACTIVE_ROUTING_PROFILE_ID = "active_routing_profile_id"
         const val KEY_BYPASS_COUNTRY = "bypass_country_code"
         const val KEY_FAKE_IP = "fake_ip_enabled"
         const val KEY_DNS_MODE = "dns_mode"

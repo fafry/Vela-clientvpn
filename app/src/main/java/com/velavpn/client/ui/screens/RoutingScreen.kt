@@ -49,6 +49,25 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.ripple
+import androidx.compose.foundation.Image
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.QrCode2
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import com.velavpn.client.core.routing.RoutingProfile
+import com.velavpn.client.core.routing.RoutingProfileCodec
+import com.velavpn.client.core.routing.RoutingProfileTemplateKind
+import com.velavpn.client.core.subscription.QrCodeCodec
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -98,6 +117,8 @@ fun RoutingScreen(
     preset: RoutingPreset,
     bypassCountryCode: String,
     customRules: List<RoutingRuleEntity>,
+    routingProfiles: List<RoutingProfile> = emptyList(),
+    activeRoutingProfileId: String = RoutingProfile.DEFAULT_PROFILE_ID,
     splitMode: SplitTunnelMode,
     splitPackages: Set<String>,
     installedApps: List<InstalledAppItem>,
@@ -112,8 +133,13 @@ fun RoutingScreen(
     onSetSplitMode: (SplitTunnelMode) -> Unit,
     onToggleAppPackage: (String, Boolean) -> Unit,
     onToggleAppPack: (Set<String>) -> Unit,
+    onSwitchRoutingProfile: (profileId: String, onSwitchedWhileActive: () -> Unit) -> Unit = { _, _ -> },
+    onCreateRoutingProfile: (name: String, template: RoutingProfileTemplateKind?, copyCurrent: Boolean) -> Unit = { _, _, _ -> },
+    onRenameRoutingProfile: (profileId: String, newName: String) -> Unit = { _, _ -> },
+    onDeleteRoutingProfile: (profileId: String) -> Unit = {},
+    onReconnectVpn: () -> Unit = {},
     onImportRoutingProfile: (String) -> Unit,
-    onShareRoutingProfile: () -> Unit,
+    onShareRoutingProfile: (onReady: (profile: RoutingProfile, uriResult: Result<String>, jsonText: String) -> Unit) -> Unit = {},
     onOpenLiveConnections: () -> Unit,
     onBack: (() -> Unit)? = null,
 ) {
@@ -128,14 +154,24 @@ fun RoutingScreen(
     var appQuery by remember { mutableStateOf("") }
     var showImportProfileDialog by remember { mutableStateOf(false) }
     var profileInput by remember { mutableStateOf("") }
+    var importPreviewProfile by remember { mutableStateOf<Pair<String, RoutingProfile>?>(null) }
+    var importPreviewError by remember { mutableStateOf<String?>(null) }
+    var showCreateProfileDialog by remember { mutableStateOf(false) }
+    var showRenameProfileDialog by remember { mutableStateOf(false) }
+    var showDeleteProfileDialog by remember { mutableStateOf(false) }
+    var sharePayload by remember { mutableStateOf<Triple<RoutingProfile, Result<String>, String>?>(null) }
 
     val haptics = LocalHapticFeedback.current
     val clipboard = LocalClipboardManager.current
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    val activeProfile = routingProfiles.firstOrNull { it.id == activeRoutingProfileId }
+        ?: routingProfiles.firstOrNull()
 
+    Box(modifier = Modifier.fillMaxSize().background(VelaBg)) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(VelaBg)
             .statusBarsPadding()
             .navigationBarsPadding()
             .imePadding()
@@ -289,32 +325,106 @@ fun RoutingScreen(
                         }
                     }
                 }
-                item {
-                    SettingsSectionCard(title = "Профиль маршрутизации (vela:// · happ://)") {
+                item(key = "routing_profiles_card") {
+                    SettingsSectionCard(
+                        title = "Профили маршрутизации",
+                    ) {
+                        if (routingProfiles.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                routingProfiles.forEach { prof ->
+                                    val selected = prof.id == (activeProfile?.id ?: activeRoutingProfileId)
+                                    VelaChip(
+                                        label = "${prof.name} (${prof.totalRuleCount})",
+                                        selected = selected,
+                                        onClick = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            if (!selected) {
+                                                onSwitchRoutingProfile(prof.id) {
+                                                    scope.launch {
+                                                        val res = snackbarHostState.showSnackbar(
+                                                            message = "Профиль «${prof.name}» выбран",
+                                                            actionLabel = "Применить сейчас",
+                                                            duration = SnackbarDuration.Long,
+                                                        )
+                                                        if (res == SnackbarResult.ActionPerformed) {
+                                                            onReconnectVpn()
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(8.dp))
+                        }
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             VelaChip(
-                                label = "Импорт (ссылка/буфер)",
+                                label = "+ Новый",
                                 selected = false,
+                                onClick = { showCreateProfileDialog = true },
+                            )
+                            if (activeProfile != null) {
+                                VelaChip(
+                                    label = "Переименовать",
+                                    selected = false,
+                                    onClick = { showRenameProfileDialog = true },
+                                )
+                                VelaChip(
+                                    label = "Удалить",
+                                    selected = false,
+                                    enabled = routingProfiles.size > 1,
+                                    onClick = { showDeleteProfileDialog = true },
+                                )
+                            }
+                            VelaChip(
+                                label = "QR / Экспорт",
+                                selected = true,
                                 onClick = {
-                                    val clip = clipboard.getText()?.text.orEmpty().trim()
-                                    if (clip.startsWith("vela://routing", true) ||
-                                        clip.startsWith("happ://routing", true) ||
-                                        clip.startsWith("{")
-                                    ) {
-                                        onImportRoutingProfile(clip)
-                                    } else {
-                                        profileInput = clip
-                                        showImportProfileDialog = true
+                                    onShareRoutingProfile { profile, uriRes, jsonText ->
+                                        sharePayload = Triple(profile, uriRes, jsonText)
                                     }
                                 },
                             )
                             VelaChip(
-                                label = "Поделиться профилем",
-                                selected = true,
-                                onClick = onShareRoutingProfile,
+                                label = "Импорт",
+                                selected = false,
+                                onClick = {
+                                    val clip = clipboard.getText()?.text.orEmpty().trim()
+                                    if (RoutingProfileCodec.isVelaRoutingDataUri(clip) ||
+                                        RoutingProfileCodec.isVelaRoutingJson(clip)
+                                    ) {
+                                        RoutingProfileCodec.decode(clip).fold(
+                                            onSuccess = { decoded ->
+                                                importPreviewError = null
+                                                importPreviewProfile = clip to decoded
+                                            },
+                                            onFailure = { err ->
+                                                importPreviewError = err.message
+                                                profileInput = clip
+                                                showImportProfileDialog = true
+                                            },
+                                        )
+                                    } else if (clip.startsWith("vela://routing", true) ||
+                                        clip.startsWith("happ://routing", true)
+                                    ) {
+                                        onImportRoutingProfile(clip)
+                                    } else {
+                                        importPreviewError = null
+                                        profileInput = clip
+                                        showImportProfileDialog = true
+                                    }
+                                },
                             )
                         }
                     }
@@ -747,6 +857,300 @@ fun RoutingScreen(
         }
     }
 
+    SnackbarHost(
+        hostState = snackbarHostState,
+        modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .navigationBarsPadding()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+    )
+    }
+
+    if (showCreateProfileDialog) {
+        var newName by remember { mutableStateOf("") }
+        var copyCurrent by remember { mutableStateOf(true) }
+        var chosenTemplate by remember { mutableStateOf<RoutingProfileTemplateKind?>(null) }
+        AlertDialog(
+            onDismissRequest = { showCreateProfileDialog = false },
+            containerColor = VelaSurface,
+            titleContentColor = VelaText,
+            textContentColor = VelaText,
+            title = { Text("Новый профиль маршрутизации", fontWeight = FontWeight.SemiBold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = newName,
+                        onValueChange = { if (it.length <= RoutingProfileCodec.MAX_PROFILE_NAME_LENGTH) newName = it },
+                        label = { Text("Название") },
+                        placeholder = { Text(chosenTemplate?.title ?: "Например, Работа") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = VelaSurfaceHigh,
+                            unfocusedContainerColor = VelaSurfaceHigh,
+                            focusedBorderColor = VelaEmerald,
+                            unfocusedBorderColor = VelaBorder,
+                            focusedTextColor = VelaText,
+                            unfocusedTextColor = VelaText,
+                            cursorColor = VelaEmerald,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text("Шаблон:", color = VelaMuted, fontSize = 12.sp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        VelaChip(
+                            label = "Копия текущего",
+                            selected = copyCurrent && chosenTemplate == null,
+                            onClick = {
+                                copyCurrent = true
+                                chosenTemplate = null
+                            },
+                        )
+                        RoutingProfileTemplateKind.entries.forEach { tpl ->
+                            VelaChip(
+                                label = tpl.title,
+                                selected = !copyCurrent && chosenTemplate == tpl,
+                                onClick = {
+                                    copyCurrent = false
+                                    chosenTemplate = tpl
+                                },
+                            )
+                        }
+                    }
+                    chosenTemplate?.let {
+                        Text(it.subtitle, color = VelaMuted, fontSize = 11.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onCreateRoutingProfile(newName.trim(), chosenTemplate, copyCurrent)
+                        showCreateProfileDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = VelaEmerald,
+                        contentColor = Color(0xFF06180E),
+                    ),
+                ) { Text("Создать") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreateProfileDialog = false }) {
+                    Text("Отмена", color = VelaMuted)
+                }
+            },
+        )
+    }
+
+    if (showRenameProfileDialog && activeProfile != null) {
+        var renameValue by remember(activeProfile.id) { mutableStateOf(activeProfile.name) }
+        AlertDialog(
+            onDismissRequest = { showRenameProfileDialog = false },
+            containerColor = VelaSurface,
+            titleContentColor = VelaText,
+            textContentColor = VelaText,
+            title = { Text("Переименовать профиль", fontWeight = FontWeight.SemiBold) },
+            text = {
+                OutlinedTextField(
+                    value = renameValue,
+                    onValueChange = { if (it.length <= RoutingProfileCodec.MAX_PROFILE_NAME_LENGTH) renameValue = it },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = VelaSurfaceHigh,
+                        unfocusedContainerColor = VelaSurfaceHigh,
+                        focusedBorderColor = VelaEmerald,
+                        unfocusedBorderColor = VelaBorder,
+                        focusedTextColor = VelaText,
+                        unfocusedTextColor = VelaText,
+                        cursorColor = VelaEmerald,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = renameValue.trim().isNotEmpty(),
+                    onClick = {
+                        onRenameRoutingProfile(activeProfile.id, renameValue.trim())
+                        showRenameProfileDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = VelaEmerald,
+                        contentColor = Color(0xFF06180E),
+                    ),
+                ) { Text("Сохранить") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRenameProfileDialog = false }) {
+                    Text("Отмена", color = VelaMuted)
+                }
+            },
+        )
+    }
+
+    if (showDeleteProfileDialog && activeProfile != null) {
+        AlertDialog(
+            onDismissRequest = { showDeleteProfileDialog = false },
+            containerColor = VelaSurface,
+            titleContentColor = VelaText,
+            textContentColor = VelaText,
+            title = { Text("Удалить профиль «${activeProfile.name}»?", fontWeight = FontWeight.SemiBold) },
+            text = { Text("Все правила в этом профиле (${activeProfile.totalRuleCount}) будут удалены.", color = VelaMuted, fontSize = 13.sp) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteRoutingProfile(activeProfile.id)
+                        showDeleteProfileDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = VelaRed,
+                        contentColor = Color.White,
+                    ),
+                ) { Text("Удалить") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteProfileDialog = false }) {
+                    Text("Отмена", color = VelaMuted)
+                }
+            },
+        )
+    }
+
+    sharePayload?.let { (profile, uriResult, jsonText) ->
+        var qrBitmap by remember(profile.id, uriResult) { mutableStateOf<ImageBitmap?>(null) }
+        var qrError by remember(profile.id, uriResult) { mutableStateOf<String?>(null) }
+        val encodedUri = uriResult.getOrNull()
+
+        LaunchedEffect(encodedUri) {
+            qrBitmap = null
+            qrError = null
+            if (encodedUri == null) {
+                qrError = uriResult.exceptionOrNull()?.message ?: "Не удалось закодировать профиль"
+                return@LaunchedEffect
+            }
+            val bytes = encodedUri.toByteArray(Charsets.UTF_8).size
+            if (bytes > QrCodeCodec.MAX_QR_PAYLOAD_BYTES) {
+                qrError = "Сжатая ссылка ($bytes байт) превышает лимит QR-кода (${QrCodeCodec.MAX_QR_PAYLOAD_BYTES} байт). Скопируйте ссылку vela://routing или JSON."
+                return@LaunchedEffect
+            }
+            val res = withContext(Dispatchers.Default) { QrCodeCodec.encodeToBitmap(encodedUri, 640) }
+            res.fold(
+                onSuccess = { qrBitmap = it.asImageBitmap() },
+                onFailure = { qrError = it.message ?: "Не удалось сгенерировать QR-код" },
+            )
+        }
+
+        AlertDialog(
+            onDismissRequest = { sharePayload = null },
+            containerColor = VelaSurface,
+            titleContentColor = VelaText,
+            textContentColor = VelaText,
+            title = { Text("Поделиться: ${profile.name}", fontWeight = FontWeight.SemiBold) },
+            text = {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        text = "Direct: ${profile.directCount} · Proxy: ${profile.proxyCount} · Block: ${profile.blockCount}",
+                        color = VelaMuted,
+                        fontSize = 12.sp,
+                    )
+                    if (qrBitmap != null) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color.White)
+                                .padding(10.dp),
+                        ) {
+                            Image(
+                                bitmap = qrBitmap!!,
+                                contentDescription = "QR профиля маршрутизации",
+                                modifier = Modifier.size(200.dp),
+                            )
+                        }
+                    } else if (qrError != null) {
+                        Text(qrError!!, color = VelaAmber, fontSize = 12.sp)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (encodedUri != null) {
+                            VelaChip(
+                                label = "Копировать ссылку",
+                                selected = true,
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(encodedUri))
+                                    scope.launch { snackbarHostState.showSnackbar("Ссылка vela://routing скопирована") }
+                                },
+                            )
+                        }
+                        VelaChip(
+                            label = "Копировать JSON",
+                            selected = false,
+                            onClick = {
+                                clipboard.setText(AnnotatedString(jsonText))
+                                scope.launch { snackbarHostState.showSnackbar("JSON профиля скопирован") }
+                            },
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { sharePayload = null }) {
+                    Text("Закрыть", color = VelaEmerald)
+                }
+            },
+        )
+    }
+
+    importPreviewProfile?.let { (rawPayload, previewProf) ->
+        AlertDialog(
+            onDismissRequest = { importPreviewProfile = null },
+            containerColor = VelaSurface,
+            titleContentColor = VelaText,
+            textContentColor = VelaText,
+            title = { Text("Импорт профиля маршрутизации", fontWeight = FontWeight.SemiBold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(previewProf.name, color = VelaEmerald, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                    Text(
+                        "Direct: ${previewProf.directCount} · Proxy: ${previewProf.proxyCount} · Block: ${previewProf.blockCount}",
+                        color = VelaText,
+                        fontSize = 13.sp,
+                    )
+                    Text(
+                        "Будет создан новый профиль и сделан активным.",
+                        color = VelaMuted,
+                        fontSize = 12.sp,
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        importPreviewProfile = null
+                        onImportRoutingProfile(rawPayload)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = VelaEmerald,
+                        contentColor = Color(0xFF06180E),
+                    ),
+                ) { Text("Импортировать") }
+            },
+            dismissButton = {
+                TextButton(onClick = { importPreviewProfile = null }) {
+                    Text("Отмена", color = VelaMuted)
+                }
+            },
+        )
+    }
+
     if (showImportProfileDialog) {
         AlertDialog(
             onDismissRequest = { showImportProfileDialog = false },
@@ -757,14 +1161,20 @@ fun RoutingScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "Вставьте ссылку vela://routing/add/... , happ://routing/add/... или JSON профиля:",
+                        text = "Вставьте ссылку vela://routing?data=... , happ://routing/add/... или JSON профиля:",
                         color = VelaMuted,
                         fontSize = 12.sp,
                     )
+                    if (!importPreviewError.isNullOrBlank()) {
+                        Text(importPreviewError!!, color = VelaRed, fontSize = 12.sp)
+                    }
                     OutlinedTextField(
                         value = profileInput,
-                        onValueChange = { profileInput = it },
-                        placeholder = { Text("vela://routing/add/... или happ://routing/add/...") },
+                        onValueChange = {
+                            profileInput = it
+                            importPreviewError = null
+                        },
+                        placeholder = { Text("vela://routing?data=... или JSON") },
                         maxLines = 4,
                         shape = RoundedCornerShape(14.dp),
                         colors = OutlinedTextFieldDefaults.colors(
@@ -785,8 +1195,23 @@ fun RoutingScreen(
                     onClick = {
                         val trimmed = profileInput.trim()
                         if (trimmed.isNotEmpty()) {
-                            onImportRoutingProfile(trimmed)
-                            showImportProfileDialog = false
+                            if (RoutingProfileCodec.isVelaRoutingDataUri(trimmed) ||
+                                RoutingProfileCodec.isVelaRoutingJson(trimmed)
+                            ) {
+                                RoutingProfileCodec.decode(trimmed).fold(
+                                    onSuccess = { decoded ->
+                                        showImportProfileDialog = false
+                                        importPreviewError = null
+                                        importPreviewProfile = trimmed to decoded
+                                    },
+                                    onFailure = { err ->
+                                        importPreviewError = err.message ?: "Ошибка валидации профиля"
+                                    },
+                                )
+                            } else {
+                                onImportRoutingProfile(trimmed)
+                                showImportProfileDialog = false
+                            }
                         }
                     },
                     enabled = profileInput.isNotBlank(),
@@ -794,7 +1219,7 @@ fun RoutingScreen(
                         containerColor = VelaEmerald,
                         contentColor = Color(0xFF06180E),
                     ),
-                ) { Text("Импортировать") }
+                ) { Text("Далее") }
             },
             dismissButton = {
                 TextButton(onClick = { showImportProfileDialog = false }) {

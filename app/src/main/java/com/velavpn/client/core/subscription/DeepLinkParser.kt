@@ -1,5 +1,6 @@
 package com.velavpn.client.core.subscription
 
+import com.velavpn.client.core.routing.RoutingProfileCodec
 import java.net.URI
 import java.net.URLDecoder
 
@@ -26,7 +27,8 @@ object DeepLinkParser {
         if (trimmed.isEmpty()) return ImportInput.Unknown("Empty input")
 
         if (trimmed.startsWith("vela://routing", ignoreCase = true) ||
-            trimmed.startsWith("happ://routing", ignoreCase = true)
+            trimmed.startsWith("happ://routing", ignoreCase = true) ||
+            RoutingProfileCodec.isVelaRoutingJson(trimmed)
         ) {
             return ImportInput.RoutingProfile(trimmed)
         }
@@ -87,6 +89,25 @@ object DeepLinkParser {
         return when (val parsed = parseInput(trimmed)) {
             is ImportInput.RoutingProfile -> {
                 val lower = trimmed.lowercase()
+                if (RoutingProfileCodec.isVelaRoutingDataUri(trimmed) || RoutingProfileCodec.isVelaRoutingJson(trimmed)) {
+                    val decoded = RoutingProfileCodec.decode(trimmed)
+                    return decoded.fold(
+                        onSuccess = { profile ->
+                            ImportPreview(
+                                typeLabel = "Профиль маршрутизации Vela",
+                                preview = RoutingProfileCodec.formatPreview(profile),
+                                warning = "Правила маршрутизации могут направлять трафик в обход VPN (Direct) или блокировать домены.",
+                            )
+                        },
+                        onFailure = { err ->
+                            ImportPreview(
+                                typeLabel = "Ошибка профиля маршрутизации",
+                                preview = err.message ?: "Некорректный формат профиля",
+                                warning = "Импорт будет отклонён из-за ошибки валидации.",
+                            )
+                        },
+                    )
+                }
                 val preview = when {
                     lower.startsWith("vela://routing/add/") || lower.startsWith("happ://routing/add/") -> {
                         val payload = trimmed.substringAfter("/add/").trim()

@@ -15,8 +15,10 @@
     native <methods>;
 }
 
-# Core VPN, Subscription, Backup, Connections & Native Bridge packages
+# Core VPN, Subscription, Backup, Routing Profiles, Diagnostics & Native Bridge packages
 -keep class com.velavpn.client.core.** { *; }
+-keep class com.velavpn.client.core.routing.** { *; }
+-keep class com.velavpn.client.core.diagnostics.** { *; }
 -keep class com.velavpn.client.core.vpn.IVpnHostBridge { *; }
 -keep class com.velavpn.client.core.vpn.IVpnHostBridge$** { *; }
 -keep class com.velavpn.client.core.vpn.IVpnEngineWorker { *; }

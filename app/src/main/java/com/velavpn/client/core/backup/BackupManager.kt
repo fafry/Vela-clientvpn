@@ -1,5 +1,6 @@
 package com.velavpn.client.core.backup
 
+import com.velavpn.client.core.routing.RoutingProfile
 import com.velavpn.client.data.db.RoutingRuleEntity
 import com.velavpn.client.data.db.ServerNodeEntity
 import com.velavpn.client.data.prefs.XrayTunEngine
@@ -110,6 +111,8 @@ data class VelaBackupDto(
     val subscriptions: List<BackupSubscriptionDto> = emptyList(),
     val manualNodes: List<BackupManualNodeDto> = emptyList(),
     val routingRules: List<BackupRoutingRuleDto> = emptyList(),
+    val routingProfiles: List<RoutingProfile> = emptyList(),
+    val activeRoutingProfileId: String? = null,
     val splitTunnelMode: String = "EXCLUDE_SELECTED",
     val splitTunnelPackages: List<String> = emptyList(),
     val tunnelSettings: BackupTunnelSettingsDto = BackupTunnelSettingsDto(),

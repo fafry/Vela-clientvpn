@@ -68,6 +68,7 @@ import com.velavpn.client.ui.components.BackupRestoreModeDialog
 import com.velavpn.client.ui.components.FloatingBottomBar
 import com.velavpn.client.ui.screens.HomeScreen
 import com.velavpn.client.ui.screens.LiveConnectionsScreen
+import com.velavpn.client.ui.screens.NetworkDiagnosticsScreen
 import com.velavpn.client.ui.screens.QrScannerScreen
 import com.velavpn.client.ui.screens.RoutingScreen
 import com.velavpn.client.ui.screens.ServersScreen
@@ -169,6 +170,8 @@ private fun VelaRootScreen(
     var showTunnelSettings by rememberSaveable { mutableStateOf(false) }
     var showLiveConnections by rememberSaveable { mutableStateOf(false) }
     var showRoutingScreen by rememberSaveable { mutableStateOf(false) }
+    var showNetworkDiagnostics by rememberSaveable { mutableStateOf(false) }
+    var pendingQrRoutingPreview by remember { mutableStateOf<String?>(null) }
     var pendingIncludeSubsInBackup by remember { mutableStateOf(true) }
     var pendingBackupPassword by remember { mutableStateOf<String?>(null) }
     var pendingRestoreJson by remember { mutableStateOf<String?>(null) }
@@ -284,9 +287,30 @@ private fun VelaRootScreen(
         QrScannerScreen(
             onQrDetected = { scanned ->
                 showQrScanner = false
-                viewModel.importInput(scanned)
+                if (com.velavpn.client.core.routing.RoutingProfileCodec.isVelaRoutingDataUri(scanned) ||
+                    com.velavpn.client.core.routing.RoutingProfileCodec.isVelaRoutingJson(scanned)
+                ) {
+                    pendingQrRoutingPreview = scanned
+                } else {
+                    viewModel.importInput(scanned)
+                }
             },
             onClose = { showQrScanner = false },
+        )
+        return
+    }
+
+    if (showNetworkDiagnostics) {
+        val snap by viewModel.diagnosticsSnapshot.collectAsStateWithLifecycle()
+        LaunchedEffect(Unit) {
+            viewModel.refreshDiagnosticsSummary()
+        }
+        NetworkDiagnosticsScreen(
+            snapshot = snap,
+            onRunDiagnostics = { viewModel.runNetworkDiagnostics() },
+            onBuildSanitizedReport = { viewModel.buildSanitizedDiagnosticsReport() },
+            onExportReportUri = { report -> viewModel.exportDiagnosticsReportUri(report) },
+            onBack = { showNetworkDiagnostics = false },
         )
         return
     }
@@ -372,6 +396,8 @@ private fun VelaRootScreen(
             preset = state.routingPreset,
             bypassCountryCode = state.bypassCountryCode,
             customRules = state.routingRules,
+            routingProfiles = state.routingProfiles,
+            activeRoutingProfileId = state.activeRoutingProfileId,
             splitMode = state.splitTunnelMode,
             splitPackages = state.splitPackages,
             installedApps = state.installedApps,
@@ -386,11 +412,22 @@ private fun VelaRootScreen(
             onSetSplitMode = { viewModel.setSplitTunnelMode(it) },
             onToggleAppPackage = { pkg, en -> viewModel.toggleSplitPackage(pkg, en) },
             onToggleAppPack = { pack -> viewModel.toggleBypassPack(pack) },
+            onSwitchRoutingProfile = { profileId, onActive ->
+                viewModel.switchRoutingProfile(profileId, onActive)
+            },
+            onCreateRoutingProfile = { name, tpl, copy ->
+                viewModel.createRoutingProfile(name, tpl, copy)
+            },
+            onRenameRoutingProfile = { id, newName ->
+                viewModel.renameRoutingProfile(id, newName)
+            },
+            onDeleteRoutingProfile = { id ->
+                viewModel.deleteRoutingProfile(id)
+            },
+            onReconnectVpn = { viewModel.reconnectIfActive() },
             onImportRoutingProfile = { viewModel.importRoutingProfile(it) },
-            onShareRoutingProfile = {
-                viewModel.exportRoutingProfileUri("Vela Профиль") { uri ->
-                    clipboard.setText(AnnotatedString(uri))
-                }
+            onShareRoutingProfile = { onReady ->
+                viewModel.exportActiveRoutingProfileForShare(onReady)
             },
             onOpenLiveConnections = {
                 showRoutingScreen = false
@@ -552,6 +589,7 @@ private fun VelaRootScreen(
                     onOpenTunnelSettings = { showTunnelSettings = true },
                     onOpenRoutingScreen = { showRoutingScreen = true },
                     onOpenLiveConnections = { showLiveConnections = true },
+                    onOpenNetworkDiagnostics = { showNetworkDiagnostics = true },
                     onCheckRealIp = { viewModel.checkRealIp() },
                     onTestUrlScheme = { raw -> viewModel.importInput(raw) },
                     onSubscreenOpenChange = { isSettingsSubOpen = it },
@@ -636,7 +674,15 @@ private fun VelaRootScreen(
         )
     }
 
-    pendingDeepLinkInput?.let { rawDeepLink ->
+    val effectivePendingImport = pendingQrRoutingPreview ?: pendingDeepLinkInput
+    val consumeEffectivePendingImport: () -> Unit = {
+        if (pendingQrRoutingPreview != null) {
+            pendingQrRoutingPreview = null
+        } else {
+            onConsumePendingDeepLink()
+        }
+    }
+    effectivePendingImport?.let { rawDeepLink ->
         val preview = remember(rawDeepLink) { DeepLinkParser.describeForConfirmation(rawDeepLink) }
         val isSubscriptionLink = remember(rawDeepLink) {
             DeepLinkParser.parseInput(rawDeepLink) is ImportInput.SubscriptionUrl
@@ -645,7 +691,7 @@ private fun VelaRootScreen(
             mutableStateOf(state.sendDeviceHeaders)
         }
         AlertDialog(
-            onDismissRequest = onConsumePendingDeepLink,
+            onDismissRequest = consumeEffectivePendingImport,
             containerColor = VelaSurface,
             titleContentColor = VelaText,
             textContentColor = VelaText,
@@ -699,7 +745,7 @@ private fun VelaRootScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        onConsumePendingDeepLink()
+                        consumeEffectivePendingImport()
                         viewModel.importInput(
                             rawDeepLink,
                             sendHwid = if (isSubscriptionLink) sendHwidForImport else null,
@@ -710,7 +756,7 @@ private fun VelaRootScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = onConsumePendingDeepLink) {
+                TextButton(onClick = consumeEffectivePendingImport) {
                     Text("Отмена", color = VelaMuted)
                 }
             },
