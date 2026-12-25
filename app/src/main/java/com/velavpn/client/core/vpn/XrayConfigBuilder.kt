@@ -215,28 +215,32 @@ object XrayConfigBuilder {
         if (!entrySpec.flow.isNullOrBlank() && entrySpec.protocol == ProxyProtocol.VLESS) {
             entryMap.remove("mux")
         }
-        val entrySs = (entryMap["streamSettings"] as? JsonObject)?.toMutableMap() ?: mutableMapOf()
-        val entrySockopt = (entrySs["sockopt"] as? JsonObject)?.toMutableMap() ?: mutableMapOf()
-        entrySockopt.putIfAbsent("tcpNoDelay", JsonPrimitive(true))
-        entrySockopt.putIfAbsent("tcpKeepAliveInterval", JsonPrimitive(15))
-        if (options.tlsFragmentEnabled &&
-            (entrySpec.tlsEnabled || !entrySpec.sni.isNullOrBlank() || !entrySpec.realityPublicKey.isNullOrBlank())
-        ) {
-            entrySockopt["dialerProxy"] = JsonPrimitive("fragment")
+        if (entrySpec.protocol != ProxyProtocol.WIREGUARD) {
+            val entrySs = (entryMap["streamSettings"] as? JsonObject)?.toMutableMap() ?: mutableMapOf()
+            val entrySockopt = (entrySs["sockopt"] as? JsonObject)?.toMutableMap() ?: mutableMapOf()
+            entrySockopt.putIfAbsent("tcpNoDelay", JsonPrimitive(true))
+            entrySockopt.putIfAbsent("tcpKeepAliveInterval", JsonPrimitive(15))
+            if (options.tlsFragmentEnabled &&
+                (entrySpec.tlsEnabled || !entrySpec.sni.isNullOrBlank() || !entrySpec.realityPublicKey.isNullOrBlank())
+            ) {
+                entrySockopt["dialerProxy"] = JsonPrimitive("fragment")
+            }
+            entrySs["sockopt"] = JsonObject(entrySockopt)
+            entryMap["streamSettings"] = JsonObject(entrySs)
         }
-        entrySs["sockopt"] = JsonObject(entrySockopt)
-        entryMap["streamSettings"] = JsonObject(entrySs)
 
         val exitMap = (exitRaw?.let(::validateAndSanitizeRawTlsSettings) ?: proxyOutbound(exitSpec, options)).toMutableMap()
         exitMap["tag"] = JsonPrimitive("proxy")
         if (!exitSpec.flow.isNullOrBlank() && exitSpec.protocol == ProxyProtocol.VLESS) {
             exitMap.remove("mux")
         }
-        val ss = (exitMap["streamSettings"] as? JsonObject)?.toMutableMap() ?: mutableMapOf()
-        val sockopt = (ss["sockopt"] as? JsonObject)?.toMutableMap() ?: mutableMapOf()
-        sockopt["dialerProxy"] = JsonPrimitive("entry-proxy")
-        ss["sockopt"] = JsonObject(sockopt)
-        exitMap["streamSettings"] = JsonObject(ss)
+        if (exitSpec.protocol != ProxyProtocol.WIREGUARD) {
+            val ss = (exitMap["streamSettings"] as? JsonObject)?.toMutableMap() ?: mutableMapOf()
+            val sockopt = (ss["sockopt"] as? JsonObject)?.toMutableMap() ?: mutableMapOf()
+            sockopt["dialerProxy"] = JsonPrimitive("entry-proxy")
+            ss["sockopt"] = JsonObject(sockopt)
+            exitMap["streamSettings"] = JsonObject(ss)
+        }
 
         val base = buildStandardConfig(entrySpec, options).toMutableMap()
         val outboundsList = buildList {

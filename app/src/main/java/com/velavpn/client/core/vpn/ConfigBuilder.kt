@@ -258,10 +258,20 @@ object ConfigBuilder {
                     put("independent_cache", true)
                 }
                 put("inbounds", buildSafeInbounds(options))
-                putJsonArray("outbounds") {
-                    add(buildProxyOutbound(spec, options))
-                    add(buildJsonObject { put("type", "direct"); put("tag", DIRECT_TAG) })
-                    add(buildJsonObject { put("type", "block"); put("tag", BLOCK_TAG) })
+                if (spec.protocol == ProxyProtocol.WIREGUARD) {
+                    putJsonArray("endpoints") {
+                        add(buildWireGuardEndpoint(spec, PROXY_TAG, detour = null))
+                    }
+                    putJsonArray("outbounds") {
+                        add(buildJsonObject { put("type", "direct"); put("tag", DIRECT_TAG) })
+                        add(buildJsonObject { put("type", "block"); put("tag", BLOCK_TAG) })
+                    }
+                } else {
+                    putJsonArray("outbounds") {
+                        add(buildProxyOutbound(spec, options))
+                        add(buildJsonObject { put("type", "direct"); put("tag", DIRECT_TAG) })
+                        add(buildJsonObject { put("type", "block"); put("tag", BLOCK_TAG) })
+                    }
                 }
                 putJsonObject("route") {
                     putJsonArray("rules") {
@@ -731,31 +741,85 @@ object ConfigBuilder {
         }
         val baseJson = buildSingBoxConfigJson(shellSpec, options)
         val root = json.parseToJsonElement(baseJson).jsonObject.toMutableMap()
-        val entryBase = if (entrySpec.protocol == ProxyProtocol.RAW_SINGBOX) {
-            entrySpec.rawFullConfigJson?.let(::extractRawSingBoxProxyOutbound) ?: buildProxyOutbound(entrySpec, options)
+        val endpoints = mutableListOf<JsonObject>()
+        val outbounds = mutableListOf<JsonObject>()
+
+        if (exitSpec.protocol == ProxyProtocol.WIREGUARD) {
+            endpoints.add(buildWireGuardEndpoint(exitSpec, PROXY_TAG, detour = "entry-proxy"))
         } else {
-            buildProxyOutbound(entrySpec, options)
+            val exitBase = if (exitSpec.protocol == ProxyProtocol.RAW_SINGBOX) {
+                exitSpec.rawFullConfigJson?.let(::extractRawSingBoxProxyOutbound) ?: buildProxyOutbound(exitSpec, options)
+            } else {
+                buildProxyOutbound(exitSpec, options)
+            }
+            val exitObj = exitBase.toMutableMap().apply {
+                put("tag", JsonPrimitive(PROXY_TAG))
+                put("detour", JsonPrimitive("entry-proxy"))
+            }
+            outbounds.add(JsonObject(exitObj))
         }
-        val entryObj = entryBase.toMutableMap().apply {
-            put("tag", JsonPrimitive("entry-proxy"))
-            remove("detour")
-        }
-        val exitBase = if (exitSpec.protocol == ProxyProtocol.RAW_SINGBOX) {
-            exitSpec.rawFullConfigJson?.let(::extractRawSingBoxProxyOutbound) ?: buildProxyOutbound(exitSpec, options)
+
+        if (entrySpec.protocol == ProxyProtocol.WIREGUARD) {
+            endpoints.add(buildWireGuardEndpoint(entrySpec, "entry-proxy", detour = null))
         } else {
-            buildProxyOutbound(exitSpec, options)
+            val entryBase = if (entrySpec.protocol == ProxyProtocol.RAW_SINGBOX) {
+                entrySpec.rawFullConfigJson?.let(::extractRawSingBoxProxyOutbound) ?: buildProxyOutbound(entrySpec, options)
+            } else {
+                buildProxyOutbound(entrySpec, options)
+            }
+            val entryObj = entryBase.toMutableMap().apply {
+                put("tag", JsonPrimitive("entry-proxy"))
+                remove("detour")
+            }
+            outbounds.add(JsonObject(entryObj))
         }
-        val exitObj = exitBase.toMutableMap().apply {
-            put("tag", JsonPrimitive(PROXY_TAG))
-            put("detour", JsonPrimitive("entry-proxy"))
+
+        outbounds.add(buildJsonObject { put("type", "direct"); put("tag", DIRECT_TAG) })
+        outbounds.add(buildJsonObject { put("type", "block"); put("tag", BLOCK_TAG) })
+
+        if (endpoints.isEmpty()) {
+            root.remove("endpoints")
+        } else {
+            root["endpoints"] = JsonArray(endpoints)
         }
-        root["outbounds"] = buildJsonArray {
-            add(JsonObject(exitObj))
-            add(JsonObject(entryObj))
-            add(buildJsonObject { put("type", "direct"); put("tag", DIRECT_TAG) })
-            add(buildJsonObject { put("type", "block"); put("tag", BLOCK_TAG) })
-        }
+        root["outbounds"] = JsonArray(outbounds)
         return json.encodeToString(JsonObject(root))
+    }
+
+    private fun buildWireGuardEndpoint(
+        spec: ProxyOutboundSpec,
+        tag: String,
+        detour: String?,
+    ): JsonObject = buildJsonObject {
+        val addrs = spec.wgAddress.ifEmpty { listOf("10.0.0.2/32") }
+        val allowed = spec.wgAllowedIps.ifEmpty { listOf("0.0.0.0/0", "::/0") }
+        put("type", "wireguard")
+        put("tag", tag)
+        put("address", buildJsonArray { addrs.forEach { add(JsonPrimitive(it)) } })
+        put("private_key", spec.uuidOrPassword)
+        put("mtu", spec.wgMtu ?: 1420)
+        putJsonArray("peers") {
+            add(
+                buildJsonObject {
+                    put("address", spec.host)
+                    put("port", spec.port)
+                    put("public_key", spec.wgPublicKey.orEmpty())
+                    if (!spec.wgPreSharedKey.isNullOrBlank()) {
+                        put("pre_shared_key", spec.wgPreSharedKey.trim())
+                    }
+                    put("allowed_ips", buildJsonArray { allowed.forEach { add(JsonPrimitive(it)) } })
+                    spec.wgKeepAlive?.takeIf { it > 0 }?.let {
+                        put("persistent_keepalive_interval", it)
+                    }
+                    if (spec.wgReserved.size == 3) {
+                        put("reserved", buildJsonArray { spec.wgReserved.forEach { add(JsonPrimitive(it)) } })
+                    }
+                },
+            )
+        }
+        if (!detour.isNullOrBlank()) {
+            put("detour", detour)
+        }
     }
 
     private fun buildProxyOutbound(

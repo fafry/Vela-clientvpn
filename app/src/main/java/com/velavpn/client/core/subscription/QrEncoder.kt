@@ -9,30 +9,66 @@ import com.velavpn.client.data.db.ServerNodeEntity
 import com.velavpn.client.ui.components.ServerDisplayFormatter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
 
 sealed interface NodeSharePayload {
     data class Ready(
         val uri: String,
         val label: String,
         val isRawJson: Boolean = false,
+        val isWireGuardConf: Boolean = false,
+        val containsPrivateKey: Boolean = false,
     ) : NodeSharePayload
 
     data class TooLarge(
         val reason: String,
         val rawText: String,
+        val containsPrivateKey: Boolean = false,
     ) : NodeSharePayload
 }
 
 private const val DEFAULT_MAX_QR_CHARS = 1850
 private const val MODULE_BLACK = 0xFF090C0B.toInt()
 private const val MODULE_WHITE = 0xFFFFFFFF.toInt()
+private val shareJson = Json { ignoreUnknownKeys = true }
 
 fun resolveSharePayload(node: ServerNodeEntity, maxQrChars: Int = DEFAULT_MAX_QR_CHARS): NodeSharePayload {
+    val label = ServerDisplayFormatter.formatNodeWithFlag(node.flagEmoji, node.name)
+    val protoUpper = node.protocol.uppercase()
+    val decodedSpec = runCatching {
+        shareJson.decodeFromString(ProxyOutboundSpec.serializer(), node.outboundSpecJson)
+    }.getOrNull()
+    val isWg = protoUpper == "WIREGUARD" ||
+        protoUpper == "WG" ||
+        protoUpper == "AWG" ||
+        protoUpper == "AMNEZIAWG" ||
+        decodedSpec?.protocol == ProxyProtocol.WIREGUARD
+
+    if (isWg && decodedSpec != null) {
+        val confText = WireGuardConfCodec.exportConf(decodedSpec)
+        val byteLen = confText.toByteArray(Charsets.UTF_8).size
+        return if (confText.length > maxQrChars || byteLen > QrCodeCodec.MAX_QR_PAYLOAD_BYTES) {
+            NodeSharePayload.TooLarge(
+                reason = "Конфиг WireGuard слишком большой для QR-кода ($byteLen байт). Скопируйте текст.",
+                rawText = confText,
+                containsPrivateKey = true,
+            )
+        } else {
+            NodeSharePayload.Ready(
+                uri = confText,
+                label = label,
+                isRawJson = false,
+                isWireGuardConf = true,
+                containsPrivateKey = true,
+            )
+        }
+    }
+
     val rawUri = node.rawUri?.trim().orEmpty()
     if (rawUri.isNotEmpty() && !rawUri.startsWith("{") && !rawUri.startsWith("[")) {
         return NodeSharePayload.Ready(
             uri = rawUri,
-            label = ServerDisplayFormatter.formatNodeWithFlag(node.flagEmoji, node.name),
+            label = label,
             isRawJson = false,
         )
     }
@@ -62,7 +98,7 @@ fun resolveSharePayload(node: ServerNodeEntity, maxQrChars: Int = DEFAULT_MAX_QR
 
     return NodeSharePayload.Ready(
         uri = compact,
-        label = ServerDisplayFormatter.formatNodeWithFlag(node.flagEmoji, node.name),
+        label = label,
         isRawJson = true,
     )
 }

@@ -34,6 +34,9 @@
 -keepclassmembers class * implements android.os.Parcelable {
     public static final android.os.Parcelable$Creator CREATOR;
 }
+-keep class com.velavpn.client.core.subscription.ProxyProtocol { *; }
+-keep class com.velavpn.client.core.subscription.ProxyOutboundSpec { *; }
+-keep class com.velavpn.client.core.subscription.WireGuardConfCodec { *; }
 -keep class com.velavpn.client.core.backup.BackupManualNodeDto { *; }
 -keep class com.velavpn.client.core.backup.BackupTunnelSettingsDto { *; }
 -keep class com.velavpn.client.core.backup.VelaBackupDto { *; }

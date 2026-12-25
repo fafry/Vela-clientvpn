@@ -379,7 +379,7 @@ pub fn parse_uri(raw_uri: &str) -> Option<ProxyOutboundSpec> {
         "trojan" => parse_trojan(payload, fragment, uri),
         "vmess" => parse_vmess(payload, fragment, uri),
         "ss" => parse_shadowsocks(payload, fragment, uri),
-        "wg" | "wireguard" | "amneziawg" => parse_wireguard_uri(payload, fragment, uri),
+        "wg" | "wireguard" | "amneziawg" | "awg" => parse_wireguard_uri(payload, fragment, uri),
         _ => None,
     }
 }

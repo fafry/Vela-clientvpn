@@ -3,7 +3,9 @@
 use serde_json::{json, Map, Value};
 
 use crate::model::{ProxyOutboundSpec, ProxyProtocol, SingBoxBuildOptionsDto, XrayBuildOptionsDto};
-use crate::singbox_config::{build_proxy_outbound_with_tag, build_singbox_config};
+use crate::singbox_config::{
+    build_proxy_outbound_with_tag, build_singbox_config, build_wireguard_endpoint,
+};
 use crate::xray_config::{
     block_outbound, build_standard_config, direct_outbound, dns_outbound,
     extract_primary_raw_proxy_outbound, fragment_outbound, normalize_xray_json_finish,
@@ -85,7 +87,8 @@ fn build_entry_outbound(
     root.insert("tag".to_string(), Value::String(ENTRY_TAG.to_string()));
 
     // Ensure entry hop uses low-latency TCP sockopt without dropping existing fields.
-    {
+    // WireGuard outbound in Xray does not support streamSettings.
+    if entry_spec.protocol != ProxyProtocol::Wireguard {
         let sockopt = ensure_nested(
             outbound.as_object_mut().unwrap(),
             &["streamSettings", "sockopt"],
@@ -141,9 +144,12 @@ fn build_exit_outbound(
     if !outbound.is_object() {
         return Err("exit outbound is not a JSON object".to_string());
     }
-    let root = outbound.as_object_mut().unwrap();
-    root.insert("tag".to_string(), Value::String(EXIT_TAG.to_string()));
-    set_dialer_proxy(&mut outbound, ENTRY_TAG);
+    if let Some(map) = outbound.as_object_mut() {
+        map.insert("tag".to_string(), Value::String(EXIT_TAG.to_string()));
+    }
+    if exit_spec.protocol != ProxyProtocol::Wireguard {
+        set_dialer_proxy(&mut outbound, ENTRY_TAG);
+    }
 
     Ok(outbound)
 }
@@ -211,35 +217,51 @@ pub fn build_singbox_chain_config(
     options: &SingBoxBuildOptionsDto,
 ) -> Result<String, String> {
     let mut root = build_singbox_base(exit_spec, options)?;
+    let mut endpoints: Vec<Value> = Vec::new();
+    let mut outbounds: Vec<Value> = Vec::new();
 
-    let mut entry_outbound = build_proxy_outbound_with_tag(entry_spec, options, ENTRY_TAG);
-    if !entry_outbound.is_object() {
-        return Err("entry outbound is not a JSON object".to_string());
-    }
-    // The entry hop must dial directly (no `detour`).
-    if let Some(map) = entry_outbound.as_object_mut() {
-        map.remove("detour");
+    if exit_spec.protocol == ProxyProtocol::Wireguard {
+        endpoints.push(build_wireguard_endpoint(
+            exit_spec,
+            EXIT_TAG_SINGBOX,
+            Some(ENTRY_TAG),
+        ));
+    } else {
+        let mut exit_outbound = build_proxy_outbound_with_tag(exit_spec, options, EXIT_TAG_SINGBOX);
+        if !exit_outbound.is_object() {
+            return Err("exit outbound is not a JSON object".to_string());
+        }
+        if let Some(map) = exit_outbound.as_object_mut() {
+            map.insert(
+                "tag".to_string(),
+                Value::String(EXIT_TAG_SINGBOX.to_string()),
+            );
+            map.insert("detour".to_string(), Value::String(ENTRY_TAG.to_string()));
+        }
+        outbounds.push(exit_outbound);
     }
 
-    let mut exit_outbound = build_proxy_outbound_with_tag(exit_spec, options, EXIT_TAG_SINGBOX);
-    if !exit_outbound.is_object() {
-        return Err("exit outbound is not a JSON object".to_string());
-    }
-    if let Some(map) = exit_outbound.as_object_mut() {
-        map.insert(
-            "tag".to_string(),
-            Value::String(EXIT_TAG_SINGBOX.to_string()),
-        );
-        map.insert("detour".to_string(), Value::String(ENTRY_TAG.to_string()));
+    if entry_spec.protocol == ProxyProtocol::Wireguard {
+        endpoints.push(build_wireguard_endpoint(entry_spec, ENTRY_TAG, None));
+    } else {
+        let mut entry_outbound = build_proxy_outbound_with_tag(entry_spec, options, ENTRY_TAG);
+        if !entry_outbound.is_object() {
+            return Err("entry outbound is not a JSON object".to_string());
+        }
+        if let Some(map) = entry_outbound.as_object_mut() {
+            map.remove("detour");
+        }
+        outbounds.push(entry_outbound);
     }
 
-    let outbounds = vec![
-        exit_outbound,
-        entry_outbound,
-        json!({ "type": "direct", "tag": "direct-out" }),
-        json!({ "type": "block", "tag": "block-out" }),
-    ];
+    outbounds.push(json!({ "type": "direct", "tag": "direct-out" }));
+    outbounds.push(json!({ "type": "block", "tag": "block-out" }));
 
+    if endpoints.is_empty() {
+        root.remove("endpoints");
+    } else {
+        root.insert("endpoints".to_string(), Value::Array(endpoints));
+    }
     root.insert("outbounds".to_string(), Value::Array(outbounds));
 
     serde_json::to_string_pretty(&Value::Object(root))

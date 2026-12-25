@@ -73,21 +73,23 @@ class V130TrackB2Tests {
         assertEquals(psk, xSet["peers"]!!.jsonArray[0].jsonObject["preSharedKey"]!!.jsonPrimitive.content)
         assertEquals("wg.example.com:51820", xSet["peers"]!!.jsonArray[0].jsonObject["endpoint"]!!.jsonPrimitive.content)
 
-        // sing-box JSON: WireGuard outbound, NO multiplex
+        // sing-box JSON: WireGuard endpoint (sing-box 1.11+), NO legacy outbound, NO multiplex
         val sbJson = ConfigBuilder.buildSingBoxConfigJson(spec, BuildConfigOptions(muxEnabled = true))
         val sbRoot = Json.parseToJsonElement(sbJson).jsonObject
-        val sOut = sbRoot["outbounds"]!!.jsonArray
+        assertTrue(sbRoot["outbounds"]!!.jsonArray.all { it.jsonObject["type"]!!.jsonPrimitive.content != "wireguard" })
+        val sEp = sbRoot["endpoints"]!!.jsonArray
             .map { it.jsonObject }
             .first { it["tag"]?.jsonPrimitive?.content == "proxy-out" }
-        assertEquals("wireguard", sOut["type"]!!.jsonPrimitive.content)
-        assertNull("WireGuard outbound must not have multiplex", sOut["multiplex"])
-        assertEquals("wg.example.com", sOut["server"]!!.jsonPrimitive.content)
-        assertEquals(51820, sOut["server_port"]!!.jsonPrimitive.int)
-        assertEquals(privKey, sOut["private_key"]!!.jsonPrimitive.content)
-        assertEquals(pubKey, sOut["peer_public_key"]!!.jsonPrimitive.content)
-        assertEquals(psk, sOut["pre_shared_key"]!!.jsonPrimitive.content)
-        assertEquals(1280, sOut["mtu"]!!.jsonPrimitive.int)
-        assertEquals(25, sOut["persistent_keepalive_interval"]!!.jsonPrimitive.int)
+        assertEquals("wireguard", sEp["type"]!!.jsonPrimitive.content)
+        assertNull("WireGuard endpoint must not have multiplex", sEp["multiplex"])
+        assertEquals(privKey, sEp["private_key"]!!.jsonPrimitive.content)
+        assertEquals(1280, sEp["mtu"]!!.jsonPrimitive.int)
+        val sPeer = sEp["peers"]!!.jsonArray[0].jsonObject
+        assertEquals("wg.example.com", sPeer["address"]!!.jsonPrimitive.content)
+        assertEquals(51820, sPeer["port"]!!.jsonPrimitive.int)
+        assertEquals(pubKey, sPeer["public_key"]!!.jsonPrimitive.content)
+        assertEquals(psk, sPeer["pre_shared_key"]!!.jsonPrimitive.content)
+        assertEquals(25, sPeer["persistent_keepalive_interval"]!!.jsonPrimitive.int)
     }
 
     @Test

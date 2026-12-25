@@ -15,7 +15,7 @@ sealed interface ImportInput {
 
 object DeepLinkParser {
 
-    private val DIRECT_PROXY_SCHEMES = listOf("vless://", "hy2://", "hysteria2://", "trojan://", "vmess://", "ss://", "wg://", "wireguard://", "amneziawg://")
+    private val DIRECT_PROXY_SCHEMES = listOf("vless://", "hy2://", "hysteria2://", "trojan://", "vmess://", "ss://", "wg://", "wireguard://", "amneziawg://", "awg://")
 
     private const val MAX_RECURSION_DEPTH = 4
 

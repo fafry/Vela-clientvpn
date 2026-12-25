@@ -36,6 +36,15 @@ data class PreparedVpnLaunch(
     val killSwitchEnabled: Boolean,
 )
 
+class AmneziaWgUnsupportedException(nodeName: String) : IllegalStateException(
+    buildMessage(nodeName),
+) {
+    companion object {
+        fun buildMessage(nodeName: String): String =
+            "Узел «$nodeName» использует обфускацию AmneziaWG (Jc/Jmin/Jmax/S1/S2/H1..H4), которая не поддерживается текущими ядрами (xray-core v1.260327.0 и libbox.aar 2.1.6). Профиль сохранён и доступен для экспорта в .conf / QR для официального клиента AmneziaWG."
+    }
+}
+
 object VpnLaunchHelper {
 
     fun buildFailoverContextJson(
@@ -127,10 +136,9 @@ object VpnLaunchHelper {
         val customDnsUrl = prefsStore.customDnsUrl
 
         if (spec.hasAmneziaWgParams) {
-            VpnRuntimeState.appendLog(
-                "AmneziaWG params detected (Jc/Jmin/Jmax/S1/S2/H1..H4) for ${node.name}: bundled xray-core v1.260327.0 and libbox.aar 2.1.6 support native WireGuard only; obfuscation params are preserved but not applied",
-                LogSource.APP,
-            )
+            val msg = AmneziaWgUnsupportedException.buildMessage(node.name)
+            VpnRuntimeState.appendLog(msg, LogSource.APP)
+            throw AmneziaWgUnsupportedException(node.name)
         }
         if (muxEnabled) {
             val muxSafe = when (selection.core) {
@@ -281,6 +289,17 @@ object VpnLaunchHelper {
             .copy(rawFullConfigJson = entryNode.rawFullSingBoxJson)
         val exitSpec = json.decodeFromString<ProxyOutboundSpec>(exitNode.outboundSpecJson)
             .copy(rawFullConfigJson = exitNode.rawFullSingBoxJson)
+
+        if (entrySpec.hasAmneziaWgParams) {
+            val msg = AmneziaWgUnsupportedException.buildMessage(entryNode.name)
+            VpnRuntimeState.appendLog(msg, LogSource.APP)
+            throw AmneziaWgUnsupportedException(entryNode.name)
+        }
+        if (exitSpec.hasAmneziaWgParams) {
+            val msg = AmneziaWgUnsupportedException.buildMessage(exitNode.name)
+            VpnRuntimeState.appendLog(msg, LogSource.APP)
+            throw AmneziaWgUnsupportedException(exitNode.name)
+        }
 
         val selection = CoreSelector.selectChainCore(
             entrySpec = entrySpec,

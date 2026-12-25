@@ -165,6 +165,7 @@ fun HomeScreen(
     onOpenQrScanner: () -> Unit,
     onAddManualUrl: (String, String?) -> Unit,
     onImportFile: () -> Unit,
+    onImportWgConf: () -> Unit = {},
     onDismissStatusMessage: () -> Unit,
     onCheckRealIp: () -> Unit,
     onDismissIpInfo: () -> Unit,
@@ -400,6 +401,10 @@ fun HomeScreen(
             onImportFile = {
                 showManualDialog = false
                 onImportFile()
+            },
+            onImportWgConf = {
+                showManualDialog = false
+                onImportWgConf()
             },
             onDismiss = { showManualDialog = false },
         )
@@ -1792,6 +1797,7 @@ private fun StatusBanner(
 private fun ManualAddDialog(
     onAddManualUrl: (String, String?) -> Unit,
     onImportFile: () -> Unit,
+    onImportWgConf: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     var input by rememberSaveable { mutableStateOf("") }
@@ -1846,6 +1852,22 @@ private fun ManualAddDialog(
                         Icon(Icons.Rounded.FileUpload, null, tint = VelaEmerald, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
                         Text("Импортировать файл JSON / подписку", color = VelaText, fontSize = 13.sp)
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = VelaSurfaceHigh,
+                    border = BorderStroke(1.dp, VelaBorder),
+                    onClick = onImportWgConf,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.Rounded.FileUpload, null, tint = VelaLime, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Импорт .conf (WireGuard)", color = VelaText, fontSize = 13.sp)
                     }
                 }
             }

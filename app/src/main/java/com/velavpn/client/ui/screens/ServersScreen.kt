@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.QrCode2
@@ -40,6 +41,8 @@ import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
@@ -75,8 +78,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.velavpn.client.core.subscription.NodeSharePayload
+import com.velavpn.client.core.subscription.ProxyOutboundSpec
 import com.velavpn.client.core.subscription.ProxyProtocol
+import com.velavpn.client.core.subscription.WireGuardConfCodec
 import com.velavpn.client.core.subscription.resolveSharePayload
+import kotlinx.serialization.json.Json
 import com.velavpn.client.core.vpn.CoreSelector
 import com.velavpn.client.core.vpn.ServerListFilter
 import com.velavpn.client.core.vpn.ServerProtocolFilter
@@ -129,6 +135,8 @@ fun ServersScreen(
     onToggleHideUnreachable: (Boolean) -> Unit,
     onAddManualUrl: (String, String?) -> Unit,
     onImportFile: () -> Unit,
+    onImportWgConf: () -> Unit = {},
+    onUpdateWireGuardNode: (nodeId: Long, name: String, endpoint: String, mtuRaw: String, keepAliveRaw: String, dnsRaw: String) -> Unit = { _, _, _, _, _, _ -> },
 ) {
     val haptics = LocalHapticFeedback.current
     val context = LocalContext.current
@@ -138,7 +146,9 @@ fun ServersScreen(
     var showChainDialog by rememberSaveable { mutableStateOf(false) }
     var showManualDialog by rememberSaveable { mutableStateOf(false) }
     var qrTargetNode by remember { mutableStateOf<ServerNodeEntity?>(null) }
+    var editWgTarget by remember { mutableStateOf<Pair<ServerNodeEntity, ProxyOutboundSpec>?>(null) }
     var deleteSubTarget by remember { mutableStateOf<SubscriptionEntity?>(null) }
+    val wgJson = remember { Json { ignoreUnknownKeys = true } }
 
     val allNodes = remember(state.subscriptions) { state.subscriptions.flatMap { it.nodes } }
     val protocolCounts = remember(allNodes, state.favoriteNodeIds) {
@@ -505,6 +515,9 @@ fun ServersScreen(
                             Text(node.flagEmoji.ifBlank { "🌐" }, fontSize = 20.sp)
                             Spacer(Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
+                                val protoUpper = node.protocol.uppercase()
+                                val isWgBadge = protoUpper == "WIREGUARD" || protoUpper == "WG"
+                                val isAwgBadge = protoUpper == "AWG" || protoUpper == "AMNEZIAWG"
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
                                         text = cleanName,
@@ -515,6 +528,23 @@ fun ServersScreen(
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f, fill = false),
                                     )
+                                    if (isWgBadge || isAwgBadge) {
+                                        Spacer(Modifier.width(6.dp))
+                                        val badgeColor = if (isAwgBadge) VelaAmber else VelaEmerald
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = badgeColor.copy(alpha = 0.16f),
+                                            border = BorderStroke(0.5.dp, badgeColor.copy(alpha = 0.5f)),
+                                        ) {
+                                            Text(
+                                                text = if (isAwgBadge) "AWG" else "WG",
+                                                color = badgeColor,
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                            )
+                                        }
+                                    }
                                     if (isFav) {
                                         Spacer(Modifier.width(5.dp))
                                         Icon(
@@ -530,6 +560,15 @@ fun ServersScreen(
                                         text = serverTechLine(node, state.coreStrategy),
                                         color = VelaMuted,
                                         fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (isAwgBadge) {
+                                    Text(
+                                        text = "AmneziaWG: запуск не поддерживается текущими ядрами (доступен экспорт .conf/QR)",
+                                        color = VelaAmber,
+                                        fontSize = 10.sp,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
@@ -561,6 +600,22 @@ fun ServersScreen(
                                     containerColor = VelaSurfaceHigh,
                                     shape = RoundedCornerShape(16.dp),
                                 ) {
+                                    val isWgNode = node.protocol.uppercase() in setOf("WIREGUARD", "WG", "AWG", "AMNEZIAWG")
+                                    if (isWgNode) {
+                                        DropdownMenuItem(
+                                            text = { Text("Параметры WireGuard", color = VelaText) },
+                                            leadingIcon = { Icon(Icons.Rounded.Edit, null, tint = VelaEmerald) },
+                                            onClick = {
+                                                menuOpen = false
+                                                val spec = runCatching {
+                                                    wgJson.decodeFromString(ProxyOutboundSpec.serializer(), node.outboundSpecJson)
+                                                }.getOrNull()
+                                                if (spec != null) {
+                                                    editWgTarget = node to spec
+                                                }
+                                            },
+                                        )
+                                    }
                                     DropdownMenuItem(
                                         text = { Text("Показать QR-код", color = VelaText) },
                                         leadingIcon = { Icon(Icons.Rounded.QrCode2, null, tint = VelaEmerald) },
@@ -663,6 +718,18 @@ fun ServersScreen(
         )
     }
 
+    editWgTarget?.let { (node, spec) ->
+        WireGuardNodeEditDialog(
+            node = node,
+            spec = spec,
+            onDismiss = { editWgTarget = null },
+            onSave = { name, endpoint, mtuRaw, keepAliveRaw, dnsRaw ->
+                editWgTarget = null
+                onUpdateWireGuardNode(node.id, name, endpoint, mtuRaw, keepAliveRaw, dnsRaw)
+            },
+        )
+    }
+
     if (showChainDialog) {
         ChainCreatorDialog(
             nodes = allNodes,
@@ -684,6 +751,10 @@ fun ServersScreen(
             onImportFile = {
                 showManualDialog = false
                 onImportFile()
+            },
+            onImportWgConf = {
+                showManualDialog = false
+                onImportWgConf()
             },
         )
     }
@@ -724,15 +795,178 @@ private fun ServerLatencyDot(latencyMs: Int?) {
 }
 
 private fun serverTechLine(node: ServerNodeEntity, strategy: CoreStrategy): String {
-    val proto = runCatching { ProxyProtocol.valueOf(node.protocol) }.getOrNull()
-        ?: if (node.rawFormat == "XRAY") ProxyProtocol.RAW_XRAY else ProxyProtocol.RAW_SINGBOX
+    val proto = when (node.protocol.uppercase()) {
+        "AWG", "AMNEZIAWG", "WG", "WIREGUARD" -> ProxyProtocol.WIREGUARD
+        else -> runCatching { ProxyProtocol.valueOf(node.protocol) }.getOrNull()
+            ?: if (node.rawFormat == "XRAY") ProxyProtocol.RAW_XRAY else ProxyProtocol.RAW_SINGBOX
+    }
     val sel = CoreSelector.selectCore(proto, strategy, node.rawFormat)
     val short = when (node.protocol.uppercase()) {
         "HYSTERIA2" -> "HY2"
         "SHADOWSOCKS" -> "SS"
+        "WIREGUARD" -> "WG"
         else -> node.protocol.uppercase()
     }
     return "$short · ${sel.core.label}"
+}
+
+@Composable
+private fun WireGuardNodeEditDialog(
+    node: ServerNodeEntity,
+    spec: ProxyOutboundSpec,
+    onDismiss: () -> Unit,
+    onSave: (name: String, endpoint: String, mtuRaw: String, keepAliveRaw: String, dnsRaw: String) -> Unit,
+) {
+    var name by rememberSaveable(node.id) { mutableStateOf(node.name) }
+    var endpoint by rememberSaveable(node.id) { mutableStateOf(WireGuardConfCodec.formatEndpoint(spec.host, spec.port)) }
+    var mtu by rememberSaveable(node.id) { mutableStateOf(spec.wgMtu?.toString().orEmpty()) }
+    var keepAlive by rememberSaveable(node.id) { mutableStateOf(spec.wgKeepAlive?.toString().orEmpty()) }
+    var dns by rememberSaveable(node.id) { mutableStateOf(spec.wgDns.joinToString(", ")) }
+    var showPrivateKey by rememberSaveable(node.id) { mutableStateOf(false) }
+    var showPsk by rememberSaveable(node.id) { mutableStateOf(false) }
+    val colors = OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = VelaEmerald,
+        unfocusedBorderColor = VelaBorder,
+        focusedTextColor = VelaText,
+        unfocusedTextColor = VelaText,
+        focusedContainerColor = VelaSurfaceHigh,
+        unfocusedContainerColor = VelaSurfaceHigh,
+    )
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = VelaSurface,
+        title = {
+            Text(
+                if (spec.hasAmneziaWgParams) "Параметры AmneziaWG" else "Параметры WireGuard",
+                color = VelaText,
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Имя узла") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = colors,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = endpoint,
+                    onValueChange = { endpoint = it },
+                    label = { Text("Endpoint (host:port)") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = colors,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = mtu,
+                        onValueChange = { mtu = it.filter { ch -> ch.isDigit() } },
+                        label = { Text("MTU") },
+                        placeholder = { Text("1420") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = colors,
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedTextField(
+                        value = keepAlive,
+                        onValueChange = { keepAlive = it.filter { ch -> ch.isDigit() } },
+                        label = { Text("Keepalive") },
+                        placeholder = { Text("25") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = colors,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                OutlinedTextField(
+                    value = dns,
+                    onValueChange = { dns = it },
+                    label = { Text("DNS (через запятую)") },
+                    placeholder = { Text("1.1.1.1, 8.8.8.8") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = colors,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = VelaSurfaceHigh,
+                    border = BorderStroke(1.dp, VelaBorder),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("PrivateKey", color = VelaMuted, fontSize = 10.sp)
+                            Text(
+                                text = if (showPrivateKey) spec.uuidOrPassword else WireGuardConfCodec.maskSecret(spec.uuidOrPassword),
+                                color = VelaText,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        IconButton(onClick = { showPrivateKey = !showPrivateKey }) {
+                            Icon(
+                                if (showPrivateKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                contentDescription = "Показать или скрыть PrivateKey",
+                                tint = VelaMuted,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+                if (!spec.wgPreSharedKey.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = VelaSurfaceHigh,
+                        border = BorderStroke(1.dp, VelaBorder),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("PresharedKey", color = VelaMuted, fontSize = 10.sp)
+                                Text(
+                                    text = if (showPsk) spec.wgPreSharedKey else WireGuardConfCodec.maskSecret(spec.wgPreSharedKey),
+                                    color = VelaText,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            IconButton(onClick = { showPsk = !showPsk }) {
+                                Icon(
+                                    if (showPsk) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                    contentDescription = "Показать или скрыть PresharedKey",
+                                    tint = VelaMuted,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onSave(name, endpoint, mtu, keepAlive, dns) },
+            ) { Text("Сохранить", color = VelaEmerald, fontWeight = FontWeight.SemiBold) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Отмена", color = VelaMuted) }
+        },
+    )
 }
 
 @Composable
@@ -740,6 +974,7 @@ private fun ServersManualAddDialog(
     onDismiss: () -> Unit,
     onAdd: (String, String?) -> Unit,
     onImportFile: () -> Unit,
+    onImportWgConf: () -> Unit = {},
 ) {
     var input by rememberSaveable { mutableStateOf("") }
     var key by rememberSaveable { mutableStateOf("") }
@@ -793,6 +1028,22 @@ private fun ServersManualAddDialog(
                         Icon(Icons.Rounded.FileUpload, null, tint = VelaEmerald, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
                         Text("Импорт файла JSON / подписки", color = VelaText, fontSize = 13.sp)
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = VelaSurfaceHigh,
+                    border = BorderStroke(1.dp, VelaBorder),
+                    onClick = onImportWgConf,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.Rounded.FileUpload, null, tint = VelaLime, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Импорт .conf (WireGuard)", color = VelaText, fontSize = 13.sp)
                     }
                 }
             }

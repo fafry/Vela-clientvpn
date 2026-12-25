@@ -581,6 +581,66 @@ class MainViewModel @Inject constructor(
         localPrefs.update { it.copy(statusMessage = null) }
     }
 
+    fun showStatusMessage(message: String) {
+        localPrefs.update { it.copy(statusMessage = message) }
+    }
+
+    fun importWireGuardConf(rawConfText: String, fileName: String? = null) {
+        viewModelScope.launch {
+            localPrefs.update { it.copy(statusMessage = "Импорт .conf...") }
+            val result = repo.importWireGuardConf(rawConfText, fileName)
+            result.fold(
+                onSuccess = { msg ->
+                    val all = repo.getAllNodes()
+                    val selected = prefsStore.selectedNodeId ?: all.firstOrNull()?.id
+                    if (selected != null) prefsStore.selectedNodeId = selected
+                    localPrefs.update { it.copy(selectedNodeId = selected, statusMessage = msg) }
+                },
+                onFailure = { err ->
+                    localPrefs.update { it.copy(statusMessage = "Ошибка импорта .conf: ${err.message}") }
+                },
+            )
+        }
+    }
+
+    fun updateWireGuardNode(
+        nodeId: Long,
+        name: String,
+        endpoint: String,
+        mtuRaw: String,
+        keepAliveRaw: String,
+        dnsRaw: String,
+    ) {
+        viewModelScope.launch {
+            val mtu = mtuRaw.trim().takeIf { it.isNotEmpty() }?.toIntOrNull()
+            if (mtuRaw.trim().isNotEmpty() && mtu == null) {
+                localPrefs.update { it.copy(statusMessage = "MTU должно быть целым числом (576–9000)") }
+                return@launch
+            }
+            val keepAlive = keepAliveRaw.trim().takeIf { it.isNotEmpty() }?.toIntOrNull()
+            if (keepAliveRaw.trim().isNotEmpty() && keepAlive == null) {
+                localPrefs.update { it.copy(statusMessage = "PersistentKeepalive должно быть целым числом (0–65535)") }
+                return@launch
+            }
+            val dnsList = dnsRaw.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+            repo.updateWireGuardNode(
+                nodeId = nodeId,
+                newName = name,
+                newEndpoint = endpoint,
+                newMtu = mtu,
+                newKeepAlive = keepAlive,
+                newDns = dnsList,
+            ).fold(
+                onSuccess = { updated ->
+                    localPrefs.update { it.copy(statusMessage = "Сохранено: ${updated.name}") }
+                },
+                onFailure = { err ->
+                    localPrefs.update { it.copy(statusMessage = "Ошибка сохранения: ${err.message}") }
+                },
+            )
+        }
+    }
+
     fun importInput(raw: String, decryptionKey: String? = null, sendHwid: Boolean? = null) {
         viewModelScope.launch {
             localPrefs.update { it.copy(statusMessage = "Импорт...") }
@@ -931,11 +991,25 @@ class MainViewModel @Inject constructor(
                     refreshed
                 }
 
+                val supportedCandidates = measuredNodes.filter { candidate ->
+                    val spec = runCatching {
+                        json.decodeFromString<ProxyOutboundSpec>(candidate.outboundSpecJson)
+                    }.getOrNull()
+                    spec == null || !spec.hasAmneziaWgParams
+                }
+                if (supportedCandidates.isEmpty()) {
+                    val firstAwg = measuredNodes.first()
+                    val msg = com.velavpn.client.core.vpn.AmneziaWgUnsupportedException.buildMessage(firstAwg.name)
+                    VpnRuntimeState.updateStatus(VpnStatus.ERROR, firstAwg.id, firstAwg.name, error = msg)
+                    localPrefs.update { it.copy(statusMessage = msg) }
+                    return@launch
+                }
+
                 val best = ServerNodeListFilter.filterAndSort(
-                    nodes = measuredNodes,
+                    nodes = supportedCandidates,
                     sortMode = ServerSortMode.BY_PING,
                     hideUnreachable = false,
-                ).firstOrNull() ?: measuredNodes.first()
+                ).firstOrNull() ?: supportedCandidates.first()
 
                 prefsStore.selectedNodeId = best.id
                 localPrefs.update { it.copy(selectedNodeId = best.id) }

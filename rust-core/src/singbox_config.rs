@@ -486,6 +486,56 @@ pub(crate) fn build_proxy_outbound_with_tag(
     val
 }
 
+pub(crate) fn build_wireguard_endpoint(
+    spec: &ProxyOutboundSpec,
+    tag: &str,
+    detour: Option<&str>,
+) -> Value {
+    let addrs = if spec.wg_address.is_empty() {
+        vec!["10.0.0.2/32".to_string()]
+    } else {
+        spec.wg_address.clone()
+    };
+    let allowed = if spec.wg_allowed_ips.is_empty() {
+        vec!["0.0.0.0/0".to_string(), "::/0".to_string()]
+    } else {
+        spec.wg_allowed_ips.clone()
+    };
+    let mut peer = Map::new();
+    peer.insert("address".to_string(), json!(spec.host));
+    peer.insert("port".to_string(), json!(spec.port));
+    peer.insert(
+        "public_key".to_string(),
+        json!(spec.wg_public_key.clone().unwrap_or_default()),
+    );
+    if let Some(psk) = spec
+        .wg_pre_shared_key
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        peer.insert("pre_shared_key".to_string(), json!(psk.trim()));
+    }
+    peer.insert("allowed_ips".to_string(), json!(allowed));
+    if let Some(ka) = spec.wg_keep_alive.filter(|v| *v > 0) {
+        peer.insert("persistent_keepalive_interval".to_string(), json!(ka));
+    }
+    if spec.wg_reserved.len() == 3 {
+        peer.insert("reserved".to_string(), json!(spec.wg_reserved));
+    }
+
+    let mut ep = Map::new();
+    ep.insert("type".to_string(), json!("wireguard"));
+    ep.insert("tag".to_string(), json!(tag));
+    ep.insert("address".to_string(), json!(addrs));
+    ep.insert("private_key".to_string(), json!(spec.uuid_or_password));
+    ep.insert("mtu".to_string(), json!(spec.wg_mtu.unwrap_or(1420)));
+    ep.insert("peers".to_string(), json!([Value::Object(peer)]));
+    if let Some(d) = detour.filter(|s| !s.trim().is_empty()) {
+        ep.insert("detour".to_string(), json!(d));
+    }
+    Value::Object(ep)
+}
+
 fn build_proxy_outbound(spec: &ProxyOutboundSpec, options: &SingBoxBuildOptionsDto) -> Value {
     let attach_multiplex = options.mux_enabled && is_singbox_mux_supported(spec);
     let mut obj = Map::new();
@@ -1032,13 +1082,27 @@ pub fn build_singbox_config(
         Value::Array(build_safe_inbounds(options)),
     );
 
-    // ---- Outbounds ----
-    let outbounds = vec![
-        build_proxy_outbound(spec, options),
-        json!({ "type": "direct", "tag": DIRECT_TAG }),
-        json!({ "type": "block", "tag": BLOCK_TAG }),
-    ];
-    root.insert("outbounds".to_string(), Value::Array(outbounds));
+    // ---- Endpoints / Outbounds ----
+    if spec.protocol == ProxyProtocol::Wireguard {
+        root.insert(
+            "endpoints".to_string(),
+            Value::Array(vec![build_wireguard_endpoint(spec, PROXY_TAG, None)]),
+        );
+        root.insert(
+            "outbounds".to_string(),
+            Value::Array(vec![
+                json!({ "type": "direct", "tag": DIRECT_TAG }),
+                json!({ "type": "block", "tag": BLOCK_TAG }),
+            ]),
+        );
+    } else {
+        let outbounds = vec![
+            build_proxy_outbound(spec, options),
+            json!({ "type": "direct", "tag": DIRECT_TAG }),
+            json!({ "type": "block", "tag": BLOCK_TAG }),
+        ];
+        root.insert("outbounds".to_string(), Value::Array(outbounds));
+    }
 
     // ---- Route ----
     let mut route = Map::new();

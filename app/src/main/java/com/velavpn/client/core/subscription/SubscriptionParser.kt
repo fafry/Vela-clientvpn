@@ -354,7 +354,7 @@ object ProxyUriParser {
             "trojan" -> parseTrojan(payload, fragment, uri)
             "vmess" -> parseVmess(payload, fragment, uri)
             "ss" -> parseShadowsocks(payload, fragment, uri)
-            "wg", "wireguard", "amneziawg" -> parseWireGuardUri(payload, fragment, uri)
+            "wg", "wireguard", "amneziawg", "awg" -> parseWireGuardUri(payload, fragment, uri)
             else -> null
         }
     }

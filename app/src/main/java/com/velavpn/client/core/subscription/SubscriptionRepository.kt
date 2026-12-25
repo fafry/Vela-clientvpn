@@ -356,6 +356,82 @@ class SubscriptionRepository @Inject constructor(
         subscriptionDao.update(existing.copy(sendHwid = sendHwid))
     }
 
+    suspend fun importWireGuardConf(
+        rawConfText: String,
+        fileName: String? = null,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        try {
+            val nodes = WireGuardConfCodec.parseConfStrict(rawConfText, fileName).getOrThrow()
+            saveManualNodes(nodes, groupTitle = "WireGuard / AWG")
+            val first = nodes.first()
+            val label = if (first.hasAmneziaWgParams) "AmneziaWG" else "WireGuard"
+            val suffix = if (first.hasAmneziaWgParams) {
+                " (обфускация AWG сохранена, экспорт в .conf/QR доступен)"
+            } else {
+                ""
+            }
+            Result.success("Импортирован $label: ${nodes.size} узел(ов)$suffix")
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateWireGuardNode(
+        nodeId: Long,
+        newName: String,
+        newEndpoint: String,
+        newMtu: Int?,
+        newKeepAlive: Int?,
+        newDns: List<String>,
+    ): Result<ServerNodeEntity> = withContext(Dispatchers.IO) {
+        try {
+            val existing = serverNodeDao.findById(nodeId)
+                ?: throw IllegalArgumentException("Узел не найден")
+            val spec = json.decodeFromString(ProxyOutboundSpec.serializer(), existing.outboundSpecJson)
+            require(spec.protocol == ProxyProtocol.WIREGUARD) { "Узел не является WireGuard/AWG" }
+
+            val cleanName = newName.trim().ifBlank { existing.name }
+            val (host, port) = WireGuardConfCodec.parseEndpoint(newEndpoint, spec.port)
+                ?: throw IllegalArgumentException("Некорректный Endpoint (ожидается host:port или [ipv6]:port)")
+            if (newMtu != null && newMtu !in 576..9000) {
+                throw IllegalArgumentException("MTU должен быть в диапазоне 576..9000")
+            }
+            if (newKeepAlive != null && newKeepAlive !in 0..65535) {
+                throw IllegalArgumentException("PersistentKeepalive должен быть в диапазоне 0..65535")
+            }
+            val cleanDns = newDns.map { it.trim() }.filter { it.isNotEmpty() }
+            val (flag, country) = CountryFlagResolver.resolve(cleanName)
+            val updatedSpec = spec.copy(
+                name = cleanName,
+                host = host,
+                port = port,
+                wgMtu = newMtu,
+                wgKeepAlive = newKeepAlive,
+                wgDns = cleanDns,
+                flagEmoji = flag,
+                countryCode = country,
+            )
+            val exportedConf = WireGuardConfCodec.exportConf(updatedSpec)
+            val updatedEntity = existing.copy(
+                name = cleanName,
+                flagEmoji = flag,
+                countryCode = country,
+                host = host,
+                port = port,
+                outboundSpecJson = json.encodeToString(updatedSpec),
+                rawUri = exportedConf,
+            )
+            serverNodeDao.update(updatedEntity)
+            Result.success(updatedEntity)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Result.failure(e)
+        }
+    }
+
     suspend fun importFromUserInput(
         rawInput: String,
         decryptionKey: String? = null,

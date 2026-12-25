@@ -114,6 +114,43 @@ private suspend fun readSafTextWithLimit(
     }.getOrNull()
 }
 
+private suspend fun readWgConfSafWithLimit(
+    context: android.content.Context,
+    uri: android.net.Uri,
+): Result<Pair<String, String?>> = withContext(Dispatchers.IO) {
+    runCatching {
+        val resolver = context.contentResolver
+        val displayName = runCatching {
+            resolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) c.getString(idx) else null
+                } else null
+            }
+        }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/')
+
+        val maxBytes = com.velavpn.client.core.subscription.WireGuardConfCodec.MAX_CONF_BYTES
+        val bytes = resolver.openInputStream(uri)?.use { input ->
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(4096)
+            var total = 0
+            while (true) {
+                val read = input.read(buf)
+                if (read <= 0) break
+                total += read
+                if (total > maxBytes) {
+                    throw IllegalArgumentException("Файл .conf превышает лимит 64 КБ")
+                }
+                out.write(buf, 0, read)
+            }
+            out.toByteArray()
+        } ?: throw IllegalStateException("Не удалось открыть выбранный файл")
+
+        val text = com.velavpn.client.core.subscription.WireGuardConfCodec.decodeConfBytes(bytes).getOrThrow()
+        text to displayName
+    }
+}
+
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
 
@@ -209,6 +246,23 @@ private fun VelaRootScreen(
                 if (!content.isNullOrBlank()) {
                     viewModel.importInput(content)
                 }
+            }
+        }
+    }
+
+    val wgConfImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                readWgConfSafWithLimit(context, uri).fold(
+                    onSuccess = { (content, fileName) ->
+                        viewModel.importWireGuardConf(content, fileName)
+                    },
+                    onFailure = { err ->
+                        viewModel.showStatusMessage("Ошибка импорта .conf: ${err.message}")
+                    },
+                )
             }
         }
     }
@@ -478,6 +532,7 @@ private fun VelaRootScreen(
                     onOpenQrScanner = { showQrScanner = true },
                     onAddManualUrl = { input, key -> viewModel.importInput(input, key) },
                     onImportFile = { fileImportLauncher.launch("*/*") },
+                    onImportWgConf = { wgConfImportLauncher.launch(arrayOf("text/plain", "application/octet-stream", "*/*")) },
                     onDismissStatusMessage = { viewModel.dismissStatusMessage() },
                     onCheckRealIp = { viewModel.checkRealIp() },
                     onDismissIpInfo = { viewModel.dismissRealIpInfo() },
@@ -512,6 +567,10 @@ private fun VelaRootScreen(
                     onToggleHideUnreachable = { viewModel.toggleHideUnreachableServers(it) },
                     onAddManualUrl = { input, key -> viewModel.importInput(input, key) },
                     onImportFile = { fileImportLauncher.launch("*/*") },
+                    onImportWgConf = { wgConfImportLauncher.launch(arrayOf("text/plain", "application/octet-stream", "*/*")) },
+                    onUpdateWireGuardNode = { nodeId, name, endpoint, mtuRaw, keepAliveRaw, dnsRaw ->
+                        viewModel.updateWireGuardNode(nodeId, name, endpoint, mtuRaw, keepAliveRaw, dnsRaw)
+                    },
                 )
                 else -> SettingsScreen(
                     hwid = state.hwid,

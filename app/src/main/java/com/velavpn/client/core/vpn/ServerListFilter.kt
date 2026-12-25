@@ -16,6 +16,8 @@ enum class ServerProtocolFilter(val label: String) {
     TROJAN("Trojan"),
     VMESS("VMess"),
     SS("SS"),
+    WG("WG"),
+    AWG("AWG"),
     RAW("RAW"),
 }
 
@@ -37,6 +39,12 @@ object ServerListFilter {
         ServerProtocolFilter.TROJAN -> node.protocol.equals("TROJAN", ignoreCase = true)
         ServerProtocolFilter.VMESS -> node.protocol.equals("VMESS", ignoreCase = true)
         ServerProtocolFilter.SS -> node.protocol.equals("SHADOWSOCKS", ignoreCase = true)
+        ServerProtocolFilter.WG ->
+            node.protocol.equals("WIREGUARD", ignoreCase = true) ||
+                node.protocol.equals("WG", ignoreCase = true)
+        ServerProtocolFilter.AWG ->
+            node.protocol.equals("AWG", ignoreCase = true) ||
+                node.protocol.equals("AMNEZIAWG", ignoreCase = true)
         ServerProtocolFilter.RAW ->
             node.protocol.equals("RAW_XRAY", ignoreCase = true) ||
                 node.protocol.equals("RAW_SINGBOX", ignoreCase = true)

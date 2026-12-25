@@ -71,6 +71,7 @@
                 <data android:scheme="wg" />
                 <data android:scheme="wireguard" />
                 <data android:scheme="amneziawg" />
+                <data android:scheme="awg" />
             </intent-filter>
         </activity>
 

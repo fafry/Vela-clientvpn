@@ -75,6 +75,9 @@ interface ServerNodeDao {
     @Update
     suspend fun updateAll(nodes: List<ServerNodeEntity>)
 
+    @Update
+    suspend fun update(node: ServerNodeEntity)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(node: ServerNodeEntity): Long
 

@@ -358,6 +358,17 @@ class ServerPingTester internal constructor(
         testUrl: String = DEFAULT_TEST_URL,
         timeoutMs: Int = DEFAULT_TIMEOUT_MS,
     ): Int? = withContext(Dispatchers.IO) {
+        if (spec.protocol == ProxyProtocol.WIREGUARD) {
+            if (spec.hasAmneziaWgParams) {
+                VpnRuntimeState.appendLog(
+                    "AmneziaWG ping skipped for ${spec.name}: obfuscation is not supported by bundled cores",
+                    LogSource.APP,
+                )
+                return@withContext null
+            }
+            // WireGuard uses UDP: never fall back to a meaningless TCP ping on the UDP endpoint port.
+            return@withContext measureXrayOutboundDelay(spec, testUrl, timeoutMs)
+        }
         if (spec.protocol == ProxyProtocol.HYSTERIA2) {
             val obfsPassword = spec.hy2ObfsPassword
                 ?.takeIf { spec.hy2ObfsType.equals("salamander", ignoreCase = true) && it.isNotBlank() }
@@ -558,7 +569,8 @@ class ServerPingTester internal constructor(
 
         private val socketProbeExecutor: ExecutorService = daemonExecutor("vela-ping-sock", 8)
 
-        fun isStatelessPingSupported(spec: ProxyOutboundSpec): Boolean = true
+        fun isStatelessPingSupported(spec: ProxyOutboundSpec): Boolean =
+            !(spec.protocol == ProxyProtocol.WIREGUARD && spec.hasAmneziaWgParams)
 
         /**
          * Builds a minimal 1200-byte QUIC Long Header packet (RFC 9000 §14.1, §17.2)

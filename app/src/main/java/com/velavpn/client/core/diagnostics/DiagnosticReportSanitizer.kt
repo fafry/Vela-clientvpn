@@ -13,7 +13,7 @@ object DiagnosticReportSanitizer {
     const val REDACTED = "<REDACTED>"
 
     private val PROXY_URI_REGEX = Regex(
-        """\b((?:vless|vmess|trojan|ss|hy2|hysteria2|wg|wireguard|amneziawg|vela|happ)://)[^\s"'<>)\],;]+""",
+        """\b((?:vless|vmess|trojan|ss|hy2|hysteria2|wg|wireguard|amneziawg|awg|vela|happ)://)[^\s"'<>)\],;]+""",
         setOf(RegexOption.IGNORE_CASE),
     )
 
@@ -26,7 +26,7 @@ object DiagnosticReportSanitizer {
     )
 
     private const val SENSITIVE_KEYS =
-        "password|passwd|secret|token|auth|pbk|sid|spx|privateKey|private_key|presharedkey|pre_shared_key|peer_public_key|publickey|key|hwid|passphrase"
+        "password|passwd|secret|secretKey|secret_key|token|auth|pbk|sid|spx|privateKey|private_key|presharedkey|presharedKey|pre_shared_key|peer_public_key|publickey|key|hwid|passphrase"
 
     private val JSON_SECRET_REGEX = Regex(
         """("(?i)(?:$SENSITIVE_KEYS)"\s*:\s*)"(?:\\.|[^"\\])*"""",

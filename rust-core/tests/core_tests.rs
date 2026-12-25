@@ -1202,7 +1202,7 @@ fn t19_wireguard_and_amneziawg() {
         json!("wg.example.com:51820")
     );
 
-    // 3. sing-box config generation: WireGuard outbound, NO multiplex
+    // 3. sing-box config generation: WireGuard endpoint (sing-box 1.11+), NO legacy outbound, NO multiplex
     let sb_cfg = parse(
         &build_singbox_config(
             &spec,
@@ -1213,22 +1213,39 @@ fn t19_wireguard_and_amneziawg() {
         )
         .expect("singbox wg config"),
     );
-    let s_out = sb_cfg["outbounds"]
+    assert!(sb_cfg["outbounds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|o| o["type"] != "wireguard"));
+    let s_ep = sb_cfg["endpoints"]
         .as_array()
         .unwrap()
         .iter()
         .find(|o| o["tag"] == "proxy-out")
         .unwrap();
-    assert_eq!(s_out["type"], json!("wireguard"));
-    assert!(s_out.get("multiplex").is_none());
-    assert_eq!(s_out["server"], json!("wg.example.com"));
-    assert_eq!(s_out["server_port"], json!(51820));
-    assert_eq!(s_out["private_key"], json!(priv_key));
-    assert_eq!(s_out["peer_public_key"], json!(pub_key));
-    assert_eq!(s_out["pre_shared_key"], json!(psk));
-    assert_eq!(s_out["mtu"], json!(1280));
-    assert_eq!(s_out["persistent_keepalive_interval"], json!(25));
-    assert_eq!(s_out["reserved"], json!([1, 2, 3]));
+    assert_eq!(s_ep["type"], json!("wireguard"));
+    assert!(s_ep.get("multiplex").is_none());
+    assert_eq!(s_ep["address"], json!(["10.0.0.2/32", "fd00::2/128"]));
+    assert_eq!(s_ep["private_key"], json!(priv_key));
+    assert_eq!(s_ep["mtu"], json!(1280));
+    let s_peer = &s_ep["peers"][0];
+    assert_eq!(s_peer["address"], json!("wg.example.com"));
+    assert_eq!(s_peer["port"], json!(51820));
+    assert_eq!(s_peer["public_key"], json!(pub_key));
+    assert_eq!(s_peer["pre_shared_key"], json!(psk));
+    assert_eq!(s_peer["allowed_ips"], json!(["0.0.0.0/0", "::/0"]));
+    assert_eq!(s_peer["persistent_keepalive_interval"], json!(25));
+    assert_eq!(s_peer["reserved"], json!([1, 2, 3]));
+
+    // 3b. awg:// URI scheme is accepted and tagged as AWG
+    let awg_uri = format!(
+        "awg://{priv_key}@1.2.3.4:51821?publickey={pub_key}&jc=4&jmin=40&jmax=70&s1=15&s2=25&h1=100&h2=200&h3=300&h4=400#AWG-Short"
+    );
+    let awg_from_uri = parse_uri(&awg_uri).expect("awg:// uri must parse");
+    assert_eq!(awg_from_uri.protocol, ProxyProtocol::Wireguard);
+    assert_eq!(awg_from_uri.display_protocol.as_deref(), Some("AWG"));
+    assert_eq!(awg_from_uri.wg_jc, Some(4));
 
     // 4. Parse AmneziaWG .conf INI (preserves Jc/Jmin/Jmax/S1/S2/H1..H4 and tags as AWG)
     let awg_conf = format!(

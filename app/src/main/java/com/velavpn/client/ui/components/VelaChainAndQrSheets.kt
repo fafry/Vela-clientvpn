@@ -650,11 +650,32 @@ fun NodeQrBottomSheet(
                         }
                     }
 
+                    if (p.containsPrivateKey) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(VelaAmber.copy(alpha = 0.14f))
+                                .border(1.dp, VelaAmber.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                        ) {
+                            Text(
+                                text = "⚠️ ${com.velavpn.client.core.subscription.WireGuardConfCodec.PRIVATE_KEY_WARNING}",
+                                color = VelaAmber,
+                                fontSize = 11.sp,
+                            )
+                        }
+                    }
+
                     Text(
-                        text = p.uri,
+                        text = if (p.isWireGuardConf) {
+                            "Стандартный конфиг WireGuard/AmneziaWG (.conf)"
+                        } else {
+                            p.uri
+                        },
                         color = VelaMuted,
                         fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace,
+                        fontFamily = if (p.isWireGuardConf) FontFamily.Default else FontFamily.Monospace,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.fillMaxWidth(),
@@ -672,7 +693,10 @@ fun NodeQrBottomSheet(
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text("Копировать ссылку", fontWeight = FontWeight.SemiBold)
+                        Text(
+                            if (p.isWireGuardConf) "Копировать .conf" else "Копировать ссылку",
+                            fontWeight = FontWeight.SemiBold,
+                        )
                     }
                 }
 
