@@ -167,7 +167,12 @@ object FailoverRuntimeHelper {
                 ctx.localProxyShareEnabled ||
                 (selection.core == CoreType.SING_BOX && ctx.updateViaVpnEnabled),
         )
-        val configJson = when (selection.core) {
+        val configJson = if (spec.hasAmneziaWgParams) {
+            if (tunnelMode == TunnelMode.PROXY_ONLY) {
+                throw IllegalStateException("AmneziaWG requires TUN mode during failover")
+            }
+            return CoreType.XRAY to AmneziaWgConfigBuilder.buildJson(spec).getOrThrow()
+        } else when (selection.core) {
             CoreType.XRAY -> {
                 val hasGeo = runCatching { xrayAssetManager.hasGeoAssets() }.getOrDefault(false)
                 XrayConfigBuilder.buildXrayConfigJson(

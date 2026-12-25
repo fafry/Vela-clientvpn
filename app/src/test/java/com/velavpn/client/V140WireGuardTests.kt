@@ -13,7 +13,7 @@ import com.velavpn.client.core.subscription.ProxyUriParser
 import com.velavpn.client.core.subscription.QrCodeCodec
 import com.velavpn.client.core.subscription.WireGuardConfCodec
 import com.velavpn.client.core.subscription.resolveSharePayload
-import com.velavpn.client.core.vpn.AmneziaWgUnsupportedException
+import com.velavpn.client.core.vpn.AmneziaWgConfigBuilder
 import com.velavpn.client.core.vpn.BuildConfigOptions
 import com.velavpn.client.core.vpn.ConfigBuilder
 import com.velavpn.client.core.vpn.ServerListFilter
@@ -32,7 +32,6 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -208,6 +207,8 @@ class V140WireGuardTests {
             awg://$privKey@awg.example.com:51821?publickey=$pubKey&jc=4
             PrivateKey = $privKey
             PresharedKey = $psk
+            private_key=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+            preshared_key=fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210
             {"secretKey":"$privKey","pre_shared_key":"$psk","presharedKey":"$psk"}
             ok=true
         """.trimIndent()
@@ -215,6 +216,10 @@ class V140WireGuardTests {
         assertFalse(clean.contains(privKey))
         assertFalse(clean.contains(pubKey))
         assertFalse(clean.contains(psk))
+        assertFalse(clean.contains("0123456789abcdef0123456789abcdef"))
+        assertFalse(clean.contains("fedcba9876543210fedcba9876543210"))
+        assertTrue(clean.contains("private_key=<REDACTED>"))
+        assertTrue(clean.contains("preshared_key=<REDACTED>"))
         assertTrue(clean.contains("wg://<REDACTED>"))
         assertTrue(clean.contains("wireguard://<REDACTED>"))
         assertTrue(clean.contains("awg://<REDACTED>"))
@@ -222,14 +227,48 @@ class V140WireGuardTests {
     }
 
     @Test
-    fun pingTesterUsesXrayDelayForWgAndSkipsAwgWithoutTcpFallback() = runTest {
-        var calls = 0
-        var lastConfig = ""
+    fun amneziaWgConfigBuilderValidatesAndSerializesForNativeEngine() {
+        val awgSpec = WireGuardConfCodec.parseConfStrict(validAwgConf(), "awg-native.conf").getOrThrow().single()
+        val builtJson = AmneziaWgConfigBuilder.buildJson(awgSpec).getOrThrow()
+        assertTrue(AmneziaWgConfigBuilder.isAmneziaWgJson(builtJson))
+        val tunParams = AmneziaWgConfigBuilder.parseTunParams(builtJson)
+        assertNotNull(tunParams)
+        assertEquals(1360, tunParams!!.mtu)
+        assertEquals(listOf("10.8.1.2/32"), tunParams.addresses)
+        assertEquals(listOf("1.1.1.1"), tunParams.dns)
+
+        val root = json.parseToJsonElement(builtJson).jsonObject
+        assertEquals("awg.example.com:51821", root["endpoint"]!!.jsonPrimitive.content)
+        assertEquals("4", root["jc"]!!.jsonPrimitive.content)
+        assertEquals("40", root["jmin"]!!.jsonPrimitive.content)
+        assertEquals("70", root["jmax"]!!.jsonPrimitive.content)
+        assertEquals("15", root["s1"]!!.jsonPrimitive.content)
+        assertEquals("25", root["s2"]!!.jsonPrimitive.content)
+        assertEquals("3000000000", root["h4"]!!.jsonPrimitive.content)
+
+        // Reject invalid AWG params without leaking secret keys
+        val badSpecs = listOf(
+            awgSpec.copy(wgJc = -1),
+            awgSpec.copy(wgJmin = 80, wgJmax = 40),
+            awgSpec.copy(wgJc = 2, wgJmin = 0, wgJmax = 0),
+            awgSpec.copy(wgH1 = 123456789L, wgH2 = 123456789L),
+            awgSpec.copy(wgH1 = 2L),
+        )
+        for (bad in badSpecs) {
+            val res = AmneziaWgConfigBuilder.validate(bad)
+            assertTrue("Expected failure for $bad", res.isFailure)
+            assertFalse(res.exceptionOrNull()!!.message.orEmpty().contains(privKey))
+            assertFalse(res.exceptionOrNull()!!.message.orEmpty().contains(psk))
+        }
+    }
+
+    @Test
+    fun pingTesterUsesXrayDelayForWgAndHandshakeProbeForAwg() = runTest {
+        val recordedCalls = mutableListOf<Pair<String, String>>()
         val fakeClient = object : XrayDelayClient {
             override suspend fun measureDelay(configJson: String, testUrl: String, timeoutMs: Int): Long {
-                calls++
-                lastConfig = configJson
-                return 87L
+                recordedCalls.add(configJson to testUrl)
+                return if (testUrl == AmneziaWgConfigBuilder.PROBE_URL) 54L else 87L
             }
         }
         val unsafeClass = Class.forName("sun.misc.Unsafe")
@@ -244,19 +283,19 @@ class V140WireGuardTests {
         // Even with PingMode.TCP, WG MUST use BoundXrayDelayClient (:xray measureDelay), not TCP ping!
         val wgDelay = tester.measureNodeDelayMs(wgSpec, PingMode.TCP)
         assertEquals(87, wgDelay)
-        assertEquals(1, calls)
-        assertTrue(lastConfig.contains("\"protocol\": \"wireguard\"") || lastConfig.contains("\"protocol\":\"wireguard\""))
+        assertEquals(1, recordedCalls.size)
+        assertTrue(
+            recordedCalls[0].first.contains("\"protocol\": \"wireguard\"") ||
+                recordedCalls[0].first.contains("\"protocol\":\"wireguard\""),
+        )
 
         val awgSpec = WireGuardConfCodec.parseConfStrict(validAwgConf()).getOrThrow().single()
-        assertFalse(ServerPingTester.isStatelessPingSupported(awgSpec))
+        assertTrue(ServerPingTester.isStatelessPingSupported(awgSpec))
         val awgDelay = tester.measureNodeDelayMs(awgSpec, PingMode.URL_TEST)
-        assertNull(awgDelay)
-        assertEquals(1, calls)
-
-        // Fail-safe exception message explicitly mentions AmneziaWG and does not leak private key
-        val msg = AmneziaWgUnsupportedException.buildMessage("AWG-NL")
-        assertTrue(msg.contains("AmneziaWG"))
-        assertFalse(msg.contains(privKey))
+        assertEquals(54, awgDelay)
+        assertEquals(2, recordedCalls.size)
+        assertEquals(AmneziaWgConfigBuilder.PROBE_URL, recordedCalls[1].second)
+        assertTrue(AmneziaWgConfigBuilder.isAmneziaWgJson(recordedCalls[1].first))
     }
 
     @Test

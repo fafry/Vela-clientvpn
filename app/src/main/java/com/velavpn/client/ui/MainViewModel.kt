@@ -610,6 +610,15 @@ class MainViewModel @Inject constructor(
         mtuRaw: String,
         keepAliveRaw: String,
         dnsRaw: String,
+        jcRaw: String = "",
+        jminRaw: String = "",
+        jmaxRaw: String = "",
+        s1Raw: String = "",
+        s2Raw: String = "",
+        h1Raw: String = "",
+        h2Raw: String = "",
+        h3Raw: String = "",
+        h4Raw: String = "",
     ) {
         viewModelScope.launch {
             val mtu = mtuRaw.trim().takeIf { it.isNotEmpty() }?.toIntOrNull()
@@ -622,6 +631,35 @@ class MainViewModel @Inject constructor(
                 localPrefs.update { it.copy(statusMessage = "PersistentKeepalive должно быть целым числом (0–65535)") }
                 return@launch
             }
+            fun parseOptInt(raw: String, label: String): Pair<Boolean, Int?> {
+                val t = raw.trim()
+                if (t.isEmpty()) return true to null
+                val v = t.toIntOrNull()
+                if (v == null) {
+                    localPrefs.update { it.copy(statusMessage = "$label должно быть целым числом") }
+                    return false to null
+                }
+                return true to v
+            }
+            fun parseOptLong(raw: String, label: String): Pair<Boolean, Long?> {
+                val t = raw.trim()
+                if (t.isEmpty()) return true to null
+                val v = t.toLongOrNull()
+                if (v == null) {
+                    localPrefs.update { it.copy(statusMessage = "$label должно быть целым числом") }
+                    return false to null
+                }
+                return true to v
+            }
+            val (okJc, jc) = parseOptInt(jcRaw, "Jc"); if (!okJc) return@launch
+            val (okJmin, jmin) = parseOptInt(jminRaw, "Jmin"); if (!okJmin) return@launch
+            val (okJmax, jmax) = parseOptInt(jmaxRaw, "Jmax"); if (!okJmax) return@launch
+            val (okS1, s1) = parseOptInt(s1Raw, "S1"); if (!okS1) return@launch
+            val (okS2, s2) = parseOptInt(s2Raw, "S2"); if (!okS2) return@launch
+            val (okH1, h1) = parseOptLong(h1Raw, "H1"); if (!okH1) return@launch
+            val (okH2, h2) = parseOptLong(h2Raw, "H2"); if (!okH2) return@launch
+            val (okH3, h3) = parseOptLong(h3Raw, "H3"); if (!okH3) return@launch
+            val (okH4, h4) = parseOptLong(h4Raw, "H4"); if (!okH4) return@launch
             val dnsList = dnsRaw.split(',').map { it.trim() }.filter { it.isNotEmpty() }
             repo.updateWireGuardNode(
                 nodeId = nodeId,
@@ -630,6 +668,16 @@ class MainViewModel @Inject constructor(
                 newMtu = mtu,
                 newKeepAlive = keepAlive,
                 newDns = dnsList,
+                jc = jc,
+                jmin = jmin,
+                jmax = jmax,
+                s1 = s1,
+                s2 = s2,
+                h1 = h1,
+                h2 = h2,
+                h3 = h3,
+                h4 = h4,
+                updateAwgParams = true,
             ).fold(
                 onSuccess = { updated ->
                     localPrefs.update { it.copy(statusMessage = "Сохранено: ${updated.name}") }
@@ -991,25 +1039,11 @@ class MainViewModel @Inject constructor(
                     refreshed
                 }
 
-                val supportedCandidates = measuredNodes.filter { candidate ->
-                    val spec = runCatching {
-                        json.decodeFromString<ProxyOutboundSpec>(candidate.outboundSpecJson)
-                    }.getOrNull()
-                    spec == null || !spec.hasAmneziaWgParams
-                }
-                if (supportedCandidates.isEmpty()) {
-                    val firstAwg = measuredNodes.first()
-                    val msg = com.velavpn.client.core.vpn.AmneziaWgUnsupportedException.buildMessage(firstAwg.name)
-                    VpnRuntimeState.updateStatus(VpnStatus.ERROR, firstAwg.id, firstAwg.name, error = msg)
-                    localPrefs.update { it.copy(statusMessage = msg) }
-                    return@launch
-                }
-
                 val best = ServerNodeListFilter.filterAndSort(
-                    nodes = supportedCandidates,
+                    nodes = measuredNodes,
                     sortMode = ServerSortMode.BY_PING,
                     hideUnreachable = false,
-                ).firstOrNull() ?: supportedCandidates.first()
+                ).firstOrNull() ?: measuredNodes.first()
 
                 prefsStore.selectedNodeId = best.id
                 localPrefs.update { it.copy(selectedNodeId = best.id) }

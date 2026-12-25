@@ -26,7 +26,7 @@ object DiagnosticReportSanitizer {
     )
 
     private const val SENSITIVE_KEYS =
-        "password|passwd|secret|secretKey|secret_key|token|auth|pbk|sid|spx|privateKey|private_key|presharedkey|presharedKey|pre_shared_key|peer_public_key|publickey|key|hwid|passphrase"
+        "password|passwd|secret|secretKey|secret_key|token|auth|pbk|sid|spx|privateKey|private_key|presharedkey|presharedKey|preshared_key|pre_shared_key|peer_public_key|publickey|key|hwid|passphrase"
 
     private val JSON_SECRET_REGEX = Regex(
         """("(?i)(?:$SENSITIVE_KEYS)"\s*:\s*)"(?:\\.|[^"\\])*"""",

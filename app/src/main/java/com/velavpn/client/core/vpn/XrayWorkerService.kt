@@ -48,6 +48,8 @@ class XrayWorkerService : BaseVpnWorkerService() {
     ): VpnCoreEngine {
         val mtu = options.getInt(AlwaysOnVpnPolicy.OPT_MTU, VelaVpnService.DEFAULT_TUN_MTU)
         val proxyOnly = options.getBoolean(AlwaysOnVpnPolicy.OPT_PROXY_ONLY, false)
+        val isAwg = engineKind == AlwaysOnVpnPolicy.ENGINE_KIND_AMNEZIA_WG ||
+            options.getBoolean(AlwaysOnVpnPolicy.OPT_AMNEZIA_WG, false)
         return VelaTunCoreEngine(
             context = applicationContext,
             assetManager = resolveAssetManager(),
@@ -57,6 +59,7 @@ class XrayWorkerService : BaseVpnWorkerService() {
                 ?: "${VelaVpnService.DEFAULT_TUN_IPV4}/30,${VelaVpnService.DEFAULT_TUN_IPV6}/126",
             blockIpv6 = options.getBoolean(AlwaysOnVpnPolicy.OPT_BLOCK_IPV6, false),
             proxyOnly = proxyOnly,
+            amneziaWg = isAwg,
             hostBridge = host,
             onConnectionEventRelay = { net, targetHost, port, outbound ->
                 runCatching {

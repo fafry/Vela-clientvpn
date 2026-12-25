@@ -30,11 +30,14 @@ object AlwaysOnVpnPolicy {
     const val OPT_TUN_ADDRESS = "opt_tun_address"
     const val OPT_VELA_TUN_STACK = "opt_vela_tun_stack"
     const val OPT_BLOCK_IPV6 = "opt_block_ipv6"
+    const val OPT_AMNEZIA_WG = "opt_amnezia_wg"
+    const val OPT_AWG_DNS = "opt_awg_dns"
     const val OPT_SOCKS_PORT = "opt_socks_port"
     const val OPT_SOCKS_USERNAME = "opt_socks_username"
     const val OPT_SOCKS_PASSWORD = "opt_socks_password"
 
     const val ENGINE_KIND_VELA_TUN = "VELA_TUN"
+    const val ENGINE_KIND_AMNEZIA_WG = "AMNEZIA_WG"
     const val ENGINE_KIND_SING_BOX = "SING_BOX"
 
     const val MAX_INLINE_CONFIG_BYTES = 256 * 1024

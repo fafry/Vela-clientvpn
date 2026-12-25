@@ -81,10 +81,12 @@ class NetworkDiagnosticsRunner @Inject constructor(
     fun buildSummaryLines(activeProfileName: String): List<Pair<String, String>> {
         val status = VpnRuntimeState.status.value
         val activeCore = VpnRuntimeState.activeCore.value
-        val engineLabel = when (activeCore) {
-            CoreType.XRAY -> "Vela TUN (Xray-core)"
-            CoreType.SING_BOX -> "Libbox (sing-box)"
-            null -> "Не запущен"
+        val engineLabel = when {
+            VpnRuntimeState.isAmneziaWgDirectL3 && status != VpnStatus.DISCONNECTED ->
+                "VelaTUN (AmneziaWG · Direct L3)"
+            activeCore == CoreType.XRAY -> "Vela TUN (Xray-core)"
+            activeCore == CoreType.SING_BOX -> "Libbox (sing-box)"
+            else -> "Не запущен"
         }
         val stackLabel = prefsStore.velaTunStackMode.name
         val dnsLabel = if (prefsStore.customDnsEnabled && prefsStore.customDnsUrl.isNotBlank()) {

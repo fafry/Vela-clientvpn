@@ -37,6 +37,9 @@
 -keep class com.velavpn.client.core.subscription.ProxyProtocol { *; }
 -keep class com.velavpn.client.core.subscription.ProxyOutboundSpec { *; }
 -keep class com.velavpn.client.core.subscription.WireGuardConfCodec { *; }
+-keep class com.velavpn.client.core.vpn.AmneziaWgNativeConfigDto { *; }
+-keep class com.velavpn.client.core.vpn.AmneziaWgConfigBuilder { *; }
+-keep class com.velavpn.client.core.vpn.AmneziaWgTunParams { *; }
 -keep class com.velavpn.client.core.backup.BackupManualNodeDto { *; }
 -keep class com.velavpn.client.core.backup.BackupTunnelSettingsDto { *; }
 -keep class com.velavpn.client.core.backup.VelaBackupDto { *; }

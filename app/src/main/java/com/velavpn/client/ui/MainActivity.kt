@@ -568,8 +568,8 @@ private fun VelaRootScreen(
                     onAddManualUrl = { input, key -> viewModel.importInput(input, key) },
                     onImportFile = { fileImportLauncher.launch("*/*") },
                     onImportWgConf = { wgConfImportLauncher.launch(arrayOf("text/plain", "application/octet-stream", "*/*")) },
-                    onUpdateWireGuardNode = { nodeId, name, endpoint, mtuRaw, keepAliveRaw, dnsRaw ->
-                        viewModel.updateWireGuardNode(nodeId, name, endpoint, mtuRaw, keepAliveRaw, dnsRaw)
+                    onUpdateWireGuardNode = { nodeId, name, endpoint, mtuRaw, keepAliveRaw, dnsRaw, jc, jmin, jmax, s1, s2, h1, h2, h3, h4 ->
+                        viewModel.updateWireGuardNode(nodeId, name, endpoint, mtuRaw, keepAliveRaw, dnsRaw, jc, jmin, jmax, s1, s2, h1, h2, h3, h4)
                     },
                 )
                 else -> SettingsScreen(

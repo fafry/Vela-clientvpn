@@ -13,6 +13,9 @@ import (
 
 	_ "github.com/xtls/xray-core/main/distro/all"
 
+	awgconn "github.com/amnezia-vpn/amneziawg-go/conn"
+	awgdevice "github.com/amnezia-vpn/amneziawg-go/device"
+	awgtun "github.com/amnezia-vpn/amneziawg-go/tun"
 	tun "github.com/sagernet/sing-tun"
 	commonlog "github.com/xtls/xray-core/common/log"
 	"github.com/xtls/xray-core/core"
@@ -45,11 +48,16 @@ type VelaEngine struct {
 	lifecycleMu sync.Mutex // serializes Start/Stop across goroutines and threads
 	callback    atomic.Value // *callbackBox
 
-	instance  *core.Instance
-	nativeTun tun.Tun
-	tunStack  tun.Stack
-	cancel    context.CancelFunc
-	running   bool
+	instance       *core.Instance
+	nativeTun      tun.Tun
+	tunStack       tun.Stack
+	awgDevice      *awgdevice.Device
+	awgTun         awgtun.Device
+	awgBind        awgconn.Bind
+	awgMode        bool
+	awgStatsAtNano atomic.Int64
+	cancel         context.CancelFunc
+	running        bool
 
 	uplink    atomic.Uint64
 	downlink  atomic.Uint64
@@ -106,7 +114,8 @@ func (e *VelaEngine) SetBlockIpv6(block bool) {
 	e.blockIpv6.Store(block)
 }
 
-// ResetNetwork resets the active sing-tun stack network state (e.g. on Wi-Fi <-> LTE handoff).
+// ResetNetwork resets the active stack or rebinds AmneziaWG UDP sockets
+// (e.g. on Wi-Fi <-> LTE handoff).
 func (e *VelaEngine) ResetNetwork() {
 	if e == nil {
 		return
@@ -116,10 +125,27 @@ func (e *VelaEngine) ResetNetwork() {
 
 	e.mu.Lock()
 	stack := e.tunStack
+	awgDev := e.awgDevice
+	isAwg := e.awgMode
 	running := e.running
 	e.mu.Unlock()
 
-	if running && stack != nil {
+	if !running {
+		return
+	}
+	if isAwg && awgDev != nil {
+		if err := awgDev.BindUpdate(); err != nil {
+			if cb := e.getCallback(); cb != nil {
+				cb.OnLog("warning", fmt.Sprintf("velatun/awg: BindUpdate warning: %v", err))
+			}
+		}
+		awgDev.SendKeepalivesToPeersWithCurrentKeypair()
+		if cb := e.getCallback(); cb != nil {
+			cb.OnLog("info", "velatun/awg: ResetNetwork completed")
+		}
+		return
+	}
+	if stack != nil {
 		stack.ResetNetwork()
 		if cb := e.getCallback(); cb != nil {
 			cb.OnLog("info", "velatun: ResetNetwork completed")
@@ -407,8 +433,9 @@ func (e *VelaEngine) Stop() error {
 // stopLocked performs teardown. Caller must hold lifecycleMu.
 func (e *VelaEngine) stopLocked() error {
 	e.mu.Lock()
-	if e.instance == nil && e.tunStack == nil && e.nativeTun == nil && !e.running {
+	if e.instance == nil && e.tunStack == nil && e.nativeTun == nil && e.awgDevice == nil && e.awgTun == nil && !e.running {
 		e.mu.Unlock()
+		awgActive.CompareAndSwap(e, nil)
 		activeEngine.CompareAndSwap(e, nil)
 		return nil
 	}
@@ -416,10 +443,16 @@ func (e *VelaEngine) stopLocked() error {
 	stack := e.tunStack
 	native := e.nativeTun
 	inst := e.instance
+	awgDev := e.awgDevice
+	awgTunDev := e.awgTun
 	e.cancel = nil
 	e.tunStack = nil
 	e.nativeTun = nil
 	e.instance = nil
+	e.awgDevice = nil
+	e.awgTun = nil
+	e.awgBind = nil
+	e.awgMode = false
 	e.running = false
 	e.mu.Unlock()
 
@@ -431,6 +464,16 @@ func (e *VelaEngine) stopLocked() error {
 	logCloseErr := func(err error) {
 		if cb := e.getCallback(); cb != nil {
 			cb.OnLog("error", "velatun: "+err.Error())
+		}
+	}
+	if awgDev != nil {
+		// Device.Close() also closes the attached awgTun device and its dup'd fd.
+		awgDev.Close()
+	} else if awgTunDev != nil {
+		if err := awgTunDev.Close(); err != nil {
+			wrapped := fmt.Errorf("close awg tun: %w", err)
+			errs = append(errs, wrapped)
+			logCloseErr(wrapped)
 		}
 	}
 	if stack != nil {
@@ -456,12 +499,8 @@ func (e *VelaEngine) stopLocked() error {
 	}
 
 	// A stopped engine must not stay the active one for global controllers.
+	awgActive.CompareAndSwap(e, nil)
 	activeEngine.CompareAndSwap(e, nil)
-
-	// Intentionally avoid unconditional runtime.GC() + debug.FreeOSMemory() on
-	// every Stop(): forcing stop-the-world GC and madvise(MADV_DONTNEED) creates
-	// noticeable latency spikes during fast node switches. The process-wide
-	// debug.SetMemoryLimit configured in InitEnvForDelay handles soft reclamation.
 
 	return errors.Join(errs...)
 }
@@ -473,10 +512,22 @@ func (e *VelaEngine) getInstance() *core.Instance {
 }
 
 // GetUplinkBytes returns uploaded byte count since Start.
-func (e *VelaEngine) GetUplinkBytes() int64 { return int64(e.uplink.Load()) }
+func (e *VelaEngine) GetUplinkBytes() int64 {
+	if e == nil {
+		return 0
+	}
+	e.refreshAwgStatsLockedOrCached()
+	return int64(e.uplink.Load())
+}
 
 // GetDownlinkBytes returns downloaded byte count since Start.
-func (e *VelaEngine) GetDownlinkBytes() int64 { return int64(e.downlink.Load()) }
+func (e *VelaEngine) GetDownlinkBytes() int64 {
+	if e == nil {
+		return 0
+	}
+	e.refreshAwgStatsLockedOrCached()
+	return int64(e.downlink.Load())
+}
 
 // MeasureDelay probes testUrl through a throwaway Xray outbound without opening TUN.
 func (e *VelaEngine) MeasureDelay(configJson string, testUrl string, timeoutMs int32) int32 {

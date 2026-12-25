@@ -360,11 +360,20 @@ class ServerPingTester internal constructor(
     ): Int? = withContext(Dispatchers.IO) {
         if (spec.protocol == ProxyProtocol.WIREGUARD) {
             if (spec.hasAmneziaWgParams) {
-                VpnRuntimeState.appendLog(
-                    "AmneziaWG ping skipped for ${spec.name}: obfuscation is not supported by bundled cores",
-                    LogSource.APP,
-                )
-                return@withContext null
+                val awgJson = AmneziaWgConfigBuilder.buildJson(spec).getOrNull() ?: return@withContext null
+                val safeTimeoutMs = timeoutMs.coerceAtLeast(250)
+                return@withContext try {
+                    val delayMs = delayClient.measureDelay(awgJson, AmneziaWgConfigBuilder.PROBE_URL, safeTimeoutMs)
+                    if (delayMs > 0L) delayMs.toInt() else null
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    VpnRuntimeState.appendLog(
+                        "AmneziaWG ping failed for ${spec.name}: ${e::class.java.simpleName}: ${e.message}",
+                        LogSource.XRAY,
+                    )
+                    null
+                }
             }
             // WireGuard uses UDP: never fall back to a meaningless TCP ping on the UDP endpoint port.
             return@withContext measureXrayOutboundDelay(spec, testUrl, timeoutMs)
@@ -569,8 +578,7 @@ class ServerPingTester internal constructor(
 
         private val socketProbeExecutor: ExecutorService = daemonExecutor("vela-ping-sock", 8)
 
-        fun isStatelessPingSupported(spec: ProxyOutboundSpec): Boolean =
-            !(spec.protocol == ProxyProtocol.WIREGUARD && spec.hasAmneziaWgParams)
+        fun isStatelessPingSupported(spec: ProxyOutboundSpec): Boolean = true
 
         /**
          * Builds a minimal 1200-byte QUIC Long Header packet (RFC 9000 §14.1, §17.2)

@@ -150,7 +150,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: app/libs/vela-tun.aar
-          key: vela-tun-aar-${{ runner.os }}-v1-${{ env.GOMOBILE_VERSION }}-${{ hashFiles('vela-tun-core/go.mod', 'vela-tun-core/go.sum', 'vela-tun-core/*.go', 'scripts/build_vela_tun.ps1') }}
+          key: vela-tun-aar-${{ runner.os }}-v2-${{ env.GOMOBILE_VERSION }}-${{ hashFiles('vela-tun-core/go.mod', 'vela-tun-core/go.sum', 'vela-tun-core/**/*.go', 'scripts/build_vela_tun.ps1') }}
 
       - name: Setup Go for vela-tun.aar
         if: steps.cache-vela-tun-aar.outputs.cache-hit != 'true'

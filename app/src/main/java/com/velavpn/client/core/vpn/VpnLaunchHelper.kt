@@ -36,15 +36,6 @@ data class PreparedVpnLaunch(
     val killSwitchEnabled: Boolean,
 )
 
-class AmneziaWgUnsupportedException(nodeName: String) : IllegalStateException(
-    buildMessage(nodeName),
-) {
-    companion object {
-        fun buildMessage(nodeName: String): String =
-            "Узел «$nodeName» использует обфускацию AmneziaWG (Jc/Jmin/Jmax/S1/S2/H1..H4), которая не поддерживается текущими ядрами (xray-core v1.260327.0 и libbox.aar 2.1.6). Профиль сохранён и доступен для экспорта в .conf / QR для официального клиента AmneziaWG."
-    }
-}
-
 object VpnLaunchHelper {
 
     fun buildFailoverContextJson(
@@ -125,8 +116,58 @@ object VpnLaunchHelper {
         val spec = json.decodeFromString<ProxyOutboundSpec>(node.outboundSpecJson)
             .copy(rawFullConfigJson = node.rawFullSingBoxJson)
 
-        val selection = CoreSelector.selectCore(spec, prefsStore.coreStrategy, node.rawFormat)
         val tunnelMode = prefsStore.tunnelMode
+        if (spec.hasAmneziaWgParams) {
+            if (tunnelMode == TunnelMode.PROXY_ONLY) {
+                throw IllegalStateException("AmneziaWG работает только в режиме TUN (выберите «Только TUN» или «TUN + Proxy»).")
+            }
+            val awgJson = AmneziaWgConfigBuilder.buildJson(spec).getOrThrow()
+            val awgSelection = CoreSelectionResult(
+                core = CoreType.XRAY,
+                forcedReason = if (prefsStore.coreStrategy == com.velavpn.client.data.prefs.CoreStrategy.PREFER_SINGBOX) {
+                    "AmneziaWG запущен через встроенное ядро amneziawg-go (:xray)"
+                } else null,
+            )
+            val displayName = if (isAutoSelectMode) {
+                "🚀 Авто | ${ServerDisplayFormatter.formatNodeWithFlag(node.flagEmoji, node.name)}"
+            } else {
+                ServerDisplayFormatter.formatNodeWithFlag(node.flagEmoji, node.name)
+            }
+            val ctxJson = if (allCandidates.size > 1 && autoFailoverEnabled) {
+                buildFailoverContextJson(
+                    allNodes = allCandidates,
+                    prefsStore = prefsStore,
+                    enabledRules = enabledRules,
+                    isAutoSelectMode = isAutoSelectMode,
+                    autoFailoverEnabled = autoFailoverEnabled,
+                )
+            } else null
+            VpnRuntimeState.appendLog(
+                "Preparing AmneziaWG (Direct L3 TUN) launch for ${node.name}",
+                LogSource.APP,
+            )
+            return PreparedVpnLaunch(
+                selection = awgSelection,
+                configJson = awgJson,
+                nodeId = node.id,
+                nodeName = displayName,
+                splitMode = prefsStore.splitTunnelMode,
+                splitPackages = prefsStore.splitTunnelPackages,
+                tunnelMode = tunnelMode,
+                ipType = prefsStore.ipType,
+                showSpeedInNotification = prefsStore.showSpeedInNotification,
+                wakeLockEnabled = prefsStore.wakeLockEnabled,
+                autoFailoverEnabled = autoFailoverEnabled && ctxJson != null,
+                isAutoSelectMode = isAutoSelectMode,
+                failoverContextJson = ctxJson,
+                xrayTunEngine = prefsStore.xrayTunEngine,
+                velaTunStackMode = prefsStore.velaTunStackMode,
+                localProxyConfig = LocalProxySession.DISABLED,
+                killSwitchEnabled = prefsStore.killSwitchEnabled,
+            )
+        }
+
+        val selection = CoreSelector.selectCore(spec, prefsStore.coreStrategy, node.rawFormat)
         val routingProfilesEnabled = prefsStore.routingProfilesEnabled
         val preset = prefsStore.routingPreset
         val country = prefsStore.bypassCountryCode
@@ -135,11 +176,6 @@ object VpnLaunchHelper {
         val customDnsEnabled = prefsStore.customDnsEnabled
         val customDnsUrl = prefsStore.customDnsUrl
 
-        if (spec.hasAmneziaWgParams) {
-            val msg = AmneziaWgUnsupportedException.buildMessage(node.name)
-            VpnRuntimeState.appendLog(msg, LogSource.APP)
-            throw AmneziaWgUnsupportedException(node.name)
-        }
         if (muxEnabled) {
             val muxSafe = when (selection.core) {
                 CoreType.XRAY -> XrayConfigBuilder.isMuxSupported(spec)
@@ -290,15 +326,8 @@ object VpnLaunchHelper {
         val exitSpec = json.decodeFromString<ProxyOutboundSpec>(exitNode.outboundSpecJson)
             .copy(rawFullConfigJson = exitNode.rawFullSingBoxJson)
 
-        if (entrySpec.hasAmneziaWgParams) {
-            val msg = AmneziaWgUnsupportedException.buildMessage(entryNode.name)
-            VpnRuntimeState.appendLog(msg, LogSource.APP)
-            throw AmneziaWgUnsupportedException(entryNode.name)
-        }
-        if (exitSpec.hasAmneziaWgParams) {
-            val msg = AmneziaWgUnsupportedException.buildMessage(exitNode.name)
-            VpnRuntimeState.appendLog(msg, LogSource.APP)
-            throw AmneziaWgUnsupportedException(exitNode.name)
+        if (entrySpec.hasAmneziaWgParams || exitSpec.hasAmneziaWgParams) {
+            throw IllegalStateException("AmneziaWG (Direct L3 TUN) не поддерживается внутри цепочек прокси.")
         }
 
         val selection = CoreSelector.selectChainCore(

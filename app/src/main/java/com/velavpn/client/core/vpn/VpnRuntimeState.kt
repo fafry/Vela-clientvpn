@@ -109,6 +109,9 @@ object VpnRuntimeState {
     var clashApiSecret: String? = null
 
     @Volatile
+    var isAmneziaWgDirectL3: Boolean = false
+
+    @Volatile
     var localProxyConfig: LocalProxyConfig? = null
 
     @Volatile

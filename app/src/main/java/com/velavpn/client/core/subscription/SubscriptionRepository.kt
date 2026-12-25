@@ -385,6 +385,16 @@ class SubscriptionRepository @Inject constructor(
         newMtu: Int?,
         newKeepAlive: Int?,
         newDns: List<String>,
+        jc: Int? = null,
+        jmin: Int? = null,
+        jmax: Int? = null,
+        s1: Int? = null,
+        s2: Int? = null,
+        h1: Long? = null,
+        h2: Long? = null,
+        h3: Long? = null,
+        h4: Long? = null,
+        updateAwgParams: Boolean = false,
     ): Result<ServerNodeEntity> = withContext(Dispatchers.IO) {
         try {
             val existing = serverNodeDao.findById(nodeId)
@@ -403,7 +413,7 @@ class SubscriptionRepository @Inject constructor(
             }
             val cleanDns = newDns.map { it.trim() }.filter { it.isNotEmpty() }
             val (flag, country) = CountryFlagResolver.resolve(cleanName)
-            val updatedSpec = spec.copy(
+            val baseUpdated = spec.copy(
                 name = cleanName,
                 host = host,
                 port = port,
@@ -413,14 +423,35 @@ class SubscriptionRepository @Inject constructor(
                 flagEmoji = flag,
                 countryCode = country,
             )
-            val exportedConf = WireGuardConfCodec.exportConf(updatedSpec)
+            val updatedSpec = if (updateAwgParams) {
+                baseUpdated.copy(
+                    wgJc = jc,
+                    wgJmin = jmin,
+                    wgJmax = jmax,
+                    wgS1 = s1,
+                    wgS2 = s2,
+                    wgH1 = h1,
+                    wgH2 = h2,
+                    wgH3 = h3,
+                    wgH4 = h4,
+                )
+            } else {
+                baseUpdated
+            }
+            val finalBadge = if (updatedSpec.hasAmneziaWgParams) "AWG" else "WIREGUARD"
+            val finalSpec = updatedSpec.copy(displayProtocol = finalBadge)
+            if (finalSpec.hasAmneziaWgParams) {
+                com.velavpn.client.core.vpn.AmneziaWgConfigBuilder.validate(finalSpec).getOrThrow()
+            }
+            val exportedConf = WireGuardConfCodec.exportConf(finalSpec)
             val updatedEntity = existing.copy(
                 name = cleanName,
                 flagEmoji = flag,
                 countryCode = country,
+                protocol = finalBadge,
                 host = host,
                 port = port,
-                outboundSpecJson = json.encodeToString(updatedSpec),
+                outboundSpecJson = json.encodeToString(finalSpec),
                 rawUri = exportedConf,
             )
             serverNodeDao.update(updatedEntity)

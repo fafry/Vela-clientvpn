@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -136,7 +137,23 @@ fun ServersScreen(
     onAddManualUrl: (String, String?) -> Unit,
     onImportFile: () -> Unit,
     onImportWgConf: () -> Unit = {},
-    onUpdateWireGuardNode: (nodeId: Long, name: String, endpoint: String, mtuRaw: String, keepAliveRaw: String, dnsRaw: String) -> Unit = { _, _, _, _, _, _ -> },
+    onUpdateWireGuardNode: (
+        nodeId: Long,
+        name: String,
+        endpoint: String,
+        mtuRaw: String,
+        keepAliveRaw: String,
+        dnsRaw: String,
+        jcRaw: String,
+        jminRaw: String,
+        jmaxRaw: String,
+        s1Raw: String,
+        s2Raw: String,
+        h1Raw: String,
+        h2Raw: String,
+        h3Raw: String,
+        h4Raw: String,
+    ) -> Unit = { _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ -> },
 ) {
     val haptics = LocalHapticFeedback.current
     val context = LocalContext.current
@@ -566,7 +583,7 @@ fun ServersScreen(
                                 }
                                 if (isAwgBadge) {
                                     Text(
-                                        text = "AmneziaWG: запуск не поддерживается текущими ядрами (доступен экспорт .conf/QR)",
+                                        text = "AmneziaWG · Direct L3 (без Xray-роутинга)",
                                         color = VelaAmber,
                                         fontSize = 10.sp,
                                         maxLines = 1,
@@ -723,9 +740,9 @@ fun ServersScreen(
             node = node,
             spec = spec,
             onDismiss = { editWgTarget = null },
-            onSave = { name, endpoint, mtuRaw, keepAliveRaw, dnsRaw ->
+            onSave = { name, endpoint, mtuRaw, keepAliveRaw, dnsRaw, jc, jmin, jmax, s1, s2, h1, h2, h3, h4 ->
                 editWgTarget = null
-                onUpdateWireGuardNode(node.id, name, endpoint, mtuRaw, keepAliveRaw, dnsRaw)
+                onUpdateWireGuardNode(node.id, name, endpoint, mtuRaw, keepAliveRaw, dnsRaw, jc, jmin, jmax, s1, s2, h1, h2, h3, h4)
             },
         )
     }
@@ -815,13 +832,37 @@ private fun WireGuardNodeEditDialog(
     node: ServerNodeEntity,
     spec: ProxyOutboundSpec,
     onDismiss: () -> Unit,
-    onSave: (name: String, endpoint: String, mtuRaw: String, keepAliveRaw: String, dnsRaw: String) -> Unit,
+    onSave: (
+        name: String,
+        endpoint: String,
+        mtuRaw: String,
+        keepAliveRaw: String,
+        dnsRaw: String,
+        jcRaw: String,
+        jminRaw: String,
+        jmaxRaw: String,
+        s1Raw: String,
+        s2Raw: String,
+        h1Raw: String,
+        h2Raw: String,
+        h3Raw: String,
+        h4Raw: String,
+    ) -> Unit,
 ) {
     var name by rememberSaveable(node.id) { mutableStateOf(node.name) }
     var endpoint by rememberSaveable(node.id) { mutableStateOf(WireGuardConfCodec.formatEndpoint(spec.host, spec.port)) }
     var mtu by rememberSaveable(node.id) { mutableStateOf(spec.wgMtu?.toString().orEmpty()) }
     var keepAlive by rememberSaveable(node.id) { mutableStateOf(spec.wgKeepAlive?.toString().orEmpty()) }
     var dns by rememberSaveable(node.id) { mutableStateOf(spec.wgDns.joinToString(", ")) }
+    var jc by rememberSaveable(node.id) { mutableStateOf(spec.wgJc?.toString().orEmpty()) }
+    var jmin by rememberSaveable(node.id) { mutableStateOf(spec.wgJmin?.toString().orEmpty()) }
+    var jmax by rememberSaveable(node.id) { mutableStateOf(spec.wgJmax?.toString().orEmpty()) }
+    var s1 by rememberSaveable(node.id) { mutableStateOf(spec.wgS1?.toString().orEmpty()) }
+    var s2 by rememberSaveable(node.id) { mutableStateOf(spec.wgS2?.toString().orEmpty()) }
+    var h1 by rememberSaveable(node.id) { mutableStateOf(spec.wgH1?.toString().orEmpty()) }
+    var h2 by rememberSaveable(node.id) { mutableStateOf(spec.wgH2?.toString().orEmpty()) }
+    var h3 by rememberSaveable(node.id) { mutableStateOf(spec.wgH3?.toString().orEmpty()) }
+    var h4 by rememberSaveable(node.id) { mutableStateOf(spec.wgH4?.toString().orEmpty()) }
     var showPrivateKey by rememberSaveable(node.id) { mutableStateOf(false) }
     var showPsk by rememberSaveable(node.id) { mutableStateOf(false) }
     val colors = OutlinedTextFieldDefaults.colors(
@@ -843,7 +884,10 @@ private fun WireGuardNodeEditDialog(
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
@@ -894,6 +938,102 @@ private fun WireGuardNodeEditDialog(
                     colors = colors,
                     modifier = Modifier.fillMaxWidth(),
                 )
+                Text(
+                    text = "Обфускация AmneziaWG (опционально)",
+                    color = VelaAmber,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(
+                        value = jc,
+                        onValueChange = { jc = it.filter { ch -> ch.isDigit() } },
+                        label = { Text("Jc") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(10.dp),
+                        colors = colors,
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedTextField(
+                        value = jmin,
+                        onValueChange = { jmin = it.filter { ch -> ch.isDigit() } },
+                        label = { Text("Jmin") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(10.dp),
+                        colors = colors,
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedTextField(
+                        value = jmax,
+                        onValueChange = { jmax = it.filter { ch -> ch.isDigit() } },
+                        label = { Text("Jmax") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(10.dp),
+                        colors = colors,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(
+                        value = s1,
+                        onValueChange = { s1 = it.filter { ch -> ch.isDigit() } },
+                        label = { Text("S1") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(10.dp),
+                        colors = colors,
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedTextField(
+                        value = s2,
+                        onValueChange = { s2 = it.filter { ch -> ch.isDigit() } },
+                        label = { Text("S2") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(10.dp),
+                        colors = colors,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(
+                        value = h1,
+                        onValueChange = { h1 = it.filter { ch -> ch.isDigit() } },
+                        label = { Text("H1") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(10.dp),
+                        colors = colors,
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedTextField(
+                        value = h2,
+                        onValueChange = { h2 = it.filter { ch -> ch.isDigit() } },
+                        label = { Text("H2") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(10.dp),
+                        colors = colors,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(
+                        value = h3,
+                        onValueChange = { h3 = it.filter { ch -> ch.isDigit() } },
+                        label = { Text("H3") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(10.dp),
+                        colors = colors,
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedTextField(
+                        value = h4,
+                        onValueChange = { h4 = it.filter { ch -> ch.isDigit() } },
+                        label = { Text("H4") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(10.dp),
+                        colors = colors,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = VelaSurfaceHigh,
@@ -960,7 +1100,7 @@ private fun WireGuardNodeEditDialog(
         },
         confirmButton = {
             TextButton(
-                onClick = { onSave(name, endpoint, mtu, keepAlive, dns) },
+                onClick = { onSave(name, endpoint, mtu, keepAlive, dns, jc, jmin, jmax, s1, s2, h1, h2, h3, h4) },
             ) { Text("Сохранить", color = VelaEmerald, fontWeight = FontWeight.SemiBold) }
         },
         dismissButton = {

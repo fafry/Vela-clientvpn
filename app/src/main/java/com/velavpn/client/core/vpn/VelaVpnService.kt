@@ -652,8 +652,26 @@ class VelaVpnService : VpnService() {
                 VpnRuntimeState.updateStatus(VpnStatus.CONNECTING, nodeId, nodeName, coreType)
 
                 val proxyOnly = tunnelMode == TunnelMode.PROXY_ONLY
+                val awgTunParams = if (coreType == CoreType.XRAY) {
+                    AmneziaWgConfigBuilder.parseTunParams(configJson)
+                } else null
+                val isAmneziaWg = awgTunParams != null
+                VpnRuntimeState.isAmneziaWgDirectL3 = isAmneziaWg
 
-                val effectiveConfigJson = if (coreType == CoreType.XRAY) {
+                if (isAmneziaWg && proxyOnly) {
+                    handleTunnelErrorLocked(
+                        myGen,
+                        nodeId,
+                        nodeName,
+                        coreType,
+                        "AmneziaWG работает только в режиме TUN (Proxy Only не поддерживается)",
+                    )
+                    return@launch
+                }
+
+                val effectiveConfigJson = if (isAmneziaWg) {
+                    configJson
+                } else if (coreType == CoreType.XRAY) {
                     val proxyHost = XrayConfigBuilder.extractProxyHost(configJson)
                     val resolvedIp = if (!proxyHost.isNullOrBlank()) resolveProxyHostIpv4(proxyHost) else null
                     if (!proxyHost.isNullOrBlank() && !resolvedIp.isNullOrBlank()) {
@@ -679,7 +697,7 @@ class VelaVpnService : VpnService() {
 
                 var tunDupForWorker: ParcelFileDescriptor? = null
                 if (coreType == CoreType.XRAY && !proxyOnly) {
-                    val pfd = establishXrayTun(splitMode, splitPackages, ipType)
+                    val pfd = establishXrayTun(splitMode, splitPackages, ipType, awgTunParams)
                     if (pfd == null) {
                         if (myGen != stateGeneration.get()) return@launch
                         VpnRuntimeState.appendLog("Failed to establish TUN interface", LogSource.APP)
@@ -724,9 +742,10 @@ class VelaVpnService : VpnService() {
                     return@launch
                 }
 
-                val engineKind = when (coreType) {
-                    CoreType.SING_BOX -> AlwaysOnVpnPolicy.ENGINE_KIND_SING_BOX
-                    CoreType.XRAY -> AlwaysOnVpnPolicy.ENGINE_KIND_VELA_TUN
+                val engineKind = when {
+                    isAmneziaWg -> AlwaysOnVpnPolicy.ENGINE_KIND_AMNEZIA_WG
+                    coreType == CoreType.SING_BOX -> AlwaysOnVpnPolicy.ENGINE_KIND_SING_BOX
+                    else -> AlwaysOnVpnPolicy.ENGINE_KIND_VELA_TUN
                 }
 
                 val effectiveProxyCfg = localProxyConfig
@@ -739,6 +758,7 @@ class VelaVpnService : VpnService() {
                     ipType = ipType,
                     velaTunStack = velaTunStack,
                     localProxyConfig = effectiveProxyCfg,
+                    awgTunParams = awgTunParams,
                 )
 
                 val inlineOrFile = packConfigForIpc(effectiveConfigJson, options)
@@ -786,15 +806,23 @@ class VelaVpnService : VpnService() {
         ipType: IpType,
         velaTunStack: VelaTunStackMode,
         localProxyConfig: LocalProxyConfig,
+        awgTunParams: AmneziaWgTunParams? = null,
     ): Bundle = Bundle().apply {
         putString(AlwaysOnVpnPolicy.OPT_SPLIT_MODE, splitMode.name)
         putStringArrayList(AlwaysOnVpnPolicy.OPT_SPLIT_PACKAGES, ArrayList(splitPackages))
         putBoolean(AlwaysOnVpnPolicy.OPT_PROXY_ONLY, proxyOnly)
         putString(AlwaysOnVpnPolicy.OPT_IP_TYPE, ipType.name)
-        putInt(AlwaysOnVpnPolicy.OPT_MTU, DEFAULT_TUN_MTU)
-        putString(AlwaysOnVpnPolicy.OPT_TUN_ADDRESS, buildTunAddress(ipType))
+        putInt(AlwaysOnVpnPolicy.OPT_MTU, awgTunParams?.mtu ?: DEFAULT_TUN_MTU)
+        putString(
+            AlwaysOnVpnPolicy.OPT_TUN_ADDRESS,
+            awgTunParams?.addresses?.joinToString(",") ?: buildTunAddress(ipType),
+        )
         putString(AlwaysOnVpnPolicy.OPT_VELA_TUN_STACK, velaTunStack.stackValue)
-        putBoolean(AlwaysOnVpnPolicy.OPT_BLOCK_IPV6, ipType == IpType.IPV4)
+        putBoolean(AlwaysOnVpnPolicy.OPT_BLOCK_IPV6, awgTunParams == null && ipType == IpType.IPV4)
+        if (awgTunParams != null) {
+            putBoolean(AlwaysOnVpnPolicy.OPT_AMNEZIA_WG, true)
+            putStringArrayList(AlwaysOnVpnPolicy.OPT_AWG_DNS, ArrayList(awgTunParams.dns))
+        }
         if (localProxyConfig.hasSocks) {
             putInt(AlwaysOnVpnPolicy.OPT_SOCKS_PORT, localProxyConfig.socksPort)
             localProxyConfig.username?.let { putString(AlwaysOnVpnPolicy.OPT_SOCKS_USERNAME, it) }
@@ -1233,8 +1261,33 @@ class VelaVpnService : VpnService() {
         splitMode: SplitTunnelMode,
         splitPackages: Set<String>,
         ipType: IpType = IpType.IPV4,
+        awgTunParams: AmneziaWgTunParams? = null,
     ): ParcelFileDescriptor? {
         val lockdown = AlwaysOnVpnPolicy.isLockdownEnabledCompat(this)
+        if (awgTunParams != null) {
+            val v4Addrs = awgTunParams.addresses.filter { !it.contains(':') }
+                .ifEmpty { listOf("10.0.0.2/32") }
+            val v6Addrs = awgTunParams.addresses.filter { it.contains(':') }
+            val allowV6 = ipType != IpType.IPV4 && v6Addrs.isNotEmpty()
+            val awgSpec = TunConfigSpec(
+                sessionName = "Vela-AmneziaWG",
+                mtu = awgTunParams.mtu,
+                autoRoute = true,
+                inet4Addresses = v4Addrs,
+                inet6Addresses = if (allowV6) v6Addrs else emptyList(),
+                inet4Routes = listOf("0.0.0.0/0"),
+                inet6Routes = if (allowV6) listOf("::/0") else emptyList(),
+                dnsServers = awgTunParams.dns.ifEmpty { listOf("1.1.1.1", "8.8.8.8") },
+                splitMode = splitMode.name,
+                splitPackages = splitPackages.toList(),
+                blockIpv6InIpv4Mode = !allowV6 && ipType == IpType.IPV4,
+            )
+            return PlatformInterfaceWrapper.establishFromSpec(
+                vpnService = this,
+                spec = awgSpec,
+                isLockdownEnabled = lockdown,
+            )
+        }
         val spec = when (ipType) {
             IpType.IPV4 -> TunConfigSpec(
                 sessionName = "Vela-Xray",
@@ -1638,6 +1691,7 @@ class VelaVpnService : VpnService() {
         // Strict lifecycle order: stop worker core/tun2socks BEFORE closing host ParcelFileDescriptor
         runCatching { activeTunPfd?.close() }
         activeTunPfd = null
+        VpnRuntimeState.isAmneziaWgDirectL3 = false
         releaseWakeLock()
     }
 

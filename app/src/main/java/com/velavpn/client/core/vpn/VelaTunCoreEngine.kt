@@ -38,6 +38,7 @@ class VelaTunCoreEngine(
     private val tunAddress: String = "10.0.0.1/30,fdfe:dcba:9876::1/126",
     private val blockIpv6: Boolean = false,
     private val proxyOnly: Boolean = false,
+    private val amneziaWg: Boolean = false,
     private val vpnService: VpnService? = null,
     private val hostBridge: IVpnHostBridge? = null,
     private val onConnectionEventRelay: ((network: String, host: String, port: Int, outbound: String) -> Unit)? = null,
@@ -130,6 +131,30 @@ class VelaTunCoreEngine(
         callbacksForProtect = callbacks
         stopInternal()
 
+        if (amneziaWg) {
+            if (proxyOnly || tunFd < 0) {
+                callbacks.onError("AmneziaWG работает только в режиме TUN (Proxy Only не поддерживается)")
+                return@withContext
+            }
+            try {
+                val core = engineOrThrow()
+                val memLimitMb = resolveGoMemoryLimitMb(context)
+                core.initEnvForDelay(assetManager.assetDir.absolutePath, memLimitMb)
+                core.setCallback(platformCallback)
+                core.startAmneziaWG(configJson, tunFd, platformCallback)
+                startStatsPolling(core)
+                val label = "AmneziaWG · Direct L3"
+                emitLog("Started $label (native amneziawg-go)")
+                callbacks.onStarted(label)
+            } catch (t: Throwable) {
+                val reason = "${t::class.java.simpleName}: ${t.message ?: "AmneziaWG start failed"}"
+                emitLog("AmneziaWG start error: $reason")
+                stopInternal()
+                callbacks.onError(reason)
+            }
+            return@withContext
+        }
+
         if (!proxyOnly && tunFd < 0) {
             callbacks.onError("Invalid TUN fd for Vela TUN")
             return@withContext
@@ -199,7 +224,11 @@ class VelaTunCoreEngine(
                 .getOrElse { assetManager.assetDir }
             val memLimitMb = resolveGoMemoryLimitMb(context)
             core.initEnvForDelay(assetDir.absolutePath, memLimitMb)
-            core.measureDelay(configJson, testUrl, 5000).toLong()
+            if (testUrl == AmneziaWgConfigBuilder.PROBE_URL || AmneziaWgConfigBuilder.isAmneziaWgJson(configJson)) {
+                core.measureDelayAmneziaWG(configJson, 4500).toLong()
+            } else {
+                core.measureDelay(configJson, testUrl, 5000).toLong()
+            }
         }.onFailure { err ->
             emitLog("measureDelay warning: ${err::class.java.simpleName}: ${err.message}")
         }.getOrDefault(-1L)
