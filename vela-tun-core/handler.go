@@ -103,14 +103,36 @@ func (h *tunHandler) NewConnectionEx(
 		},
 	})
 
+	ob := &session.Outbound{}
+	dCtx = session.ContextWithOutbounds(dCtx, []*session.Outbound{ob})
+	accessMsg := &commonlog.AccessMessage{
+		From:   srcDest,
+		To:     dstDest,
+		Status: commonlog.AccessAccepted,
+	}
+	dCtx = commonlog.ContextWithAccessMessage(dCtx, accessMsg)
+	// Captured once inside xrayLogHandler.Handle when routedDispatch finishes
+	// sniffing + routing; zero per-packet hooks or allocations.
+	pendingRoutes.Store(accessMsg, &pendingRoute{
+		engine:         h.engine,
+		network:        "tcp",
+		fallbackTarget: destination.String(),
+		outbound:       ob,
+	})
+	defer func() {
+		if v, loaded := pendingRoutes.LoadAndDelete(accessMsg); loaded {
+			if pr, ok := v.(*pendingRoute); ok && pr != nil && pr.engine != nil {
+				pr.engine.emitConnEvent(pr.network, pr.fallbackTarget, "UNKNOWN")
+			}
+		}
+	}()
+
 	outConn, err := core.Dial(dCtx, inst, dstDest)
 	if err != nil {
 		finalErr = err
 		return
 	}
 	defer outConn.Close()
-
-	h.engine.emitConnEvent("tcp", destination.String(), "unknown")
 
 	wrapped := &countingConn{
 		Conn: conn,
@@ -161,14 +183,35 @@ func (h *tunHandler) NewPacketConnectionEx(
 		},
 	})
 
+	ob := &session.Outbound{}
+	dCtx = session.ContextWithOutbounds(dCtx, []*session.Outbound{ob})
+	accessMsg := &commonlog.AccessMessage{
+		From:   srcDest,
+		To:     dstDest,
+		Status: commonlog.AccessAccepted,
+	}
+	dCtx = commonlog.ContextWithAccessMessage(dCtx, accessMsg)
+	// Fired once when the UDP session's first packet goes through routedDispatch.
+	pendingRoutes.Store(accessMsg, &pendingRoute{
+		engine:         h.engine,
+		network:        "udp",
+		fallbackTarget: destination.String(),
+		outbound:       ob,
+	})
+	defer func() {
+		if v, loaded := pendingRoutes.LoadAndDelete(accessMsg); loaded {
+			if pr, ok := v.(*pendingRoute); ok && pr != nil && pr.engine != nil {
+				pr.engine.emitConnEvent(pr.network, pr.fallbackTarget, "UNKNOWN")
+			}
+		}
+	}()
+
 	xrayPktConn, err := core.DialUDP(dCtx, inst)
 	if err != nil {
 		finalErr = err
 		return
 	}
 	defer xrayPktConn.Close()
-
-	h.engine.emitConnEvent("udp", destination.String(), "unknown")
 
 	countedPkt := &countingPacketConn{
 		PacketConn: conn,
@@ -276,6 +319,83 @@ func (t *eventThrottler) allow(key string) bool {
 	t.last[key] = now
 	t.window = append(t.window, now)
 	return true
+}
+
+type pendingRoute struct {
+	engine         *VelaEngine
+	network        string
+	fallbackTarget string
+	outbound       *session.Outbound
+}
+
+// pendingRoutes maps in-flight *commonlog.AccessMessage instances (attached
+// once per TCP connection / UDP session) to their route tracking metadata.
+// Entries are popped via LoadAndDelete inside xrayLogHandler.Handle once Xray's
+// routedDispatch finishes sniffing and picking the outbound handler.
+var pendingRoutes sync.Map
+
+func normalizeOutboundTag(raw string) string {
+	tag := strings.TrimSpace(raw)
+	if tag == "" || strings.EqualFold(tag, "tun-in") || strings.EqualFold(tag, "unknown") {
+		return "UNKNOWN"
+	}
+	return tag
+}
+
+func extractOutboundFromDetour(detour string) string {
+	d := strings.TrimSpace(detour)
+	if d == "" {
+		return ""
+	}
+	for _, sep := range []string{" -> ", " >> ", " ==> "} {
+		if idx := strings.LastIndex(d, sep); idx >= 0 {
+			candidate := strings.TrimSpace(d[idx+len(sep):])
+			if candidate != "" && !strings.EqualFold(candidate, "tun-in") {
+				return candidate
+			}
+		}
+	}
+	if strings.EqualFold(d, "tun-in") {
+		return ""
+	}
+	return d
+}
+
+func formatXrayDest(dest xnet.Destination) string {
+	if dest.Address == nil || dest.Port == 0 {
+		return ""
+	}
+	return dest.NetAddr()
+}
+
+// resolveConnEvent extracts the real outbound tag and sniffed destination
+// (preferring domain over IP) written by Xray's routedDispatch into ob/detour.
+// If the route cannot be determined, outbound is explicitly "UNKNOWN" (never "tun-in").
+func resolveConnEvent(ob *session.Outbound, fallbackTarget string, detour string) (target string, outbound string) {
+	if ob != nil {
+		if ob.RouteTarget.Address != nil && ob.RouteTarget.Address.Family().IsDomain() {
+			target = formatXrayDest(ob.RouteTarget)
+		}
+		if target == "" && ob.Target.Address != nil && ob.Target.Address.Family().IsDomain() {
+			target = formatXrayDest(ob.Target)
+		}
+		if target == "" && ob.Target.Address != nil && ob.Target.Port > 0 {
+			target = formatXrayDest(ob.Target)
+		}
+		outbound = normalizeOutboundTag(ob.Tag)
+	} else {
+		outbound = "UNKNOWN"
+	}
+
+	if target == "" {
+		target = strings.TrimSpace(fallbackTarget)
+	}
+	if outbound == "UNKNOWN" {
+		if fromDetour := extractOutboundFromDetour(detour); fromDetour != "" {
+			outbound = normalizeOutboundTag(fromDetour)
+		}
+	}
+	return target, outbound
 }
 
 func socksaddrToXrayDest(addr M.Socksaddr, network xnet.Network) xnet.Destination {

@@ -15,6 +15,8 @@ import (
 	singbuf "github.com/sagernet/sing/common/buf"
 	M "github.com/sagernet/sing/common/metadata"
 	commonlog "github.com/xtls/xray-core/common/log"
+	xnet "github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/core"
 )
 
@@ -476,16 +478,167 @@ func TestListenerControllerProtectFailClosed(t *testing.T) {
 type mockTunStack struct {
 	closed      atomic.Bool
 	resetOnDead atomic.Bool
+	closeErr    error
 }
 
 func (m *mockTunStack) Start() error { return nil }
 func (m *mockTunStack) Close() error {
 	m.closed.Store(true)
-	return nil
+	return m.closeErr
 }
 func (m *mockTunStack) ResetNetwork() {
 	if m.closed.Load() {
 		m.resetOnDead.Store(true)
+	}
+}
+
+type mockCloseOnlyTun struct {
+	tun.Tun
+	closeErr error
+}
+
+func (m *mockCloseOnlyTun) Close() error { return m.closeErr }
+
+type recordingConnCallback struct {
+	mu     sync.Mutex
+	events []string
+	logs   []string
+}
+
+func (c *recordingConnCallback) Protect(fd int32) bool { return true }
+func (c *recordingConnCallback) OnLog(level, message string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.logs = append(c.logs, level+":"+message)
+}
+func (c *recordingConnCallback) OnConnectionEvent(network, target, outbound string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.events = append(c.events, network+"|"+target+"|"+outbound)
+}
+
+func TestStopLockedErrorsAbortStart(t *testing.T) {
+	t.Cleanup(func() { activeEngine.Store(nil) })
+
+	stackErr := errors.New("stack close boom")
+	nativeErr := errors.New("native fd close boom")
+	e := NewVelaEngine()
+	cb := &recordingConnCallback{}
+	e.SetCallback(cb)
+
+	e.mu.Lock()
+	e.tunStack = &mockTunStack{closeErr: stackErr}
+	e.nativeTun = &mockCloseOnlyTun{closeErr: nativeErr}
+	e.running = true
+	e.mu.Unlock()
+
+	err := e.Start(`{"inbounds":[],"outbounds":[]}`, 10, 1400, "10.0.0.1/30", "gvisor", cb)
+	if err == nil {
+		t.Fatal("expected Start to fail when teardown returns close errors")
+	}
+	if !errors.Is(err, stackErr) || !errors.Is(err, nativeErr) {
+		t.Fatalf("expected joined close errors from Start, got: %v", err)
+	}
+	if got := activeEngine.Load(); got != nil {
+		t.Fatalf("failed Start must clear activeEngine, got %p", got)
+	}
+
+	cb.mu.Lock()
+	defer cb.mu.Unlock()
+	if len(cb.logs) < 2 {
+		t.Fatalf("expected close error logs to be emitted, got: %v", cb.logs)
+	}
+}
+
+func TestResolveConnEventAndAccessMessageCallback(t *testing.T) {
+	t.Cleanup(func() { activeEngine.Store(nil) })
+
+	e := NewVelaEngine()
+	cb := &recordingConnCallback{}
+	e.SetCallback(cb)
+	activeEngine.Store(e)
+	h := &xrayLogHandler{}
+
+	// 1. Sniffed domain in ob.Target + real outbound tag "proxy".
+	ob1 := &session.Outbound{
+		Tag:            "proxy",
+		OriginalTarget: xnet.TCPDestination(xnet.ParseAddress("1.1.1.1"), 443),
+		Target:         xnet.TCPDestination(xnet.DomainAddress("example.com"), 443),
+	}
+	am1 := &commonlog.AccessMessage{Detour: "tun-in -> proxy"}
+	pendingRoutes.Store(am1, &pendingRoute{
+		engine:         e,
+		network:        "tcp",
+		fallbackTarget: "1.1.1.1:443",
+		outbound:       ob1,
+	})
+	h.Handle(am1)
+	// Duplicate Handle must not fire twice.
+	h.Handle(am1)
+
+	// 2. RouteOnly sniffed domain in ob.RouteTarget + "direct".
+	ob2 := &session.Outbound{
+		Tag:         "direct",
+		Target:      xnet.TCPDestination(xnet.ParseAddress("77.88.8.8"), 443),
+		RouteTarget: xnet.TCPDestination(xnet.DomainAddress("ya.ru"), 443),
+	}
+	am2 := &commonlog.AccessMessage{Detour: "tun-in -> direct"}
+	pendingRoutes.Store(am2, &pendingRoute{
+		engine:         e,
+		network:        "tcp",
+		fallbackTarget: "77.88.8.8:443",
+		outbound:       ob2,
+	})
+	h.Handle(am2)
+
+	// 3. Fallback to detour when ob.Tag is empty.
+	ob3 := &session.Outbound{
+		Target: xnet.UDPDestination(xnet.DomainAddress("ads.example.net"), 443),
+	}
+	am3 := &commonlog.AccessMessage{Detour: "tun-in -> block"}
+	pendingRoutes.Store(am3, &pendingRoute{
+		engine:         e,
+		network:        "udp",
+		fallbackTarget: "2.2.2.2:443",
+		outbound:       ob3,
+	})
+	h.Handle(am3)
+
+	// 4. Unknown route must NEVER be masked as "tun-in".
+	target4, out4 := resolveConnEvent(&session.Outbound{}, "8.8.8.8:53", "tun-in")
+	if target4 != "8.8.8.8:53" || out4 != "UNKNOWN" {
+		t.Fatalf("expected (8.8.8.8:53, UNKNOWN), got (%q, %q)", target4, out4)
+	}
+
+	cb.mu.Lock()
+	defer cb.mu.Unlock()
+	want := []string{
+		"tcp|example.com:443|proxy",
+		"tcp|ya.ru:443|direct",
+		"udp|ads.example.net:443|block",
+	}
+	if len(cb.events) != len(want) {
+		t.Fatalf("events count = %d (%v), want %d (%v)", len(cb.events), cb.events, len(want), want)
+	}
+	for i := range want {
+		if cb.events[i] != want[i] {
+			t.Fatalf("event[%d] = %q, want %q", i, cb.events[i], want[i])
+		}
+	}
+}
+
+func TestClampGoMemoryLimitMB(t *testing.T) {
+	if got := clampGoMemoryLimitMB(0); got != 96 {
+		t.Fatalf("0 -> %d, want 96", got)
+	}
+	if got := clampGoMemoryLimitMB(64); got != 96 {
+		t.Fatalf("64 -> %d, want 96", got)
+	}
+	if got := clampGoMemoryLimitMB(160); got != 160 {
+		t.Fatalf("160 -> %d, want 160", got)
+	}
+	if got := clampGoMemoryLimitMB(512); got != 256 {
+		t.Fatalf("512 -> %d, want 256", got)
 	}
 }
 

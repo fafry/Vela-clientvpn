@@ -14,18 +14,32 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.IOException
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
+import java.util.zip.InflaterInputStream
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+
+@Serializable
+data class RuleSetMetadata(
+    val sha256: String,
+    val source: String,
+    val sizeBytes: Long,
+    val updatedAtMs: Long,
+)
 
 /**
  * Manages local `.srs` rule-set files for offline/fast sing-box startup and presets.
@@ -55,7 +69,8 @@ class RuleSetManager @Inject constructor(
         cacheDir.listFiles { f -> f.isFile && f.name.endsWith(".srs") }?.toList().orEmpty()
 
     fun importLocalSrs(fileName: String, bytes: ByteArray): Result<File> = runCatching {
-        require(bytes.size >= 128) { "Файл .srs слишком мал (${bytes.size} байт)" }
+        require(bytes.size >= MIN_SRS_BYTES) { "Файл .srs слишком мал (${bytes.size} байт)" }
+        require(isValidSrsBytes(bytes)) { "Файл .srs повреждён или имеет неподдерживаемый формат" }
         val baseName = fileName.trim().substringAfterLast('/').substringAfterLast('\\')
             .replace("..", "")
             .replace(Regex("[^A-Za-z0-9._-]"), "_")
@@ -69,6 +84,7 @@ class RuleSetManager @Inject constructor(
         require(tmp.parentFile == cacheRoot) { "Недопустимый временный путь для файла .srs" }
         tmp.writeBytes(bytes)
         replaceAtomically(tmp, target)
+        writeRuleSetMetadata(target, bytes, source = "local:$cleanName")
         target
     }
 
@@ -93,7 +109,31 @@ class RuleSetManager @Inject constructor(
 
     fun hasLocalCache(tag: String): Boolean {
         val f = runCatching { getLocalFile(tag) }.getOrNull() ?: return false
-        return f.exists() && f.length() > 128L
+        return isValidSrsFile(f)
+    }
+
+    fun readRuleSetMetadata(tag: String): RuleSetMetadata? {
+        val target = runCatching { getLocalFile(tag) }.getOrNull() ?: return null
+        val metaFile = File(target.parentFile, "${target.name}.meta")
+        if (!metaFile.isFile) return null
+        return runCatching {
+            metaJson.decodeFromString(RuleSetMetadata.serializer(), metaFile.readText(Charsets.UTF_8))
+        }.getOrNull()
+    }
+
+    private fun writeRuleSetMetadata(target: File, bytes: ByteArray, source: String) {
+        runCatching {
+            val meta = RuleSetMetadata(
+                sha256 = sha256Hex(bytes),
+                source = source,
+                sizeBytes = bytes.size.toLong(),
+                updatedAtMs = System.currentTimeMillis(),
+            )
+            val metaFile = File(target.parentFile, "${target.name}.meta")
+            val metaTmp = File(target.parentFile, "${target.name}.meta.tmp")
+            metaTmp.writeText(metaJson.encodeToString(meta), Charsets.UTF_8)
+            replaceAtomically(metaTmp, metaFile)
+        }
     }
 
     fun remoteUrlForTag(tag: String): String {
@@ -146,7 +186,7 @@ class RuleSetManager @Inject constructor(
         val cacheRoot = cacheDir.canonicalFile
         val target = File(cacheRoot, "$safeTag.srs").canonicalFile
         if (target.parentFile != cacheRoot) return@withContext false
-        if (target.exists() && target.length() > 128L) {
+        if (isValidSrsFile(target)) {
             return@withContext true
         }
         val url = remoteUrlForTag(safeTag)
@@ -155,13 +195,20 @@ class RuleSetManager @Inject constructor(
             val call = activeClient().newCall(req)
             executeCancellable(call).use { resp ->
                 if (!resp.isSuccessful) return@withContext false
-                val bytes = readBytesLimited(resp) ?: return@withContext false
-                if (bytes.size < 128) return@withContext false
+                val bytes = runCatching {
+                    BoundedHttpReader.readResponseBytesLimited(
+                        response = resp,
+                        maxBytes = MAX_SRS_BYTES.toLong(),
+                        label = safeTag,
+                    )
+                }.getOrNull() ?: return@withContext false
+                if (!isValidSrsBytes(bytes)) return@withContext false
                 val tmp = File(cacheRoot, "$safeTag.srs.tmp").canonicalFile
                 if (tmp.parentFile != cacheRoot) return@withContext false
                 try {
                     tmp.writeBytes(bytes)
                     replaceAtomically(tmp, target)
+                    writeRuleSetMetadata(target, bytes, source = url)
                     true
                 } catch (t: Throwable) {
                     tmp.delete()
@@ -173,26 +220,6 @@ class RuleSetManager @Inject constructor(
         } catch (_: Throwable) {
             false
         }
-    }
-
-    private fun readBytesLimited(
-        resp: okhttp3.Response,
-        maxBytes: Int = MAX_SRS_BYTES,
-    ): ByteArray? {
-        val body = resp.body ?: return null
-        if (body.contentLength() > maxBytes) return null
-        val stream = body.byteStream()
-        val out = java.io.ByteArrayOutputStream()
-        val buf = ByteArray(8192)
-        var total = 0
-        while (true) {
-            val read = stream.read(buf)
-            if (read <= 0) break
-            total += read
-            if (total > maxBytes) return null
-            out.write(buf, 0, read)
-        }
-        return out.toByteArray()
     }
 
     private fun replaceAtomically(tmp: File, target: File) {
@@ -243,8 +270,69 @@ class RuleSetManager @Inject constructor(
     }
 
     companion object {
+        const val MIN_SRS_BYTES = 128
         private const val MAX_SRS_BYTES = 20 * 1024 * 1024
+        private const val MAX_SRS_DECOMPRESSED_BYTES = 64L * 1024L * 1024L
+        private val SRS_MAGIC = byteArrayOf(0x53, 0x52, 0x53) // "SRS"
         private val SAFE_TAG_REGEX = Regex("^(geosite|geoip)-[a-z0-9._-]+$")
+        private val metaJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+        fun sha256Hex(bytes: ByteArray): String {
+            val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+            val chars = CharArray(digest.size * 2)
+            val hex = "0123456789abcdef"
+            for (i in digest.indices) {
+                val v = digest[i].toInt() and 0xFF
+                chars[i * 2] = hex[v ushr 4]
+                chars[i * 2 + 1] = hex[v and 0x0F]
+            }
+            return String(chars)
+        }
+
+        /**
+         * Validates sing-box binary rule-set (`.srs`) format:
+         *  - magic bytes `SRS` (`0x53, 0x52, 0x53`)
+         *  - version byte in `1..3`
+         *  - valid, complete zlib-compressed payload (bounded against zip bombs)
+         */
+        fun isValidSrsBytes(bytes: ByteArray, minBytes: Int = MIN_SRS_BYTES): Boolean {
+            if (bytes.size < minBytes || bytes.size < 6 || bytes.size > MAX_SRS_BYTES) return false
+            if (bytes[0] != SRS_MAGIC[0] || bytes[1] != SRS_MAGIC[1] || bytes[2] != SRS_MAGIC[2]) {
+                return false
+            }
+            val version = bytes[3].toInt() and 0xFF
+            if (version !in 1..3) return false
+            return runCatching {
+                val inflater = java.util.zip.Inflater(false)
+                try {
+                    InflaterInputStream(
+                        ByteArrayInputStream(bytes, 4, bytes.size - 4),
+                        inflater,
+                    ).use { zis ->
+                        val buf = ByteArray(4096)
+                        var total = 0L
+                        while (true) {
+                            val n = zis.read(buf)
+                            if (n < 0) break
+                            total += n
+                            if (total > MAX_SRS_DECOMPRESSED_BYTES) return false
+                        }
+                        total > 0L && inflater.finished()
+                    }
+                } finally {
+                    inflater.end()
+                }
+            }.getOrDefault(false)
+        }
+
+        fun isValidSrsFile(file: File, minBytes: Int = MIN_SRS_BYTES): Boolean {
+            if (!file.isFile) return false
+            val size = file.length()
+            if (size < minBytes || size > MAX_SRS_BYTES) return false
+            return runCatching {
+                isValidSrsBytes(file.readBytes(), minBytes = minBytes)
+            }.getOrDefault(false)
+        }
 
         fun isValidRuleSetTag(tag: String): Boolean {
             val normalized = tag.trim().lowercase()
@@ -282,7 +370,7 @@ class RuleSetManager @Inject constructor(
             runCatching { validateTag(raw) }.getOrNull()
         }.associateWith { tag ->
             val file = getLocalFile(tag)
-            if (file.exists() && file.length() > 128L) file.absolutePath else remoteUrlForTag(tag)
+            if (isValidSrsFile(file)) file.absolutePath else remoteUrlForTag(tag)
         }
     }
 }

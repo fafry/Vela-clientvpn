@@ -1,7 +1,10 @@
 package com.velavpn.client.core.vpn
 
+import android.app.ActivityManager
+import android.content.Context
 import android.net.VpnService
 import com.velavpn.client.core.connections.ConnectionTracker
+import com.velavpn.client.core.connections.classifyOutboundTag
 import com.velavpn.client.data.prefs.CoreType
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -83,10 +86,10 @@ class VelaTunCoreEngine(
             val (host, port) = parseTargetHostPort(target)
             if (host.isBlank()) return
             val net = network.orEmpty().ifBlank { "tcp" }
-            val (out, _) = normalizeConnectionRouting(outbound)
             val relay = onConnectionEventRelay
             if (relay != null) {
-                runCatching { relay.invoke(net, host, port, out) }
+                val rawOutbound = outbound?.trim().orEmpty().ifBlank { "UNKNOWN" }
+                runCatching { relay.invoke(net, host, port, rawOutbound) }
             } else {
                 val (normOut, rawTag) = normalizeConnectionRouting(outbound)
                 runCatching {
@@ -124,7 +127,10 @@ class VelaTunCoreEngine(
                     assetManager.assetDir
                 }
 
-            core.initRuntime(assetDir.absolutePath, 80)
+            // debug.SetMemoryLimit is process-global and governs the entire Go runtime
+            // in the :xray process (Xray-core + gVisor + sing-tun).
+            val memLimitMb = resolveGoMemoryLimitMb(vpnService)
+            core.initRuntime(assetDir.absolutePath, memLimitMb)
             core.setCallback(platformCallback)
             core.setBlockIpv6(blockIpv6)
             core.start(configJson, tunFd, mtu, tunAddress, stackMode, platformCallback)
@@ -170,7 +176,8 @@ class VelaTunCoreEngine(
             val core = engineOrThrow()
             val assetDir = runCatching { assetManager.ensureGeoAssetsCopied() }
                 .getOrElse { assetManager.assetDir }
-            core.initEnvForDelay(assetDir.absolutePath, 80)
+            val memLimitMb = resolveGoMemoryLimitMb(vpnService)
+            core.initEnvForDelay(assetDir.absolutePath, memLimitMb)
             core.measureDelay(configJson, testUrl, 5000).toLong()
         }.onFailure { err ->
             emitLog("measureDelay warning: ${err::class.java.simpleName}: ${err.message}")
@@ -229,6 +236,39 @@ class VelaTunCoreEngine(
     }
 
     companion object {
+        const val MIN_GO_MEMORY_LIMIT_MB = 96
+        const val MAX_GO_MEMORY_LIMIT_MB = 256
+        private const val GIB = 1024L * 1024L * 1024L
+
+        /**
+         * Computes the soft memory limit (in MiB, bounded to 96..256 MiB) passed to
+         * Go's `debug.SetMemoryLimit`.
+         *
+         * Note: `debug.SetMemoryLimit` applies to the **entire Go runtime** inside the
+         * `:xray` process (Xray-core + gVisor + sing-tun), not just a single connection.
+         */
+        @JvmStatic
+        fun computeGoMemoryLimitMb(memoryClassMb: Int, totalMemBytes: Long): Int {
+            val recommended = when {
+                (totalMemBytes in 1L..(2L * GIB)) || memoryClassMb in 1..128 -> 96
+                (totalMemBytes in 1L..(4L * GIB)) || memoryClassMb in 1..192 -> 128
+                (totalMemBytes in 1L..(6L * GIB)) || memoryClassMb in 1..256 -> 192
+                totalMemBytes > 6L * GIB || memoryClassMb > 256 -> 256
+                else -> 128
+            }
+            return recommended.coerceIn(MIN_GO_MEMORY_LIMIT_MB, MAX_GO_MEMORY_LIMIT_MB)
+        }
+
+        @JvmStatic
+        fun resolveGoMemoryLimitMb(context: Context): Int {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+                ?: return 128
+            val memInfo = ActivityManager.MemoryInfo()
+            runCatching { am.getMemoryInfo(memInfo) }
+            val memClass = runCatching { am.memoryClass }.getOrDefault(0)
+            return computeGoMemoryLimitMb(memClass, memInfo.totalMem)
+        }
+
         @JvmStatic
         fun normalizeConnectionRouting(outbound: String?): Pair<String, String> {
             val trimmed = outbound?.trim().orEmpty()
@@ -240,7 +280,7 @@ class VelaTunCoreEngine(
             ) {
                 "UNKNOWN" to "Inbound: tun-in"
             } else {
-                trimmed to trimmed
+                classifyOutboundTag(trimmed) to trimmed
             }
         }
 

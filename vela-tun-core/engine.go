@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"runtime"
 	"runtime/debug"
 	"strings"
 	"sync"
@@ -134,18 +133,38 @@ func (e *VelaEngine) isRunning() bool {
 	return e.running
 }
 
+// Memory limit bounds (in MiB) applied via debug.SetMemoryLimit to the entire
+// Go runtime inside the :xray process (Xray-core + gVisor + sing-tun).
+const (
+	minGoMemoryLimitMB int32 = 96
+	maxGoMemoryLimitMB int32 = 256
+)
+
+func clampGoMemoryLimitMB(memoryLimitMB int32) int32 {
+	if memoryLimitMB <= 0 {
+		return minGoMemoryLimitMB
+	}
+	if memoryLimitMB < minGoMemoryLimitMB {
+		return minGoMemoryLimitMB
+	}
+	if memoryLimitMB > maxGoMemoryLimitMB {
+		return maxGoMemoryLimitMB
+	}
+	return memoryLimitMB
+}
+
 // InitEnvForDelay configures xray.location.asset, Go GC/memory limits, and global
 // socket protection controllers WITHOUT claiming activeEngine.
+//
+// NOTE: debug.SetMemoryLimit is process-global and governs the entire Go runtime
+// in the :xray process (Xray-core + gVisor + sing-tun), not just this engine.
 func (e *VelaEngine) InitEnvForDelay(assetDir string, memoryLimitMB int32) {
 	if dir := strings.TrimSpace(assetDir); dir != "" {
 		_ = os.Setenv("xray.location.asset", dir)
 		_ = os.Setenv("xray.location.cert", dir)
 	}
 
-	memMB := memoryLimitMB
-	if memMB <= 0 {
-		memMB = 80
-	}
+	memMB := clampGoMemoryLimitMB(memoryLimitMB)
 	debug.SetMemoryLimit(int64(memMB) * 1024 * 1024)
 	debug.SetGCPercent(50)
 
@@ -199,6 +218,18 @@ func (h *xrayLogHandler) Handle(msg commonlog.Message) {
 	if msg == nil {
 		return
 	}
+	// Intercept AccessMessage emitted synchronously at the end of Xray's
+	// routedDispatch (after sniffing and router.PickRoute complete).
+	// Pop once via LoadAndDelete so Live Connections gets the real outbound tag
+	// and sniffed domain with zero per-packet hooks or races.
+	if am, ok := msg.(*commonlog.AccessMessage); ok {
+		if v, loaded := pendingRoutes.LoadAndDelete(am); loaded {
+			if pr, ok := v.(*pendingRoute); ok && pr != nil && pr.engine != nil {
+				target, out := resolveConnEvent(pr.outbound, pr.fallbackTarget, am.Detour)
+				pr.engine.emitConnEvent(pr.network, target, out)
+			}
+		}
+	}
 	text := strings.TrimSpace(msg.String())
 	if text == "" {
 		return
@@ -236,7 +267,13 @@ func (e *VelaEngine) Start(
 	e.lifecycleMu.Lock()
 	defer e.lifecycleMu.Unlock()
 
-	_ = e.stopLocked()
+	if err := e.stopLocked(); err != nil {
+		teardownErr := fmt.Errorf("velatun: teardown before start failed: %w", err)
+		if cb := e.getCallback(); cb != nil {
+			cb.OnLog("error", teardownErr.Error())
+		}
+		return teardownErr
+	}
 
 	if strings.TrimSpace(configJson) == "" {
 		return errors.New("velatun: config json is empty")
@@ -317,27 +354,40 @@ func (e *VelaEngine) stopLocked() error {
 	}
 
 	var errs []error
+	logCloseErr := func(err error) {
+		if cb := e.getCallback(); cb != nil {
+			cb.OnLog("error", "velatun: "+err.Error())
+		}
+	}
 	if stack != nil {
 		if err := stack.Close(); err != nil {
-			errs = append(errs, fmt.Errorf("close tun stack: %w", err))
+			wrapped := fmt.Errorf("close tun stack: %w", err)
+			errs = append(errs, wrapped)
+			logCloseErr(wrapped)
 		}
 	}
 	if native != nil {
 		if err := native.Close(); err != nil {
-			errs = append(errs, fmt.Errorf("close native tun: %w", err))
+			wrapped := fmt.Errorf("close native tun: %w", err)
+			errs = append(errs, wrapped)
+			logCloseErr(wrapped)
 		}
 	}
 	if inst != nil {
 		if err := inst.Close(); err != nil {
-			errs = append(errs, fmt.Errorf("close xray instance: %w", err))
+			wrapped := fmt.Errorf("close xray instance: %w", err)
+			errs = append(errs, wrapped)
+			logCloseErr(wrapped)
 		}
 	}
 
 	// A stopped engine must not stay the active one for global controllers.
 	activeEngine.CompareAndSwap(e, nil)
 
-	runtime.GC()
-	debug.FreeOSMemory()
+	// Intentionally avoid unconditional runtime.GC() + debug.FreeOSMemory() on
+	// every Stop(): forcing stop-the-world GC and madvise(MADV_DONTNEED) creates
+	// noticeable latency spikes during fast node switches. The process-wide
+	// debug.SetMemoryLimit configured in InitEnvForDelay handles soft reclamation.
 
 	return errors.Join(errs...)
 }

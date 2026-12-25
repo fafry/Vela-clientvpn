@@ -7,6 +7,9 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+# Pinned golang.org/x/mobile version matching vela-tun-core/go.mod for reproducible gobind/gomobile builds.
+$GomobileVersion = "v0.0.0-20261202152028-1141fba19917"
+
 $GoModDir = Join-Path $ProjectRoot "vela-tun-core"
 if ([string]::IsNullOrWhiteSpace($OutputAar)) {
     $OutputAar = Join-Path $ProjectRoot "app\libs\vela-tun.aar"
@@ -68,12 +71,12 @@ if (-not $androidJar) {
     throw "android.jar not found under $($env:ANDROID_HOME)\platforms."
 }
 
-# 4. Ensure gomobile / gobind are installed
+# 4. Ensure gomobile / gobind are installed at the pinned version
 if (-not (Test-Path (Join-Path $userGoBin "gomobile.exe")) -or -not (Test-Path (Join-Path $userGoBin "gobind.exe"))) {
-    Write-Host "[vela-tun] Installing gomobile & gobind..." -ForegroundColor Yellow
-    & go install golang.org/x/mobile/cmd/gomobile@latest
+    Write-Host "[vela-tun] Installing gomobile & gobind@$GomobileVersion..." -ForegroundColor Yellow
+    & go install "golang.org/x/mobile/cmd/gomobile@$GomobileVersion"
     if ($LASTEXITCODE -ne 0) { throw "go install gomobile failed" }
-    & go install golang.org/x/mobile/cmd/gobind@latest
+    & go install "golang.org/x/mobile/cmd/gobind@$GomobileVersion"
     if ($LASTEXITCODE -ne 0) { throw "go install gobind failed" }
 }
 

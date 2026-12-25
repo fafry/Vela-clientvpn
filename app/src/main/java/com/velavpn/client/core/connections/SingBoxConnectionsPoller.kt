@@ -1,5 +1,6 @@
 package com.velavpn.client.core.connections
 
+import com.velavpn.client.core.vpn.BoundedHttpReader
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -55,7 +56,11 @@ class SingBoxConnectionsPoller @Inject constructor(
                 .build()
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return
-                val body = resp.body?.string() ?: return
+                val body = BoundedHttpReader.readResponseTextLimited(
+                    response = resp,
+                    maxBytes = BoundedHttpReader.CLASH_API_MAX_BYTES,
+                    label = "clash-api/connections",
+                )
                 val parsed = ClashConnectionsParser.parseConnectionsWithIds(body)
                 val activeIds = HashSet<String>(parsed.size)
                 for ((id, event) in parsed) {

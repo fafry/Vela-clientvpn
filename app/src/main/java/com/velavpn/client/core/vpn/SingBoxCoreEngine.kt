@@ -201,15 +201,29 @@ class SingBoxCoreEngine(
         }
         try {
             if (conn.responseCode !in 200..299) return@runCatching null
-            val body = conn.inputStream.bufferedReader().use { it.readText() }
-            val obj = Json.parseToJsonElement(body).jsonObject
-            val up = obj["uploadTotal"]?.jsonPrimitive?.longOrNull ?: return@runCatching null
-            val down = obj["downloadTotal"]?.jsonPrimitive?.longOrNull ?: return@runCatching null
-            up.coerceAtLeast(0L) to down.coerceAtLeast(0L)
+            readClashApiTotals(conn)
         } finally {
             conn.disconnect()
         }
     }.getOrNull()
+
+    companion object {
+        internal fun readClashApiTotals(connection: HttpURLConnection): Pair<Long, Long>? {
+            val body = BoundedHttpReader.readHttpUrlConnectionTextLimited(
+                connection = connection,
+                maxBytes = BoundedHttpReader.CLASH_API_MAX_BYTES,
+                label = "clash-api/connections",
+            )
+            return parseClashApiTotals(body)
+        }
+
+        internal fun parseClashApiTotals(body: String): Pair<Long, Long>? = runCatching {
+            val obj = Json.parseToJsonElement(body).jsonObject
+            val up = obj["uploadTotal"]?.jsonPrimitive?.longOrNull ?: return@runCatching null
+            val down = obj["downloadTotal"]?.jsonPrimitive?.longOrNull ?: return@runCatching null
+            up.coerceAtLeast(0L) to down.coerceAtLeast(0L)
+        }.getOrNull()
+    }
 
     private fun startTrafficPolling() {
         statsJob?.cancel()

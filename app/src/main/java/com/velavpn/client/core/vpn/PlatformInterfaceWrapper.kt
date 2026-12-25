@@ -319,6 +319,16 @@ class PlatformInterfaceWrapper(
         runCatching { listener.updateDefaultInterface(ifaceName, index, isExpensive, false) }
     }
 
+    /**
+     * Intentionally returns an empty iterator.
+     *
+     * sing-box uses `getInterfaces()` for `auto_detect_interface` enumeration and
+     * interface-bound outbound rules (`bind_interface`). Vela delegates default
+     * physical interface tracking to [startDefaultInterfaceMonitor] using
+     * `ConnectivityManager.registerDefaultNetworkCallback`, which handles Wi-Fi/LTE
+     * handoffs without exposing the full device interface inventory or relying on
+     * `NetworkInterface.getNetworkInterfaces()` inside the VPN service.
+     */
     override fun getInterfaces(): NetworkInterfaceIterator {
         return object : NetworkInterfaceIterator {
             override fun hasNext(): Boolean = false
@@ -332,12 +342,40 @@ class PlatformInterfaceWrapper(
 
     override fun includeAllNetworks(): Boolean = false
 
+    /**
+     * No-op by design.
+     *
+     * sing-box calls `clearDNSCache()` on network transitions or reload to flush
+     * platform-level DNS caches. Android does not provide a public API for an app
+     * to flush `netd`'s system DNS cache, and `java.net.InetAddress`'s internal
+     * cache must not be accessed via non-SDK reflection on Android 9+. sing-box
+     * flushes its own internal resolver cache on `commandServer.resetNetwork()`.
+     */
     override fun clearDNSCache() = Unit
 
+    /**
+     * Intentionally returns `null`.
+     *
+     * sing-box uses `readWIFIState()` solely for `wifi_ssid` / `wifi_bssid` routing
+     * rules. Reading SSID/BSSID on Android 8.1+ requires `ACCESS_FINE_LOCATION`
+     * (and location services enabled), which Vela deliberately does not request.
+     * If SSID-based routing is added later, request location permission first and
+     * query `WifiManager` / `ConnectivityManager.NetworkCapabilities.transportInfo`.
+     */
     override fun readWIFIState(): WIFIState? = null
 
     override fun localDNSTransport(): LocalDNSTransport? = null
 
+    /**
+     * Intentionally returns an empty iterator.
+     *
+     * sing-box uses `systemCertificates()` to supplement embedded root CAs with
+     * user-installed/OEM certificates from `AndroidCAStore` (for example, corporate
+     * TLS proxies). Vela relies on standard bundled Mozilla/Go root certificates so
+     * untrusted user-installed CAs cannot silently intercept VPN control traffic.
+     * Populate from `KeyStore.getInstance("AndroidCAStore")` only if an explicit
+     * user toggle for system trust is introduced.
+     */
     override fun systemCertificates(): StringIterator {
         return object : StringIterator {
             override fun len(): Int = 0

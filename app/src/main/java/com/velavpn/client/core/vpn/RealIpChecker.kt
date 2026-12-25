@@ -310,26 +310,22 @@ class RealIpChecker @Inject constructor(
 
             override fun onResponse(call: Call, response: Response) {
                 response.use { r ->
-                    val body = r.body?.let { rb ->
-                        val maxBytes = 256 * 1024
-                        val stream = rb.byteStream()
-                        val out = java.io.ByteArrayOutputStream()
-                        val buf = ByteArray(4096)
-                        var total = 0
-                        while (true) {
-                            val read = stream.read(buf)
-                            if (read <= 0) break
-                            total += read
-                            if (total > maxBytes) {
-                                cont.resumeWithException(IOException("Response exceeded 256KB for $url"))
-                                return@use
-                            }
-                            out.write(buf, 0, read)
-                        }
-                        out.toString(Charsets.UTF_8.name())
+                    val body = try {
+                        BoundedHttpReader.readResponseTextLimited(
+                            response = r,
+                            maxBytes = BoundedHttpReader.REAL_IP_MAX_BYTES,
+                            label = url,
+                        )
+                    } catch (e: ResponseTooLargeException) {
+                        call.cancel()
+                        if (!cont.isCancelled) cont.resumeWithException(e)
+                        return
+                    } catch (e: IOException) {
+                        if (!cont.isCancelled) cont.resumeWithException(e)
+                        return
                     }
                     if (cont.isCancelled) return
-                    if (!r.isSuccessful || body.isNullOrBlank()) {
+                    if (!r.isSuccessful || body.isBlank()) {
                         cont.resumeWithException(IOException("HTTP ${r.code} for $url"))
                         return
                     }
