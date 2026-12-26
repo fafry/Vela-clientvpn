@@ -122,6 +122,7 @@ data class VelaBackupDto(
     val bypassCountryCode: String = "ru",
     val geoSource: String = "RUNETFREEDOM",
     val updateViaVpnEnabled: Boolean = true,
+    val showTechnicalDetails: Boolean = false,
 )
 
 enum class BackupRestoreMode { MERGE, REPLACE }

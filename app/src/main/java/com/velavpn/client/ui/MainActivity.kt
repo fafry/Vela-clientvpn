@@ -676,7 +676,7 @@ private fun VelaRootScreen(
             containerColor = VelaSurface,
             titleContentColor = VelaText,
             textContentColor = VelaText,
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(24.dp),
             title = {
                 Text(
                     text = "Ошибка расшифровки настроек",
@@ -754,7 +754,7 @@ private fun VelaRootScreen(
             containerColor = VelaSurface,
             titleContentColor = VelaText,
             textContentColor = VelaText,
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(24.dp),
             title = {
                 Text(
                     text = "Подтвердить импорт",

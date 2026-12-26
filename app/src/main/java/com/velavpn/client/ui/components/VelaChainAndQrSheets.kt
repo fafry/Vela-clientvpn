@@ -9,6 +9,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -20,10 +21,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
@@ -31,13 +32,11 @@ import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -63,27 +62,18 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
 import com.velavpn.client.core.subscription.NodeSharePayload
 import com.velavpn.client.core.subscription.QrCodeCodec
+import com.velavpn.client.core.subscription.WireGuardConfCodec
 import com.velavpn.client.core.subscription.resolveSharePayload
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import com.velavpn.client.data.db.ProxyChainEntity
 import com.velavpn.client.data.db.ServerNodeEntity
-import com.velavpn.client.ui.theme.VelaAmber
-import com.velavpn.client.ui.theme.VelaBg
-import com.velavpn.client.ui.theme.VelaBorder
-import com.velavpn.client.ui.theme.VelaEmerald
-import com.velavpn.client.ui.theme.VelaLime
-import com.velavpn.client.ui.theme.VelaMuted
-import com.velavpn.client.ui.theme.VelaRed
-import com.velavpn.client.ui.theme.VelaSurface
-import com.velavpn.client.ui.theme.VelaSurfaceHigh
-import com.velavpn.client.ui.theme.VelaText
+import com.velavpn.client.ui.theme.VelaColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 // ---------------------------------------------------------------------------
 // 1. Auto-select picker
 // ---------------------------------------------------------------------------
 
-@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun AutoSelectPickerCard(
     selected: Boolean,
@@ -92,58 +82,67 @@ fun AutoSelectPickerCard(
 ) {
     val haptics = LocalHapticFeedback.current
 
-    VelaCard(
-        cornerRadius = 18.dp,
-        containerColor = if (selected) VelaEmerald.copy(alpha = 0.14f) else VelaSurfaceHigh,
-        borderColor = if (selected) VelaEmerald else VelaBorder,
+    VelaGroupedCard(
+        modifier = Modifier.fillMaxWidth(),
+        cornerRadius = 24.dp,
+        borderColor = if (selected) VelaColors.AccentEmerald.copy(alpha = 0.55f) else VelaColors.BorderSubtle,
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
         onClick = {
-            haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
             onClick()
         },
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(
+                        if (selected) VelaColors.AccentEmeraldContainer else VelaColors.SurfaceElevated,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Bolt,
+                    contentDescription = null,
+                    tint = VelaColors.AccentEmerald,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            Spacer(Modifier.width(12.dp))
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 Text(
-                    text = "⚡ Автовыбор (лучший пинг)",
-                    color = if (selected) VelaEmerald else VelaText,
+                    text = "Автовыбор",
+                    color = VelaColors.TextPrimary,
                     fontWeight = FontWeight.SemiBold,
-                    fontSize = 14.sp,
+                    fontSize = 15.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = nodeSummary ?: "Подбор самого быстрого рабочего сервера",
-                    color = VelaMuted,
+                    text = if (selected && !nodeSummary.isNullOrBlank()) {
+                        "Сервер с лучшим пингом · ${ServerDisplayFormatter.stripLeadingFlagEmoji(nodeSummary)}"
+                    } else {
+                        "Сервер с лучшим пингом"
+                    },
+                    color = if (selected) VelaColors.AccentEmerald else VelaColors.TextSecondary,
                     fontSize = 12.sp,
-                    maxLines = 2,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
 
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(12.dp))
 
-            Switch(
+            VelaSwitch(
                 checked = selected,
-                onCheckedChange = {
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onClick()
-                },
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = Color(0xFF062013),
-                    checkedTrackColor = VelaEmerald,
-                    checkedBorderColor = VelaEmerald,
-                    uncheckedThumbColor = VelaMuted,
-                    uncheckedTrackColor = VelaSurface,
-                    uncheckedBorderColor = VelaBorder,
-                ),
+                onCheckedChange = { onClick() },
             )
         }
     }
@@ -153,7 +152,7 @@ fun AutoSelectPickerCard(
 // 2. Chain creator dialog
 // ---------------------------------------------------------------------------
 
-@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChainCreatorDialog(
     nodes: List<ServerNodeEntity>,
@@ -169,13 +168,12 @@ fun ChainCreatorDialog(
     var name by remember { mutableStateOf("") }
     var nameEdited by remember { mutableStateOf(false) }
 
-    // Keep the auto-generated name in sync until the user edits it manually.
     LaunchedEffect(entryNode?.id, exitNode?.id) {
         if (!nameEdited) {
             val entry = entryNode
             val exit = exitNode
             name = if (entry != null && exit != null) {
-                "${ServerDisplayFormatter.formatNodeWithFlag(entry.flagEmoji, entry.name).take(20)} → ${ServerDisplayFormatter.formatNodeWithFlag(exit.flagEmoji, exit.name).take(20)}"
+                "${ServerDisplayFormatter.stripLeadingFlagEmoji(entry.name).take(18)} → ${ServerDisplayFormatter.stripLeadingFlagEmoji(exit.name).take(18)}"
             } else {
                 ""
             }
@@ -183,87 +181,79 @@ fun ChainCreatorDialog(
     }
 
     val valid = entryNode != null && exitNode != null
-    val entry = entryNode
-    val exit = exitNode
 
     AlertDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
-        containerColor = VelaSurface,
-        titleContentColor = VelaText,
-        textContentColor = VelaText,
-        shape = RoundedCornerShape(22.dp),
+        modifier = Modifier.padding(horizontal = 20.dp),
+        containerColor = VelaColors.SurfaceCard,
+        titleContentColor = VelaColors.TextPrimary,
+        textContentColor = VelaColors.TextPrimary,
+        shape = RoundedCornerShape(24.dp),
         confirmButton = {
-            Button(
+            TextButton(
+                enabled = valid,
                 onClick = {
                     val e = entryNode
                     val x = exitNode
                     if (e != null && x != null) {
-                        val finalName = name.trim()
-                            .ifEmpty {
-                                "${ServerDisplayFormatter.formatNodeWithFlag(e.flagEmoji, e.name)} → ${ServerDisplayFormatter.formatNodeWithFlag(x.flagEmoji, x.name)}"
-                            }
+                        val finalName = name.trim().ifEmpty {
+                            "${ServerDisplayFormatter.stripLeadingFlagEmoji(e.name)} → ${ServerDisplayFormatter.stripLeadingFlagEmoji(x.name)}"
+                        }
                         onCreateChain(finalName, e.id, x.id)
                         onDismiss()
                     }
                 },
-                enabled = valid,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = VelaEmerald,
-                    contentColor = Color(0xFF062014),
-                    disabledContainerColor = VelaEmerald.copy(alpha = 0.25f),
-                    disabledContentColor = Color(0xFF062014).copy(alpha = 0.5f),
-                ),
-                shape = RoundedCornerShape(14.dp),
             ) {
-                Text("Создать цепочку", fontWeight = FontWeight.SemiBold)
+                Text(
+                    text = "Создать цепочку",
+                    color = if (valid) VelaColors.AccentEmerald else VelaColors.TextSecondary,
+                    fontWeight = FontWeight.SemiBold,
+                )
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Отмена", color = VelaMuted)
+                Text("Отмена", color = VelaColors.TextSecondary)
             }
         },
         title = { Text("Новая цепочка", fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                // 1. Entry node
                 VelaNodePicker(
                     label = "1. Входной сервер (мост)",
                     nodes = nodes,
-                    selectedNode = entry,
+                    selectedNode = entryNode,
                     expanded = entryExpanded,
                     onExpandedChange = { entryExpanded = it },
                     onNodeSelected = { entryNode = it },
                 )
 
-                // 2. Exit node
                 VelaNodePicker(
                     label = "2. Выходной сервер (локация)",
                     nodes = nodes,
-                    selectedNode = exit,
+                    selectedNode = exitNode,
                     expanded = exitExpanded,
                     onExpandedChange = { exitExpanded = it },
                     onNodeSelected = { exitNode = it },
                 )
 
-                // Name
                 OutlinedTextField(
                     value = name,
                     onValueChange = {
                         nameEdited = true
                         name = it
                     },
-                    label = { Text("Название цепочки", color = VelaMuted, fontSize = 12.sp) },
+                    label = { Text("Название цепочки", color = VelaColors.TextSecondary, fontSize = 12.sp) },
                     singleLine = true,
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = VelaText),
-                    shape = RoundedCornerShape(14.dp),
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = VelaColors.TextPrimary),
+                    shape = RoundedCornerShape(16.dp),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = VelaEmerald,
-                        unfocusedBorderColor = VelaBorder,
-                        focusedContainerColor = VelaSurfaceHigh,
-                        unfocusedContainerColor = VelaSurfaceHigh,
-                        cursorColor = VelaEmerald,
+                        focusedBorderColor = VelaColors.AccentEmerald,
+                        unfocusedBorderColor = VelaColors.BorderSubtle,
+                        focusedContainerColor = VelaColors.SurfaceElevated,
+                        unfocusedContainerColor = VelaColors.SurfaceElevated,
+                        cursorColor = VelaColors.AccentEmerald,
                     ),
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -271,7 +261,7 @@ fun ChainCreatorDialog(
                 if (!valid) {
                     Text(
                         text = "Выберите входной и выходной сервер",
-                        color = VelaAmber,
+                        color = VelaColors.WarningAmber,
                         fontSize = 12.sp,
                     )
                 }
@@ -280,7 +270,7 @@ fun ChainCreatorDialog(
     )
 }
 
-@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun VelaNodePicker(
     label: String,
@@ -295,47 +285,47 @@ private fun VelaNodePicker(
         onExpandedChange = onExpandedChange,
     ) {
         OutlinedTextField(
-            value = selectedNode?.let { ServerDisplayFormatter.formatNodeWithFlag(it.flagEmoji, it.name) } ?: "",
-            onValueChange = { },
+            value = selectedNode?.let { ServerDisplayFormatter.stripLeadingFlagEmoji(it.name) } ?: "",
+            onValueChange = {},
             readOnly = true,
-            label = { Text(label, color = VelaMuted, fontSize = 12.sp) },
+            label = { Text(label, color = VelaColors.TextSecondary, fontSize = 12.sp) },
             singleLine = true,
-            textStyle = MaterialTheme.typography.bodyMedium.copy(color = VelaText),
-            shape = RoundedCornerShape(14.dp),
+            textStyle = MaterialTheme.typography.bodyMedium.copy(color = VelaColors.TextPrimary),
+            shape = RoundedCornerShape(16.dp),
             colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = VelaEmerald,
-                unfocusedBorderColor = VelaBorder,
-                focusedContainerColor = VelaSurfaceHigh,
-                unfocusedContainerColor = VelaSurfaceHigh,
+                focusedBorderColor = VelaColors.AccentEmerald,
+                unfocusedBorderColor = VelaColors.BorderSubtle,
+                focusedContainerColor = VelaColors.SurfaceElevated,
+                unfocusedContainerColor = VelaColors.SurfaceElevated,
             ),
             trailingIcon = {
                 ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded)
             },
             modifier = Modifier
-                .menuAnchor(androidx.compose.material3.MenuAnchorType.PrimaryNotEditable, enabled = true)
+                .menuAnchor(MenuAnchorType.PrimaryNotEditable, enabled = true)
                 .fillMaxWidth(),
         )
 
         ExposedDropdownMenu(
             expanded = expanded,
             onDismissRequest = { onExpandedChange(false) },
-            containerColor = VelaSurfaceHigh,
+            containerColor = VelaColors.SurfaceElevated,
         ) {
             if (nodes.isEmpty()) {
                 DropdownMenuItem(
-                    text = { Text("Нет доступных серверов", color = VelaMuted) },
+                    text = { Text("Нет доступных серверов", color = VelaColors.TextSecondary) },
                     onClick = { onExpandedChange(false) },
                 )
             } else {
                 nodes.forEach { node ->
                     DropdownMenuItem(
                         text = {
-                        Text(
-                            text = ServerDisplayFormatter.formatNodeWithFlag(node.flagEmoji, node.name),
-                            color = if (node.id == selectedNode?.id) VelaEmerald else VelaText,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                            Text(
+                                text = "${node.countryCode.uppercase().take(2)} · ${ServerDisplayFormatter.stripLeadingFlagEmoji(node.name)}",
+                                color = if (node.id == selectedNode?.id) VelaColors.AccentEmerald else VelaColors.TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         },
                         onClick = {
                             onNodeSelected(node)
@@ -364,64 +354,42 @@ fun ProxyChainsListSection(
     val haptics = LocalHapticFeedback.current
     val nodesById = remember(allNodes) { allNodes.associateBy { it.id } }
 
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        OutlinedButton(
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        VelaPrimaryPillButton(
+            text = "Создать цепочку",
+            leadingIcon = Icons.Rounded.Add,
             onClick = {
-                haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onOpenCreateDialog()
             },
-            shape = RoundedCornerShape(50),
-            colors = ButtonDefaults.outlinedButtonColors(
-                contentColor = VelaEmerald,
-            ),
-            border = androidx.compose.foundation.BorderStroke(1.2.dp, VelaEmerald),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text(
-                text = "+ Создать цепочку",
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 14.sp,
-            )
-        }
+        )
 
         if (chains.isEmpty()) {
-            VelaCard(
-                cornerRadius = 18.dp,
-                containerColor = VelaSurfaceHigh,
-                borderColor = VelaBorder,
+            VelaGroupedCard(
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(vertical = 22.dp, horizontal = 16.dp),
             ) {
                 Text(
                     text = "Сохранённых цепочек пока нет",
-                    color = VelaMuted,
-                    fontSize = 13.sp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 18.dp),
+                    color = VelaColors.TextSecondary,
+                    fontSize = 14.sp,
+                    modifier = Modifier.fillMaxWidth(),
                     textAlign = TextAlign.Center,
                 )
             }
         } else {
-            VelaCard(
-                cornerRadius = 18.dp,
-                containerColor = VelaSurfaceHigh,
-                borderColor = VelaBorder,
-            ) {
-                Column {
-                    chains.forEachIndexed { index, chain ->
-                        ChainRow(
-                            chain = chain,
-                            entry = nodesById[chain.entryNodeId],
-                            exit = nodesById[chain.exitNodeId],
-                            isActive = chain.id == activeChainId,
-                            onSelect = {
-                                haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
-                                onSelectChain(chain.id)
-                            },
-                            onDelete = { onDeleteChain(chain) },
-                        )
-                        if (index != chains.lastIndex) {
-                            VelaDivider(modifier = Modifier.padding(horizontal = 14.dp))
-                        }
+            VelaGroupedCard(modifier = Modifier.fillMaxWidth()) {
+                chains.forEachIndexed { index, chain ->
+                    ChainRow(
+                        chain = chain,
+                        entry = nodesById[chain.entryNodeId],
+                        exit = nodesById[chain.exitNodeId],
+                        isActive = chain.id == activeChainId,
+                        onSelect = { onSelectChain(chain.id) },
+                        onDelete = { onDeleteChain(chain) },
+                    )
+                    if (index != chains.lastIndex) {
+                        VelaGroupedDivider()
                     }
                 }
             }
@@ -440,7 +408,7 @@ private fun ChainRow(
 ) {
     val missing = entry == null || exit == null
     val bgColor by animateColorAsState(
-        targetValue = if (isActive) VelaEmerald.copy(alpha = 0.14f) else Color.Transparent,
+        targetValue = if (isActive) VelaColors.AccentEmeraldContainer.copy(alpha = 0.55f) else Color.Transparent,
         label = "chainRowBg",
     )
 
@@ -448,56 +416,38 @@ private fun ChainRow(
         modifier = Modifier
             .fillMaxWidth()
             .background(bgColor)
-            .then(if (!missing) Modifier.clickable(enabled = true, onClick = onSelect) else Modifier)
-            .padding(start = 14.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+            .then(if (!missing) Modifier.clickable(onClick = onSelect) else Modifier)
+            .padding(start = 16.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        VelaCountryBadge(
+            code = exit?.countryCode ?: "XX",
+            size = 38.dp,
+            textColor = if (isActive) VelaColors.AccentEmerald else VelaColors.TextPrimary,
+        )
+        Spacer(Modifier.width(12.dp))
         Column(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
+            Text(
+                text = chain.name,
+                color = VelaColors.TextPrimary,
+                fontSize = 15.sp,
+                fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
             if (missing) {
                 Text(
-                    text = chain.name,
-                    color = VelaText,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    text = "Узел недоступен",
+                    color = VelaColors.DangerCoral,
+                    fontSize = 12.sp,
                 )
-                Spacer(Modifier.height(4.dp))
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(VelaRed.copy(alpha = 0.18f))
-                        .padding(horizontal = 8.dp, vertical = 3.dp),
-                ) {
-                    Text(
-                        text = "Узел недоступен",
-                        color = VelaRed,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
             } else {
-                val e = requireNotNull(entry)
-                val x = requireNotNull(exit)
-                val titleText = if (chain.name.contains("→")) {
-                    chain.name
-                } else {
-                    "${e.flagEmoji} → ${x.flagEmoji} ${ServerDisplayFormatter.stripLeadingFlagEmoji(chain.name)}"
-                }
                 Text(
-                    text = titleText,
-                    color = if (isActive) VelaEmerald else VelaText,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = "${e.name} → ${x.name}",
-                    color = VelaMuted,
+                    text = if (isActive) "Выбран · ${entry!!.countryCode} → ${exit!!.countryCode}" else "${entry!!.name} → ${exit!!.name}",
+                    color = if (isActive) VelaColors.AccentEmerald else VelaColors.TextSecondary,
                     fontSize = 12.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -510,19 +460,17 @@ private fun ChainRow(
                 modifier = Modifier
                     .size(8.dp)
                     .clip(CircleShape)
-                    .background(VelaLime),
+                    .background(VelaColors.AccentEmerald),
             )
-            Spacer(Modifier.width(6.dp))
+            Spacer(Modifier.width(4.dp))
         }
 
-        IconButton(
-            onClick = onDelete,
-            enabled = true,
-        ) {
+        IconButton(onClick = onDelete) {
             Icon(
                 imageVector = Icons.Rounded.DeleteOutline,
                 contentDescription = "Удалить цепочку",
-                tint = VelaMuted,
+                tint = VelaColors.DangerCoral,
+                modifier = Modifier.size(20.dp),
             )
         }
     }
@@ -532,14 +480,13 @@ private fun ChainRow(
 // 4. Node QR bottom sheet
 // ---------------------------------------------------------------------------
 
-@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NodeQrBottomSheet(
     node: ServerNodeEntity,
     onDismiss: () -> Unit,
     onCopyUri: (String) -> Unit,
 ) {
-    val haptics = LocalHapticFeedback.current
     val payload = remember(node.id) { resolveSharePayload(node) }
 
     var bitmap by remember(node.id) { mutableStateOf<ImageBitmap?>(null) }
@@ -562,17 +509,17 @@ fun NodeQrBottomSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = VelaSurface,
-        contentColor = VelaText,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        containerColor = VelaColors.SurfaceCard,
+        contentColor = VelaColors.TextPrimary,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = {
             Box(
                 modifier = Modifier
-                    .padding(vertical = 8.dp)
+                    .padding(vertical = 10.dp)
                     .width(40.dp)
                     .height(4.dp)
                     .clip(RoundedCornerShape(50))
-                    .background(VelaBorder)
+                    .background(VelaColors.BorderSubtle),
             )
         },
     ) {
@@ -586,14 +533,14 @@ fun NodeQrBottomSheet(
         ) {
             Text(
                 text = "QR-код подключения",
-                color = VelaText,
-                fontSize = 18.sp,
+                color = VelaColors.TextPrimary,
+                fontSize = 20.sp,
                 fontWeight = FontWeight.Bold,
             )
             Text(
-                text = ServerDisplayFormatter.formatNodeWithFlag(node.flagEmoji, node.name),
-                color = VelaMuted,
-                fontSize = 13.sp,
+                text = ServerDisplayFormatter.stripLeadingFlagEmoji(node.name),
+                color = VelaColors.TextSecondary,
+                fontSize = 14.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -606,7 +553,7 @@ fun NodeQrBottomSheet(
                     ) {
                         Surface(
                             color = Color.White,
-                            shape = RoundedCornerShape(16.dp),
+                            shape = RoundedCornerShape(20.dp),
                         ) {
                             Column(
                                 modifier = Modifier.padding(16.dp),
@@ -635,8 +582,7 @@ fun NodeQrBottomSheet(
                                     }
                                 } else {
                                     Box(
-                                        modifier = Modifier
-                                            .size(230.dp),
+                                        modifier = Modifier.size(230.dp),
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         Text(
@@ -654,26 +600,26 @@ fun NodeQrBottomSheet(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(VelaAmber.copy(alpha = 0.14f))
-                                .border(1.dp, VelaAmber.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(VelaColors.WarningAmber.copy(alpha = 0.12f))
+                                .border(1.dp, VelaColors.WarningAmber.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
                         ) {
                             Text(
-                                text = "⚠️ ${com.velavpn.client.core.subscription.WireGuardConfCodec.PRIVATE_KEY_WARNING}",
-                                color = VelaAmber,
-                                fontSize = 11.sp,
+                                text = WireGuardConfCodec.PRIVATE_KEY_WARNING,
+                                color = VelaColors.WarningAmber,
+                                fontSize = 12.sp,
                             )
                         }
                     }
 
                     Text(
                         text = if (p.isWireGuardConf) {
-                            "Стандартный конфиг WireGuard/AmneziaWG (.conf)"
+                            "Стандартный конфиг WireGuard / AmneziaWG (.conf)"
                         } else {
                             p.uri
                         },
-                        color = VelaMuted,
+                        color = VelaColors.TextSecondary,
                         fontSize = 11.sp,
                         fontFamily = if (p.isWireGuardConf) FontFamily.Default else FontFamily.Monospace,
                         maxLines = 2,
@@ -681,23 +627,10 @@ fun NodeQrBottomSheet(
                         modifier = Modifier.fillMaxWidth(),
                     )
 
-                    Button(
-                        onClick = {
-                            haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
-                            onCopyUri(p.uri)
-                        },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = VelaEmerald,
-                            contentColor = Color(0xFF062014),
-                        ),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            if (p.isWireGuardConf) "Копировать .conf" else "Копировать ссылку",
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
+                    VelaPrimaryPillButton(
+                        text = if (p.isWireGuardConf) "Копировать .conf" else "Копировать ссылку",
+                        onClick = { onCopyUri(p.uri) },
+                    )
                 }
 
                 is NodeSharePayload.TooLarge -> {
@@ -705,39 +638,29 @@ fun NodeQrBottomSheet(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(16.dp))
-                            .background(VelaAmber.copy(alpha = 0.14f))
-                            .border(1.dp, VelaAmber.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
+                            .background(VelaColors.WarningAmber.copy(alpha = 0.12f))
+                            .border(1.dp, VelaColors.WarningAmber.copy(alpha = 0.4f), RoundedCornerShape(16.dp))
                             .padding(14.dp),
                     ) {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
-                                text = "⚠️ Данные слишком большие для QR",
-                                color = VelaAmber,
+                                text = "Данные слишком большие для QR",
+                                color = VelaColors.WarningAmber,
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 14.sp,
                             )
                             Text(
                                 text = p.reason,
-                                color = VelaMuted,
+                                color = VelaColors.TextSecondary,
                                 fontSize = 12.sp,
                             )
                         }
                     }
 
-                    Button(
-                        onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onCopyUri(p.rawText)
-                        },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = VelaEmerald,
-                            contentColor = Color(0xFF06180E),
-                        ),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("Скопировать конфигурацию", fontWeight = FontWeight.SemiBold)
-                    }
+                    VelaPrimaryPillButton(
+                        text = "Скопировать конфигурацию",
+                        onClick = { onCopyUri(p.rawText) },
+                    )
                 }
             }
         }

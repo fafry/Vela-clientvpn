@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -86,6 +87,9 @@ import com.velavpn.client.ui.components.SettingsSwitchRow
 import com.velavpn.client.ui.components.VELA_TNUM
 import com.velavpn.client.ui.components.VelaCard
 import com.velavpn.client.ui.components.VelaDivider
+import com.velavpn.client.ui.components.VelaOledBackground
+import com.velavpn.client.ui.components.VelaPrimaryPillButton
+import com.velavpn.client.ui.components.VelaScreenHeader
 import com.velavpn.client.ui.theme.VelaAmber
 import com.velavpn.client.ui.theme.VelaBg
 import com.velavpn.client.ui.theme.VelaBlue
@@ -139,73 +143,32 @@ fun TunnelSettingsScreen(
     BackHandler(onBack = onBack)
     var draft by remember(initial) { mutableStateOf(initial) }
 
+    VelaOledBackground {
     Scaffold(
-        containerColor = VelaBg,
+        containerColor = Color.Transparent,
         topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        text = "Туннель",
-                        color = VelaText,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Назад",
-                        )
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = VelaBg,
-                    titleContentColor = VelaText,
-                    navigationIconContentColor = VelaText,
-                    actionIconContentColor = VelaEmerald,
-                ),
+            VelaScreenHeader(
+                title = "Туннель",
+                onBack = onBack,
+                modifier = Modifier.statusBarsPadding(),
             )
         },
         bottomBar = {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(VelaBg)
+                    .background(VelaBg.copy(alpha = 0.94f))
                     .navigationBarsPadding()
-                    .padding(horizontal = 18.dp, vertical = 12.dp),
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
             ) {
-                VelaDivider()
-                Spacer(Modifier.height(12.dp))
-                Button(
+                VelaPrimaryPillButton(
+                    text = "Применить и переподключить",
+                    leadingIcon = Icons.Rounded.CheckCircle,
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         onApplyAndDone(draft)
                     },
-                    enabled = true,
-                    shape = RoundedCornerShape(16.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = VelaEmerald,
-                        contentColor = Color(0xFF06180E),
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(52.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.CheckCircle,
-                        contentDescription = null,
-                        tint = Color(0xFF06180E),
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Text(
-                        text = "Применить и переподключить",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 15.sp,
-                        color = Color(0xFF06180E),
-                    )
-                }
-                Spacer(Modifier.height(4.dp))
+                )
             }
         },
     ) { innerPadding ->
@@ -269,7 +232,7 @@ fun TunnelSettingsScreen(
 
                 SettingsRow(
                     icon = Icons.Rounded.GraphicEq,
-                    iconTint = VelaBlue,
+                    iconTint = VelaEmerald,
                     title = "MTU",
                     subtitle = "1400 · оптимально для LTE/5G без фрагментации",
                     trailing = {
@@ -459,7 +422,7 @@ fun TunnelSettingsScreen(
                 Spacer(Modifier.height(10.dp))
                 SettingsSwitchRow(
                     icon = Icons.Rounded.Dns,
-                    iconTint = VelaBlue,
+                    iconTint = VelaEmerald,
                     title = "FakeIP (sing-box)",
                     subtitle = "Мгновенный резолв через виртуальный пул 198.18.0.0/15 (и fc00::/18 для IPv6); прямой трафик РФ и sniff сохраняются",
                     checked = draft.fakeIpEnabled,
@@ -518,7 +481,7 @@ fun TunnelSettingsScreen(
 
                 SettingsSwitchRow(
                     icon = Icons.Rounded.Speed,
-                    iconTint = VelaBlue,
+                    iconTint = VelaEmerald,
                     title = "Детектор зависания (Stall Detection)",
                     subtitle = "Отслеживает отправку без ответа и автоматически перезапускает/переключает туннель после 2 неудачных проб",
                     checked = draft.stallDetectionEnabled,
@@ -659,7 +622,7 @@ fun TunnelSettingsScreen(
 
                 SettingsSwitchRow(
                     icon = Icons.Rounded.WifiTethering,
-                    iconTint = VelaBlue,
+                    iconTint = VelaEmerald,
                     title = "Мультиплексирование (Mux)",
                     subtitle = "Автоматически отключается для VLESS Vision (flow) и Hysteria 2",
                     checked = draft.muxEnabled,
@@ -707,6 +670,7 @@ fun TunnelSettingsScreen(
             Spacer(Modifier.height(8.dp))
         }
     }
+    }
 }
 
 @Composable
@@ -727,14 +691,14 @@ private fun SegmentedChips(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(RoundedCornerShape(50))
                     .background(
-                        if (selected) VelaEmerald.copy(alpha = 0.14f) else VelaSurfaceHigh,
+                        if (selected) VelaEmerald.copy(alpha = 0.08f) else VelaSurface,
                     )
                     .border(
                         width = 1.dp,
                         color = if (selected) VelaEmerald else VelaBorder,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(50),
                     )
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },

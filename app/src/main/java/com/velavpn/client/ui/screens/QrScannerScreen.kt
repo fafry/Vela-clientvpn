@@ -43,6 +43,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import com.velavpn.client.ui.components.VelaOledBackground
+import com.velavpn.client.ui.components.VelaScreenHeader
 import com.velavpn.client.ui.theme.VelaBg
 import com.velavpn.client.ui.theme.VelaEmerald
 import com.velavpn.client.ui.theme.VelaRed
@@ -180,6 +182,7 @@ fun QrScannerScreen(
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
+        VelaOledBackground {
         Column(modifier = Modifier.fillMaxSize()) {
             Row(
                 modifier = Modifier
@@ -345,6 +348,7 @@ fun QrScannerScreen(
                 }
             }
             Spacer(modifier = Modifier.height(12.dp))
+        }
         }
     }
 }

@@ -527,6 +527,16 @@ class AppPrefsStore @Inject constructor(
         get() = prefs.getBoolean(KEY_SHOW_TECH_DETAILS, false)
         set(value) = prefs.edit().putBoolean(KEY_SHOW_TECH_DETAILS, value).apply()
 
+    /**
+     * Alias for [showTechDetails] backing the Emerald OLED "Технические детали" toggle.
+     * Defaults to `false` for clean list presentation; persisted in [KEY_SHOW_TECH_DETAILS].
+     */
+    var showTechnicalDetails: Boolean
+        get() = showTechDetails
+        set(value) {
+            showTechDetails = value
+        }
+
     var favoriteNodeIds: Set<Long>
         get() = prefs.getStringSet(KEY_FAVORITE_NODE_IDS, emptySet())
             ?.mapNotNull { it.toLongOrNull() }

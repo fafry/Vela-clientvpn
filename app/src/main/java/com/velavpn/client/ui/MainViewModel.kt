@@ -220,6 +220,9 @@ data class MainUiState(
 
     val activeChain: ProxyChainEntity?
         get() = activeChainId?.let { cid -> proxyChains.firstOrNull { it.id == cid } }
+
+    val showTechnicalDetails: Boolean
+        get() = showTechDetails
 }
 
 private data class LocalPrefsUiState(
@@ -1720,6 +1723,8 @@ class MainViewModel @Inject constructor(
         localPrefs.update { it.copy(showTechDetails = enabled) }
     }
 
+    fun setShowTechnicalDetails(enabled: Boolean) = setShowTechDetails(enabled)
+
     fun toggleFavoriteNode(nodeId: Long) {
         val next = prefsStore.favoriteNodeIds.toMutableSet()
         if (!next.add(nodeId)) {
@@ -2001,6 +2006,7 @@ class MainViewModel @Inject constructor(
             bypassCountryCode = prefsStore.bypassCountryCode,
             geoSource = prefsStore.geoSource.name,
             updateViaVpnEnabled = prefsStore.updateViaVpnEnabled,
+            showTechnicalDetails = prefsStore.showTechnicalDetails,
         )
         val plain = BackupCodec.encodeBackup(dto, json)
         if (!encryptionPassword.isNullOrEmpty()) {
@@ -2075,6 +2081,7 @@ class MainViewModel @Inject constructor(
             prefsStore.bypassCountryCode = dto.bypassCountryCode
             runCatching { GeoSource.valueOf(dto.geoSource) }.getOrNull()?.let { prefsStore.geoSource = it }
             prefsStore.updateViaVpnEnabled = dto.updateViaVpnEnabled
+            prefsStore.showTechnicalDetails = dto.showTechnicalDetails
 
             localPrefs.update {
                 it.copy(
@@ -2109,6 +2116,7 @@ class MainViewModel @Inject constructor(
                     bypassCountryCode = prefsStore.bypassCountryCode,
                     geoSource = prefsStore.geoSource,
                     updateViaVpnEnabled = prefsStore.updateViaVpnEnabled,
+                    showTechDetails = prefsStore.showTechnicalDetails,
                     favoriteNodeIds = prefsStore.favoriteNodeIds,
                     statusMessage = "Восстановлено: подписок ${summary.subscriptionsRestored}, ручных узлов ${summary.manualNodesRestored}, правил ${summary.rulesRestored}, цепочек ${summary.chainsRestored}, избранного ${summary.favoritesRestored}",
                 )

@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -77,11 +78,16 @@ import com.velavpn.client.core.vpn.VpnStatus
 import com.velavpn.client.data.db.RoutingAction
 import com.velavpn.client.data.db.RoutingMatchType
 import com.velavpn.client.ui.components.VelaCard
+import com.velavpn.client.ui.components.VelaCircleIconButton
 import com.velavpn.client.ui.components.VelaDivider
+import com.velavpn.client.ui.components.VelaOledBackground
+import com.velavpn.client.ui.components.VelaPillChip
+import com.velavpn.client.ui.components.VelaScreenHeader
+import com.velavpn.client.ui.components.VelaSearchPillField
 import com.velavpn.client.ui.components.VELA_TNUM
 import com.velavpn.client.ui.theme.VelaAmber
 import com.velavpn.client.ui.theme.VelaBg
-import com.velavpn.client.ui.theme.VelaBlue
+import com.velavpn.client.ui.theme.VelaColors
 import com.velavpn.client.ui.theme.VelaBorder
 import com.velavpn.client.ui.theme.VelaEmerald
 import com.velavpn.client.ui.theme.VelaLime
@@ -193,45 +199,39 @@ fun LiveConnectionsScreen(
             }
         }
 
+    VelaOledBackground {
     Scaffold(
-        containerColor = VelaBg,
+        containerColor = Color.Transparent,
         topBar = {
-            TopAppBar(
-                title = { Text("Соединения", fontWeight = FontWeight.SemiBold) },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Назад")
-                    }
-                },
+            VelaScreenHeader(
+                title = "Соединения",
+                onBack = onBack,
+                modifier = Modifier.statusBarsPadding(),
                 actions = {
-                    IconButton(onClick = onTogglePause) {
-                        Icon(
-                            imageVector = if (isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
-                            contentDescription = if (isPaused) "Продолжить" else "Пауза",
-                            tint = if (isPaused) VelaAmber else VelaEmerald,
-                        )
-                    }
-                    TextButton(onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onToggleGroupByDomain(!groupByDomain)
-                    }) {
-                        Text(
-                            if (groupByDomain) "Группы" else "Поток",
-                            fontSize = 12.sp,
-                            color = VelaEmerald,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                    IconButton(onClick = onClear) {
-                        Icon(Icons.Default.DeleteOutline, contentDescription = "Очистить")
-                    }
+                    VelaCircleIconButton(
+                        icon = if (isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
+                        contentDescription = if (isPaused) "Продолжить" else "Пауза",
+                        iconTint = if (isPaused) VelaAmber else VelaEmerald,
+                        size = 38.dp,
+                        iconSize = 18.dp,
+                        onClick = onTogglePause,
+                    )
+                    VelaPillChip(
+                        label = if (groupByDomain) "Группы" else "Поток",
+                        selected = groupByDomain,
+                        height = 36.dp,
+                        horizontalPadding = 12.dp,
+                        onClick = { onToggleGroupByDomain(!groupByDomain) },
+                    )
+                    VelaCircleIconButton(
+                        icon = Icons.Default.DeleteOutline,
+                        contentDescription = "Очистить",
+                        iconTint = VelaRed,
+                        size = 38.dp,
+                        iconSize = 18.dp,
+                        onClick = onClear,
+                    )
                 },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = VelaBg,
-                    titleContentColor = VelaText,
-                    navigationIconContentColor = VelaText,
-                    actionIconContentColor = VelaEmerald,
-                ),
             )
         },
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -240,26 +240,12 @@ fun LiveConnectionsScreen(
             modifier = Modifier
                 .padding(padding)
                 .fillMaxSize()
-                .padding(horizontal = 14.dp),
+                .padding(horizontal = 20.dp),
         ) {
-            OutlinedTextField(
+            VelaSearchPillField(
                 value = query,
                 onValueChange = { query = it },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = VelaMuted) },
-                placeholder = { Text("Поиск по домену, IP или тегу", color = VelaMuted) },
-                shape = RoundedCornerShape(16.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = VelaSurfaceHigh,
-                    unfocusedContainerColor = VelaSurfaceHigh,
-                    disabledContainerColor = VelaSurfaceHigh,
-                    focusedBorderColor = VelaEmerald,
-                    unfocusedBorderColor = VelaBorder,
-                    focusedTextColor = VelaText,
-                    unfocusedTextColor = VelaText,
-                    cursorColor = VelaEmerald,
-                ),
+                placeholder = "Поиск по домену, IP или тегу",
             )
 
             Spacer(Modifier.height(10.dp))
@@ -469,6 +455,7 @@ fun LiveConnectionsScreen(
             }
         }
     }
+    }
 }
 
 @Composable
@@ -477,34 +464,13 @@ private fun VelaPill(
     selected: Boolean,
     onClick: () -> Unit,
 ) {
-    val haptics = LocalHapticFeedback.current
-    val interactionSource = remember { MutableInteractionSource() }
-
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(
-                if (selected) VelaEmerald.copy(alpha = 0.16f) else VelaSurfaceHigh,
-                RoundedCornerShape(14.dp),
-            )
-            .clickable(
-                interactionSource = interactionSource,
-                indication = ripple(color = VelaEmerald.copy(alpha = 0.2f)),
-                onClick = onClick,
-            )
-            .padding(horizontal = 14.dp, vertical = 7.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = label,
-            style = TextStyle(
-                color = if (selected) VelaEmerald else VelaMuted,
-                fontSize = 14.sp,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                fontFeatureSettings = VELA_TNUM,
-            ),
-        )
-    }
+    VelaPillChip(
+        label = label,
+        selected = selected,
+        onClick = onClick,
+        height = 38.dp,
+        horizontalPadding = 14.dp,
+    )
 }
 
 @Composable
@@ -547,7 +513,7 @@ private fun ConnectionEventRow(
     val outbound = event.outbound.uppercase()
     val routeColor = when (outbound) {
         "PROXY" -> VelaEmerald
-        "DIRECT" -> VelaBlue
+        "DIRECT" -> VelaColors.TextSecondary
         "BLOCK" -> VelaRed
         "DNS" -> VelaAmber
         else -> VelaMuted

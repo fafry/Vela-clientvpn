@@ -98,11 +98,15 @@ import com.velavpn.client.ui.components.SettingsRow
 import com.velavpn.client.ui.components.SettingsSectionCard
 import com.velavpn.client.ui.components.VelaCard
 import com.velavpn.client.ui.components.VelaDivider
+import com.velavpn.client.ui.components.VelaOledBackground
+import com.velavpn.client.ui.components.VelaPillChip
+import com.velavpn.client.ui.components.VelaScreenHeader
+import com.velavpn.client.ui.components.VelaSwitch
 import com.velavpn.client.ui.components.VELA_TNUM
 import com.velavpn.client.ui.components.bounceClick
 import com.velavpn.client.ui.theme.VelaAmber
 import com.velavpn.client.ui.theme.VelaBg
-import com.velavpn.client.ui.theme.VelaBlue
+import com.velavpn.client.ui.theme.VelaColors
 import com.velavpn.client.ui.theme.VelaBorder
 import com.velavpn.client.ui.theme.VelaEmerald
 import com.velavpn.client.ui.theme.VelaLime
@@ -168,54 +172,27 @@ fun RoutingScreen(
     val activeProfile = routingProfiles.firstOrNull { it.id == activeRoutingProfileId }
         ?: routingProfiles.firstOrNull()
 
-    Box(modifier = Modifier.fillMaxSize().background(VelaBg)) {
+    VelaOledBackground {
     Column(
         modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding()
             .navigationBarsPadding()
             .imePadding()
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = 20.dp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (onBack != null) {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "Назад",
-                            tint = VelaText,
-                        )
-                    }
-                }
-                Text(
-                    text = "Маршрутизация",
-                    style = MaterialTheme.typography.titleLarge.copy(
-                        color = VelaText,
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = (-0.4).sp,
-                    ),
-                )
-            }
-            Text(
-                text = "Vela • Правила",
-                style = MaterialTheme.typography.labelSmall.copy(
-                    color = VelaEmerald,
-                    fontWeight = FontWeight.SemiBold,
-                ),
-            )
-        }
-        Spacer(modifier = Modifier.height(12.dp))
+        VelaScreenHeader(
+            title = "Маршрутизация",
+            onBack = onBack,
+            modifier = Modifier.padding(horizontal = 0.dp),
+        )
+        Spacer(modifier = Modifier.height(6.dp))
 
         // Live Connections entry card
         SettingsSectionCard(modifier = Modifier.fillMaxWidth()) {
             SettingsRow(
                 icon = Icons.Default.Lan,
-                iconTint = VelaBlue,
+                iconTint = VelaEmerald,
                 title = "Соединения",
                 subtitle = "Живые соединения и статистика трафика",
                 onClick = {
@@ -314,13 +291,9 @@ fun RoutingScreen(
                                     style = MaterialTheme.typography.bodySmall.copy(color = VelaMuted),
                                 )
                             }
-                            Switch(
+                            VelaSwitch(
                                 checked = applyRoutingToRawJson,
-                                onCheckedChange = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onToggleApplyRoutingToRawJson(it)
-                                },
-                                colors = velaSwitchColors(),
+                                onCheckedChange = onToggleApplyRoutingToRawJson,
                             )
                         }
                     }
@@ -650,13 +623,9 @@ fun RoutingScreen(
                                     )
                                 }
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Switch(
+                                    VelaSwitch(
                                         checked = rule.enabled,
-                                        onCheckedChange = {
-                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            onToggleRule(rule)
-                                        },
-                                        colors = velaSwitchColors(),
+                                        onCheckedChange = { onToggleRule(rule) },
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     IconButton(onClick = {
@@ -841,13 +810,9 @@ fun RoutingScreen(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
-                                Switch(
+                                VelaSwitch(
                                     checked = checked,
-                                    onCheckedChange = {
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onToggleAppPackage(app.packageName, it)
-                                    },
-                                    colors = velaSwitchColors(),
+                                    onCheckedChange = { onToggleAppPackage(app.packageName, it) },
                                 )
                             }
                         }
@@ -933,7 +898,7 @@ fun RoutingScreen(
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = VelaEmerald,
-                        contentColor = Color(0xFF06180E),
+                        contentColor = VelaColors.TextOnAccent,
                     ),
                 ) { Text("Создать") }
             },
@@ -980,7 +945,7 @@ fun RoutingScreen(
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = VelaEmerald,
-                        contentColor = Color(0xFF06180E),
+                        contentColor = VelaColors.TextOnAccent,
                     ),
                 ) { Text("Сохранить") }
             },
@@ -1139,7 +1104,7 @@ fun RoutingScreen(
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = VelaEmerald,
-                        contentColor = Color(0xFF06180E),
+                        contentColor = VelaColors.TextOnAccent,
                     ),
                 ) { Text("Импортировать") }
             },
@@ -1217,7 +1182,7 @@ fun RoutingScreen(
                     enabled = profileInput.isNotBlank(),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = VelaEmerald,
-                        contentColor = Color(0xFF06180E),
+                        contentColor = VelaColors.TextOnAccent,
                     ),
                 ) { Text("Далее") }
             },
@@ -1232,7 +1197,7 @@ fun RoutingScreen(
 
 @Composable
 private fun velaSwitchColors() = SwitchDefaults.colors(
-    checkedThumbColor = Color(0xFF062013),
+    checkedThumbColor = VelaColors.SwitchOnThumb,
     checkedTrackColor = VelaEmerald,
     checkedBorderColor = VelaEmerald,
     uncheckedThumbColor = VelaMuted,
@@ -1289,44 +1254,14 @@ private fun VelaChip(
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
-    val haptics = LocalHapticFeedback.current
-    val container by animateColorAsState(
-        targetValue = if (selected) VelaEmerald.copy(alpha = 0.14f) else VelaSurfaceHigh,
-        label = "chipContainer",
+    VelaPillChip(
+        label = label,
+        selected = selected,
+        enabled = enabled,
+        onClick = onClick,
+        height = 38.dp,
+        horizontalPadding = 14.dp,
     )
-    val borderColor by animateColorAsState(
-        targetValue = if (selected) VelaEmerald else VelaBorder,
-        label = "chipBorder",
-    )
-    val content by animateColorAsState(
-        targetValue = when {
-            !enabled -> VelaMuted.copy(alpha = 0.5f)
-            selected -> VelaEmerald
-            else -> VelaText
-        },
-        label = "chipContent",
-    )
-
-    Box(
-        modifier = Modifier
-            .bounceClick(enabled = enabled, onClick = onClick)
-            .clip(RoundedCornerShape(15.dp))
-            .background(container)
-            .border(BorderStroke(1.dp, borderColor), RoundedCornerShape(15.dp))
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium.copy(
-                color = content,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                fontFeatureSettings = VELA_TNUM,
-            ),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
 }
 
 @Composable

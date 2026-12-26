@@ -21,50 +21,35 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.AltRoute
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.BugReport
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.CloudDownload
-import androidx.compose.material.icons.rounded.Dns
-import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Lan
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Memory
-import androidx.compose.material.icons.rounded.Palette
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Public
-import androidx.compose.material.icons.rounded.RuleFolder
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.SyncAlt
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -77,15 +62,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.velavpn.client.BuildConfig
@@ -95,39 +82,38 @@ import com.velavpn.client.core.update.UpdateDownloadState
 import com.velavpn.client.core.vpn.AppBypassPacks
 import com.velavpn.client.core.vpn.BypassPackId
 import com.velavpn.client.core.vpn.InstalledAppDescriptor
-import com.velavpn.client.core.vpn.SplitTunnelPresets
 import com.velavpn.client.core.vpn.LogSource
+import com.velavpn.client.core.vpn.SplitTunnelPresets
 import com.velavpn.client.core.vpn.VelaTunCoreEngine
 import com.velavpn.client.data.prefs.CoreStrategy
 import com.velavpn.client.data.prefs.GeoSource
 import com.velavpn.client.data.prefs.PingMode
 import com.velavpn.client.data.prefs.SplitTunnelMode
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import com.velavpn.client.ui.InstalledAppItem
 import com.velavpn.client.ui.components.AsyncAppIcon
 import com.velavpn.client.ui.components.BackupRestoreSectionCard
 import com.velavpn.client.ui.components.GeoManagerSectionCard
+import com.velavpn.client.ui.components.ServerDisplayFormatter
 import com.velavpn.client.ui.components.SettingsRow
 import com.velavpn.client.ui.components.SettingsSectionCard
 import com.velavpn.client.ui.components.SettingsSwitchRow
-import com.velavpn.client.ui.components.ServerDisplayFormatter
-import com.velavpn.client.ui.components.VELA_TNUM
-import com.velavpn.client.ui.components.VelaCard
+import com.velavpn.client.ui.components.VelaCircleIconButton
 import com.velavpn.client.ui.components.VelaDivider
-import com.velavpn.client.ui.components.bounceClick
-import com.velavpn.client.ui.theme.VelaActiveBorder
-import com.velavpn.client.ui.theme.VelaActiveFill
-import com.velavpn.client.ui.theme.VelaAmber
-import com.velavpn.client.ui.theme.VelaBlue
-import com.velavpn.client.ui.theme.VelaBorder
-import com.velavpn.client.ui.theme.VelaEmerald
-import com.velavpn.client.ui.theme.VelaLime
-import com.velavpn.client.ui.theme.VelaMuted
-import com.velavpn.client.ui.theme.VelaRed
-import com.velavpn.client.ui.theme.VelaSurface
-import com.velavpn.client.ui.theme.VelaSurfaceHigh
-import com.velavpn.client.ui.theme.VelaText
+import com.velavpn.client.ui.components.VelaGroupedCard
+import com.velavpn.client.ui.components.VelaGroupedDivider
+import com.velavpn.client.ui.components.VelaKeyValueRow
+import com.velavpn.client.ui.components.VelaPillChip
+import com.velavpn.client.ui.components.VelaPrimaryPillButton
+import com.velavpn.client.ui.components.VelaSearchPillField
+import com.velavpn.client.ui.components.VelaSecondaryPillButton
+import com.velavpn.client.ui.components.VelaSectionLabel
+import com.velavpn.client.ui.components.VelaSwitch
+import com.velavpn.client.ui.theme.VelaColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.util.Locale
+
+private val LOG_TIMESTAMP_REGEX = Regex("^\\s*\\[?(\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?|\\d{4}-\\d{2}-\\d{2}[T ]\\d{2}:\\d{2}:\\d{2})]?")
 
 @Composable
 internal fun SplitTunnelSubscreen(
@@ -141,7 +127,6 @@ internal fun SplitTunnelSubscreen(
     onApplyRuBanksGovPreset: () -> Unit = {},
     onClearAllSplitPackages: () -> Unit = {},
 ) {
-    val haptics = LocalHapticFeedback.current
     var query by rememberSaveable { mutableStateOf("") }
     var showOnlySelected by rememberSaveable { mutableStateOf(false) }
     var showSystemApps by rememberSaveable { mutableStateOf(false) }
@@ -151,7 +136,7 @@ internal fun SplitTunnelSubscreen(
     val installedPackageNames = remember(installedApps) {
         installedApps.map { it.packageName }.toSet()
     }
-    val presetResultPreview = remember(splitPackages, installedPackageNames) {
+    val presetPreview = remember(splitPackages, installedPackageNames) {
         SplitTunnelPresets.applyRuBanksAndGov(splitPackages, installedPackageNames)
     }
     val filteredApps = remember(installedApps, query, splitPackages, showOnlySelected, showSystemApps) {
@@ -166,83 +151,64 @@ internal fun SplitTunnelSubscreen(
     }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize().navigationBarsPadding(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .navigationBarsPadding(),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         if (isLockdownEnabled) {
-            item(key = "lockdown_warning", contentType = "warning") {
-                VelaCard(
+            item(key = "lockdown_warning") {
+                VelaGroupedCard(
                     modifier = Modifier.fillMaxWidth(),
-                    cornerRadius = 16.dp,
-                    containerColor = VelaAmber.copy(alpha = 0.14f),
-                    borderColor = VelaAmber.copy(alpha = 0.45f),
+                    borderColor = VelaColors.WarningAmber.copy(alpha = 0.45f),
                     contentPadding = PaddingValues(14.dp),
                 ) {
                     Text(
-                        text = "Режим Android Lockdown активен: система ограничивает исключения приложений, поэтому трафик вне VPN может быть заблокирован.",
-                        color = VelaAmber,
+                        text = "Режим Android Lockdown активен: система ограничивает исключения приложений, трафик вне VPN может быть заблокирован.",
+                        color = VelaColors.WarningAmber,
                         fontSize = 12.sp,
                     )
                 }
             }
         }
 
-        item(key = "split_mode", contentType = "split_mode") {
-            SettingsSectionCard(title = "Режим фильтрации") {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    SubscreenChoiceChip(
-                        label = "Исключать выбранные",
-                        selected = splitMode == SplitTunnelMode.EXCLUDE_SELECTED,
-                        modifier = Modifier.weight(1f),
-                        onClick = { onSetSplitMode(SplitTunnelMode.EXCLUDE_SELECTED) },
-                    )
-                    SubscreenChoiceChip(
-                        label = "Только выбранные",
-                        selected = splitMode == SplitTunnelMode.INCLUDE_ONLY_SELECTED,
-                        modifier = Modifier.weight(1f),
-                        onClick = { onSetSplitMode(SplitTunnelMode.INCLUDE_ONLY_SELECTED) },
-                    )
-                }
+        // 2 mode pills
+        item(key = "split_mode") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                VelaPillChip(
+                    label = "Все, кроме выбранных",
+                    selected = splitMode == SplitTunnelMode.EXCLUDE_SELECTED,
+                    onClick = { onSetSplitMode(SplitTunnelMode.EXCLUDE_SELECTED) },
+                )
+                VelaPillChip(
+                    label = "Только выбранные",
+                    selected = splitMode == SplitTunnelMode.INCLUDE_ONLY_SELECTED,
+                    onClick = { onSetSplitMode(SplitTunnelMode.INCLUDE_ONLY_SELECTED) },
+                )
             }
         }
 
-        item(key = "split_packs", contentType = "split_packs") {
-            SettingsSectionCard(title = "Пресеты и быстрые паки") {
+        // Packs section
+        item(key = "split_packs") {
+            Column {
+                VelaSectionLabel(text = "Наборы")
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    FilterChip(
-                        selected = presetResultPreview.matchedInstalledCount > 0 && presetResultPreview.addedCount == 0,
-                        enabled = presetResultPreview.matchedInstalledCount > 0,
-                        onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onApplyRuBanksGovPreset()
-                        },
-                        label = {
-                            val suffix = if (presetResultPreview.addedCount > 0) {
-                                "+${presetResultPreview.addedCount}"
-                            } else {
-                                "${presetResultPreview.matchedInstalledCount}"
-                            }
-                            Text(
-                                "${SplitTunnelPresets.PRESET_RU_BANKS_GOV_TITLE} ($suffix)",
-                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = VELA_TNUM),
-                            )
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        colors = FilterChipDefaults.filterChipColors(
-                            containerColor = VelaSurfaceHigh,
-                            labelColor = VelaMuted,
-                            selectedContainerColor = VelaActiveFill,
-                            selectedLabelColor = VelaEmerald,
-                        ),
+                    VelaPillChip(
+                        label = SplitTunnelPresets.PRESET_RU_BANKS_GOV_TITLE,
+                        selected = presetPreview.matchedInstalledCount > 0 && presetPreview.addedCount == 0,
+                        enabled = presetPreview.matchedInstalledCount > 0,
+                        onClick = onApplyRuBanksGovPreset,
                     )
                     BypassPackId.entries.forEach { packId ->
                         val packInstalled = remember(descriptors, packId) {
@@ -251,157 +217,110 @@ internal fun SplitTunnelSubscreen(
                         val (selectedCount, totalCount) = remember(packInstalled, splitPackages) {
                             AppBypassPacks.selectedCountInPack(packInstalled, splitPackages)
                         }
-                        val allSelected = totalCount > 0 && selectedCount == totalCount
-                        FilterChip(
-                            selected = allSelected,
+                        VelaPillChip(
+                            label = packId.title,
+                            selected = totalCount > 0 && selectedCount == totalCount,
                             enabled = totalCount > 0,
-                            onClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onToggleAppPack(packInstalled)
-                            },
-                            label = {
-                                Text(
-                                    "${packId.title} ($selectedCount/$totalCount)",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = VELA_TNUM),
-                                )
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            colors = FilterChipDefaults.filterChipColors(
-                                containerColor = VelaSurfaceHigh,
-                                labelColor = VelaMuted,
-                                selectedContainerColor = VelaActiveFill,
-                                selectedLabelColor = VelaEmerald,
-                            ),
-                            border = FilterChipDefaults.filterChipBorder(
-                                enabled = totalCount > 0,
-                                selected = allSelected,
-                                borderColor = VelaBorder,
-                                selectedBorderColor = VelaActiveBorder,
-                            ),
+                            onClick = { onToggleAppPack(packInstalled) },
                         )
                     }
                 }
-                if (splitPackages.isNotEmpty()) {
-                    Spacer(Modifier.height(6.dp))
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        TextButton(onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onClearAllSplitPackages()
-                        }) {
-                            Text("Сбросить всё (${splitPackages.size})", color = VelaRed, fontSize = 12.sp)
+            }
+        }
+
+        // Search pill field + filters + selected counter
+        item(key = "split_search") {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                VelaSearchPillField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = "Поиск приложения",
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Выбрано: ${splitPackages.size}",
+                        color = VelaColors.TextSecondary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (splitPackages.isNotEmpty()) {
+                            TextButton(onClick = onClearAllSplitPackages) {
+                                Text("Сбросить", color = VelaColors.DangerCoral, fontSize = 12.sp)
+                            }
+                        }
+                        TextButton(onClick = { showOnlySelected = !showOnlySelected }) {
+                            Text(
+                                text = if (showOnlySelected) "Показать все" else "Только выбранные",
+                                color = VelaColors.AccentEmerald,
+                                fontSize = 12.sp,
+                            )
+                        }
+                        TextButton(onClick = { showSystemApps = !showSystemApps }) {
+                            Text(
+                                text = if (showSystemApps) "Скрыть сист." else "Системные",
+                                color = VelaColors.TextSecondary,
+                                fontSize = 12.sp,
+                            )
                         }
                     }
                 }
             }
         }
 
-        item(key = "split_search", contentType = "search") {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    placeholder = { Text("Поиск приложения или пакета", color = VelaMuted) },
-                    leadingIcon = { Icon(Icons.Default.Search, null, tint = VelaMuted) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(16.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = VelaSurface,
-                        unfocusedContainerColor = VelaSurface,
-                        focusedBorderColor = VelaEmerald,
-                        unfocusedBorderColor = VelaBorder,
-                        focusedTextColor = VelaText,
-                        unfocusedTextColor = VelaText,
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    FilterChip(
-                        selected = !showOnlySelected,
-                        onClick = { showOnlySelected = false },
-                        label = { Text("Все") },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = VelaActiveFill,
-                            selectedLabelColor = VelaEmerald,
-                        ),
-                    )
-                    FilterChip(
-                        selected = showOnlySelected,
-                        onClick = { showOnlySelected = true },
-                        label = { Text("Выбранные (${splitPackages.size})") },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = VelaActiveFill,
-                            selectedLabelColor = VelaEmerald,
-                        ),
-                    )
-                    FilterChip(
-                        selected = showSystemApps,
-                        onClick = { showSystemApps = !showSystemApps },
-                        label = { Text("Показать системные") },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = VelaActiveFill,
-                            selectedLabelColor = VelaEmerald,
-                        ),
-                    )
-                }
-            }
-        }
-
-        items(filteredApps, key = { it.packageName }, contentType = { "installed_app" }) { app ->
-            val checked = splitPackages.contains(app.packageName)
-            VelaCard(
-                modifier = Modifier.fillMaxWidth(),
-                cornerRadius = 18.dp,
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    AsyncAppIcon(
-                        packageName = app.packageName,
-                        appLabel = app.label,
-                        modifier = Modifier.size(36.dp),
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(end = 10.dp),
-                    ) {
-                        Text(
-                            text = app.label,
-                            color = VelaText,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = app.packageName,
-                            color = VelaMuted,
-                            fontSize = 12.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+        // Single grouped card with app rows
+        if (filteredApps.isNotEmpty()) {
+            item(key = "apps_grouped_card") {
+                VelaGroupedCard(modifier = Modifier.fillMaxWidth()) {
+                    filteredApps.forEachIndexed { index, app ->
+                        val checked = splitPackages.contains(app.packageName)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onToggleAppPackage(app.packageName, !checked) }
+                                .padding(horizontal = 16.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            AsyncAppIcon(
+                                packageName = app.packageName,
+                                appLabel = app.label,
+                                modifier = Modifier.size(38.dp),
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 10.dp),
+                            ) {
+                                Text(
+                                    text = app.label,
+                                    color = VelaColors.TextPrimary,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = app.packageName,
+                                    color = VelaColors.TextSecondary,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            VelaSwitch(
+                                checked = checked,
+                                onCheckedChange = { onToggleAppPackage(app.packageName, it) },
+                            )
+                        }
+                        if (index < filteredApps.lastIndex) {
+                            VelaGroupedDivider()
+                        }
                     }
-                    Switch(
-                        checked = checked,
-                        onCheckedChange = {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onToggleAppPackage(app.packageName, it)
-                        },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color(0xFF062013),
-                            checkedTrackColor = VelaEmerald,
-                            uncheckedThumbColor = VelaMuted,
-                            uncheckedTrackColor = VelaSurfaceHigh,
-                        ),
-                    )
                 }
             }
         }
@@ -418,27 +337,64 @@ internal fun AppearanceSubscreen(
             .fillMaxSize()
             .navigationBarsPadding()
             .verticalScroll(rememberScrollState())
-            .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+            .padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
-        SettingsSectionCard(title = "Списки и детализация") {
-            SettingsSwitchRow(
-                icon = if (showTechDetails) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
-                iconTint = if (showTechDetails) VelaLime else VelaMuted,
-                title = "Показывать технические детали",
-                subtitle = "Протокол, транспорт, REALITY/TLS и активное ядро",
-                checked = showTechDetails,
-                onCheckedChange = onToggleShowTechDetails,
-            )
+        Column {
+            VelaSectionLabel(text = "Списки")
+            VelaGroupedCard(
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+            ) {
+                SettingsSwitchRow(
+                    icon = if (showTechDetails) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
+                    iconTint = VelaColors.AccentEmerald,
+                    title = "Технические детали",
+                    subtitle = "Протокол, транспорт, TLS и ядро",
+                    checked = showTechDetails,
+                    onCheckedChange = onToggleShowTechDetails,
+                )
+            }
         }
 
-        SettingsSectionCard(title = "Палитра интерфейса") {
-            SettingsRow(
-                icon = Icons.Rounded.Palette,
-                iconTint = VelaEmerald,
-                title = "Deep Emerald OLED",
-                subtitle = "Контрастный тёмный OLED (#090C0B) с изумрудным акцентом (#4ADE80)",
-            )
+        Column {
+            VelaSectionLabel(text = "Тема")
+            VelaGroupedCard(
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(VelaColors.AccentEmerald),
+                    )
+                    Spacer(Modifier.width(14.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Изумрудная OLED",
+                            color = VelaColors.TextPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "Тёмный фон, зелёный акцент",
+                            color = VelaColors.TextSecondary,
+                            fontSize = 12.sp,
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = "Активна",
+                        tint = VelaColors.AccentEmerald,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
         }
     }
 }
@@ -466,46 +422,54 @@ internal fun ConnectionSubscreen(
             .fillMaxSize()
             .navigationBarsPadding()
             .verticalScroll(rememberScrollState())
-            .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp),
+            .padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        SettingsSectionCard(title = "Выбор ядра") {
-            SubscreenChips(
-                options = CoreStrategy.entries.map { it.name },
-                selected = coreStrategy.name,
-                onSelect = { onSelectCoreStrategy(CoreStrategy.valueOf(it)) },
-                labelOf = { name ->
-                    when (CoreStrategy.entries.firstOrNull { it.name == name }) {
+        Column {
+            VelaSectionLabel(text = "Выбор ядра")
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                CoreStrategy.entries.forEach { st ->
+                    val label = when (st) {
                         CoreStrategy.AUTO -> "Авто"
                         CoreStrategy.PREFER_XRAY -> "Xray-core"
                         CoreStrategy.PREFER_SINGBOX -> "sing-box"
-                        null -> name
                     }
-                },
-            )
+                    VelaPillChip(
+                        label = label,
+                        selected = coreStrategy == st,
+                        onClick = { onSelectCoreStrategy(st) },
+                    )
+                }
+            }
             Spacer(Modifier.height(6.dp))
             Text(
                 text = "Hysteria 2 всегда работает на sing-box даже при приоритете Xray-core.",
-                color = VelaMuted,
+                color = VelaColors.TextSecondary,
                 fontSize = 12.sp,
+                modifier = Modifier.padding(horizontal = 6.dp),
             )
         }
 
-        SettingsSectionCard(title = "Автоматизация и надёжность") {
+        SettingsSectionCard(title = "Автоматизация") {
             SettingsSwitchRow(
                 icon = Icons.Rounded.SyncAlt,
-                iconTint = VelaAmber,
+                iconTint = VelaColors.AccentEmerald,
                 title = "Автопереключение при обрыве",
-                subtitle = "Переходит на другой сервер после 2 сбоев (пауза 10 мин)",
+                subtitle = "Переход на другой сервер после 2 сбоев",
                 checked = autoFailoverEnabled,
                 onCheckedChange = onToggleAutoFailover,
             )
             VelaDivider()
             SettingsSwitchRow(
                 icon = Icons.Rounded.Psychology,
-                iconTint = VelaEmerald,
+                iconTint = VelaColors.AccentEmerald,
                 title = "Автоподключение при запуске",
-                subtitle = "Поднимает последний выбранный сервер при старте приложения",
+                subtitle = "Поднимает последний выбранный сервер при старте",
                 checked = autoConnectOnStart,
                 onCheckedChange = onToggleAutoConnect,
             )
@@ -524,7 +488,7 @@ internal fun ConnectionSubscreen(
                             onUpdateHy2SpeedLimits(it, downText.toIntOrNull()?.takeIf { d -> d > 0 } ?: hy2DefaultDownMbps)
                         }
                     },
-                    label = { Text("Отдача (Мбит/с)") },
+                    label = { Text("Отдача") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     shape = RoundedCornerShape(14.dp),
@@ -546,7 +510,7 @@ internal fun ConnectionSubscreen(
                             onUpdateHy2SpeedLimits(upText.toIntOrNull()?.takeIf { u -> u > 0 } ?: hy2DefaultUpMbps, it)
                         }
                     },
-                    label = { Text("Загрузка (Мбит/с)") },
+                    label = { Text("Загрузка") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     shape = RoundedCornerShape(14.dp),
@@ -562,26 +526,26 @@ internal fun ConnectionSubscreen(
             }
         }
 
-        SettingsSectionCard(title = "Мониторинг и диагностика") {
+        SettingsSectionCard(title = "Мониторинг") {
             SettingsRow(
                 icon = Icons.Rounded.Lan,
-                iconTint = VelaEmerald,
+                iconTint = VelaColors.AccentEmerald,
                 title = "Активные соединения",
-                subtitle = "Список текущих подключений с быстрым исключением доменов",
+                subtitle = "Текущие подключения и быстрые правила доменов",
                 onClick = onOpenLiveConnections,
                 trailing = {
-                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = VelaMuted)
+                    Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = VelaColors.AccentEmerald)
                 },
             )
             VelaDivider()
             SettingsRow(
                 icon = Icons.Rounded.Public,
-                iconTint = VelaBlue,
+                iconTint = VelaColors.AccentEmerald,
                 title = "Проверить внешний IP",
-                subtitle = "Запросить текущий IP / ASN через активное подключение",
+                subtitle = "Запросить текущий IP / ASN через туннель",
                 onClick = onCheckRealIp,
                 trailing = {
-                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = VelaMuted)
+                    Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = VelaColors.AccentEmerald)
                 },
             )
             VelaDivider()
@@ -589,14 +553,14 @@ internal fun ConnectionSubscreen(
             val monthTotal = formatBytesShort(monthlyDownlinkBytes + monthlyUplinkBytes)
             SettingsRow(
                 icon = Icons.Rounded.CleaningServices,
-                iconTint = VelaAmber,
+                iconTint = VelaColors.WarningAmber,
                 title = "Трафик за месяц ($monthLabel)",
                 subtitle = "↓ ${formatBytesShort(monthlyDownlinkBytes)} · ↑ ${formatBytesShort(monthlyUplinkBytes)} · всего $monthTotal",
                 onClick = onResetMonthlyTraffic,
                 trailing = {
                     Text(
                         text = "Сбросить",
-                        color = VelaAmber,
+                        color = VelaColors.WarningAmber,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
@@ -609,9 +573,9 @@ internal fun ConnectionSubscreen(
 private fun formatBytesShort(bytes: Long): String {
     val safe = bytes.coerceAtLeast(0L)
     return when {
-        safe >= 1024L * 1024L * 1024L -> String.format(java.util.Locale.US, "%.2f ГБ", safe / (1024.0 * 1024.0 * 1024.0))
-        safe >= 1024L * 1024L -> String.format(java.util.Locale.US, "%.1f МБ", safe / (1024.0 * 1024.0))
-        safe >= 1024L -> String.format(java.util.Locale.US, "%.0f КБ", safe / 1024.0)
+        safe >= 1024L * 1024L * 1024L -> String.format(Locale.US, "%.2f ГБ", safe / (1024.0 * 1024.0 * 1024.0))
+        safe >= 1024L * 1024L -> String.format(Locale.US, "%.1f МБ", safe / (1024.0 * 1024.0))
+        safe >= 1024L -> String.format(Locale.US, "%.0f КБ", safe / 1024.0)
         else -> "$safe Б"
     }
 }
@@ -630,116 +594,139 @@ internal fun ProvidersSubscreen(
     onOpenUrlSchemes: (() -> Unit)? = null,
 ) {
     val clipboard = LocalClipboardManager.current
-    val haptics = LocalHapticFeedback.current
     val shortHwid = remember(hwid) { ServerDisplayFormatter.formatHwidMiddleEllipsis(hwid) }
+    val userAgents = remember {
+        listOf("Vela/1.0 (Android)", "v2rayNG/1.9.10", "sing-box/1.11.0", "ClashMeta/1.18.0")
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .navigationBarsPadding()
             .verticalScroll(rememberScrollState())
-            .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+            .padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
-        SettingsSectionCard(title = "Идентификация устройства") {
+        // Device section
+        Column {
+            VelaSectionLabel(text = "Устройство")
+            VelaGroupedCard(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(VelaColors.SurfaceElevated),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Memory,
+                            contentDescription = null,
+                            tint = VelaColors.AccentEmerald,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(14.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("HWID", color = VelaColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                        Text(
+                            text = shortHwid,
+                            color = VelaColors.TextSecondary,
+                            fontSize = 12.sp,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    VelaCircleIconButton(
+                        icon = Icons.Rounded.ContentCopy,
+                        contentDescription = "Копировать HWID",
+                        size = 38.dp,
+                        iconSize = 17.dp,
+                        onClick = { clipboard.setText(AnnotatedString(hwid)) },
+                    )
+                }
+                VelaGroupedDivider()
+                Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                    SettingsSwitchRow(
+                        icon = Icons.AutoMirrored.Rounded.Send,
+                        iconTint = VelaColors.AccentEmerald,
+                        title = "Отправлять провайдеру",
+                        subtitle = "Передавать HWID и модель устройства",
+                        checked = sendDeviceHeaders,
+                        onCheckedChange = onToggleSendHeaders,
+                    )
+                }
+            }
+        }
+
+        // User-Agent section
+        Column {
+            VelaSectionLabel(text = "User-Agent")
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(VelaBlue.copy(alpha = 0.14f)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Memory,
-                        contentDescription = null,
-                        tint = VelaBlue,
-                        modifier = Modifier.size(18.dp),
+                userAgents.forEach { ua ->
+                    VelaPillChip(
+                        label = ua.substringBefore('/'),
+                        selected = userAgent == ua,
+                        onClick = { onSelectUserAgent(ua) },
                     )
-                }
-                Spacer(Modifier.width(14.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "HWID",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = VelaText,
-                        maxLines = 1,
-                    )
-                    Text(
-                        text = shortHwid,
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            fontFamily = FontFamily.Monospace,
-                            fontFeatureSettings = VELA_TNUM,
-                        ),
-                        color = VelaMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Spacer(Modifier.width(8.dp))
-                IconButton(
-                    onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        clipboard.setText(AnnotatedString(hwid))
-                    },
-                ) {
-                    Icon(Icons.Default.ContentCopy, "Копировать полный HWID", tint = VelaEmerald, modifier = Modifier.size(18.dp))
                 }
             }
-            VelaDivider()
-            SettingsSwitchRow(
-                icon = Icons.Rounded.RuleFolder,
-                iconTint = VelaEmerald,
-                title = "Отправлять HWID и модель устройства при обновлении подписок",
-                subtitle = "Глобальная настройка; можно переопределить для конкретной подписки",
-                checked = sendDeviceHeaders,
-                onCheckedChange = onToggleSendHeaders,
-            )
-            VelaDivider()
-            Text("User-Agent: $userAgent", color = VelaMuted, fontSize = 12.sp)
-            Spacer(Modifier.height(6.dp))
-            SubscreenChips(
-                options = listOf("Vela/1.0 (Android)", "v2rayNG/1.9.10", "sing-box/1.11.0", "ClashMeta/1.18.0"),
-                selected = userAgent,
-                onSelect = onSelectUserAgent,
-                labelOf = { it.substringBefore('/') },
-            )
         }
 
-        SettingsSectionCard(title = "Обновление подписок") {
-            SettingsSwitchRow(
-                icon = Icons.Rounded.CloudDownload,
-                iconTint = VelaLime,
-                title = "Обновлять при запуске",
-                subtitle = "Автоматически синхронизировать подписки по расписанию провайдера",
-                checked = autoUpdateOnStart,
-                onCheckedChange = onToggleAutoUpdate,
-            )
-            VelaDivider()
-            SettingsSwitchRow(
-                icon = Icons.Rounded.Dns,
-                iconTint = VelaBlue,
-                title = "Обновлять через VPN",
-                subtitle = "Загружать подписки и базы через активный туннель",
-                checked = updateViaVpnEnabled,
-                onCheckedChange = onToggleUpdateViaVpn,
-            )
-            if (onOpenUrlSchemes != null) {
-                VelaDivider()
-                SettingsRow(
-                    icon = Icons.Rounded.Link,
-                    iconTint = VelaEmerald,
-                    title = "Схемы URL-адресов",
-                    subtitle = "vela://routing/, happ://, vless:// и другие",
-                    onClick = onOpenUrlSchemes,
-                    trailing = {
-                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = VelaMuted)
-                    },
+        // Subscription updates section
+        Column {
+            VelaSectionLabel(text = "Обновление подписок")
+            VelaGroupedCard(
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+            ) {
+                SettingsSwitchRow(
+                    icon = Icons.Rounded.Refresh,
+                    iconTint = VelaColors.AccentEmerald,
+                    title = "Обновлять при запуске",
+                    subtitle = "Автоматическая синхронизация по расписанию",
+                    checked = autoUpdateOnStart,
+                    onCheckedChange = onToggleAutoUpdate,
                 )
+                VelaGroupedDivider(horizontalPadding = 0.dp)
+                SettingsSwitchRow(
+                    icon = Icons.Rounded.Shield,
+                    iconTint = VelaColors.AccentEmerald,
+                    title = "Обновлять через VPN",
+                    subtitle = "Загружать подписки через активный туннель",
+                    checked = updateViaVpnEnabled,
+                    onCheckedChange = onToggleUpdateViaVpn,
+                )
+                if (onOpenUrlSchemes != null) {
+                    VelaGroupedDivider(horizontalPadding = 0.dp)
+                    SettingsRow(
+                        icon = Icons.Rounded.Link,
+                        iconTint = VelaColors.AccentEmerald,
+                        title = "Схемы URL-адресов",
+                        subtitle = "vela://routing/, happ://, vless:// и другие",
+                        onClick = onOpenUrlSchemes,
+                        trailing = {
+                            Icon(
+                                Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = VelaColors.AccentEmerald,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        },
+                    )
+                }
             }
         }
     }
@@ -755,32 +742,34 @@ internal fun PingSubscreen(
             .fillMaxSize()
             .navigationBarsPadding()
             .verticalScroll(rememberScrollState())
-            .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp),
+            .padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        SettingsSectionCard(title = "Метод замера задержки") {
-            SubscreenChips(
-                options = PingMode.entries.map { it.name },
-                selected = pingMode.name,
-                onSelect = { onSelectPingMode(PingMode.valueOf(it)) },
-                labelOf = { if (it == PingMode.URL_TEST.name) "Real-Delay (HTTP 204)" else "TCP Connect" },
-            )
+        Column {
+            VelaSectionLabel(text = "Метод замера задержки")
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                PingMode.entries.forEach { mode ->
+                    VelaPillChip(
+                        label = if (mode == PingMode.URL_TEST) "Real-Delay (HTTP 204)" else "TCP Connect",
+                        selected = pingMode == mode,
+                        onClick = { onSelectPingMode(mode) },
+                    )
+                }
+            }
         }
 
-        SettingsSectionCard(title = "Параметры проверки") {
-            SettingsRow(
-                icon = Icons.Rounded.Speed,
-                iconTint = VelaEmerald,
-                title = "URL проверки 204",
-                subtitle = "https://www.gstatic.com/generate_204",
-            )
-            VelaDivider()
-            SettingsRow(
-                icon = Icons.Rounded.Bolt,
-                iconTint = VelaAmber,
-                title = "Таймаут запроса",
-                subtitle = "4000 мс (TCP fallback для sing-box при статической проверке)",
-            )
+        Column {
+            VelaSectionLabel(text = "Параметры проверки")
+            VelaGroupedCard(modifier = Modifier.fillMaxWidth()) {
+                VelaKeyValueRow(label = "URL проверки", value = "gstatic.com/generate_204")
+                VelaGroupedDivider()
+                VelaKeyValueRow(label = "Таймаут", value = "4000 мс")
+            }
         }
     }
 }
@@ -809,7 +798,7 @@ internal fun GeoRoutingSubscreen(
             .fillMaxSize()
             .navigationBarsPadding()
             .verticalScroll(rememberScrollState())
-            .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp),
+            .padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         GeoManagerSectionCard(
@@ -830,17 +819,28 @@ internal fun GeoRoutingSubscreen(
             onImportLocalGeoFile = onImportLocalGeoFile,
         )
 
-        SettingsSectionCard(title = "Профили и правила маршрутизации") {
-            SettingsRow(
-                icon = Icons.AutoMirrored.Rounded.AltRoute,
-                iconTint = VelaEmerald,
-                title = "Открыть правила маршрутизации",
-                subtitle = "Импорт vela://routing/ и happ://routing/, пресеты и свои правила",
-                onClick = onOpenRoutingScreen,
-                trailing = {
-                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = VelaMuted)
-                },
-            )
+        Column {
+            VelaSectionLabel(text = "Маршрутизация")
+            VelaGroupedCard(
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+            ) {
+                SettingsRow(
+                    icon = Icons.AutoMirrored.Rounded.AltRoute,
+                    iconTint = VelaColors.AccentEmerald,
+                    title = "Правила и профили",
+                    subtitle = "Импорт vela://routing/, пресеты и свои правила",
+                    onClick = onOpenRoutingScreen,
+                    trailing = {
+                        Icon(
+                            Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = VelaColors.AccentEmerald,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    },
+                )
+            }
         }
     }
 }
@@ -855,8 +855,7 @@ internal fun BackupSubscreen(
             .fillMaxSize()
             .navigationBarsPadding()
             .verticalScroll(rememberScrollState())
-            .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+            .padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 28.dp),
     ) {
         BackupRestoreSectionCard(
             onExportBackup = onExportBackup,
@@ -885,14 +884,14 @@ internal fun UrlSchemesSubscreen(
             .fillMaxSize()
             .navigationBarsPadding()
             .verticalScroll(rememberScrollState())
-            .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp),
+            .padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         SettingsSectionCard(title = "Поддерживаемые схемы") {
             supportedSchemes.forEachIndexed { idx, (scheme, desc) ->
                 SettingsRow(
                     icon = Icons.Rounded.Link,
-                    iconTint = VelaEmerald,
+                    iconTint = VelaColors.AccentEmerald,
                     title = scheme,
                     subtitle = desc,
                 )
@@ -904,30 +903,21 @@ internal fun UrlSchemesSubscreen(
             OutlinedTextField(
                 value = testInput,
                 onValueChange = { testInput = it },
-                placeholder = { Text("vela://routing/add/... или vless://...", color = VelaMuted) },
+                placeholder = { Text("vela://routing/add/... или vless://...", color = VelaColors.TextSecondary) },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
                 colors = subscreenFieldColors(),
                 modifier = Modifier.fillMaxWidth(),
             )
             Spacer(Modifier.height(10.dp))
-            Button(
+            VelaPrimaryPillButton(
+                text = "Проверить схему",
+                enabled = testInput.isNotBlank(),
                 onClick = {
                     val trimmed = testInput.trim()
                     if (trimmed.isNotEmpty()) onTestUrlScheme(trimmed)
                 },
-                enabled = testInput.isNotBlank(),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = VelaEmerald,
-                    contentColor = Color(0xFF062013),
-                ),
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Проверить схему", fontWeight = FontWeight.SemiBold)
-            }
+            )
         }
     }
 }
@@ -943,64 +933,73 @@ internal fun LogsSubscreen(
     val clipboard = LocalClipboardManager.current
     var logFilter by remember { mutableStateOf<LogSource?>(null) }
 
+    val filterTabs = remember {
+        listOf(
+            "Все" to null,
+            "sing-box" to LogSource.entries.firstOrNull { it.tag.contains("sing", true) },
+            "Xray" to LogSource.entries.firstOrNull { it.tag.contains("xray", true) },
+            "tun" to LogSource.entries.firstOrNull { it.tag.contains("tun", true) },
+            "app" to LogSource.entries.firstOrNull { it.tag.contains("app", true) },
+        )
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .navigationBarsPadding()
             .verticalScroll(rememberScrollState())
-            .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp),
+            .padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        SettingsSectionCard(title = "Управление журналом") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                OutlinedButton(
-                    onClick = {
-                        val text = logs.joinToString("\n").ifBlank { "Логи пока пусты." }
-                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                            type = "text/plain"
-                            putExtra(Intent.EXTRA_TEXT, text)
-                        }
-                        context.startActivity(Intent.createChooser(sendIntent, "Экспорт логов"))
-                    },
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = VelaBlue),
-                    border = BorderStroke(1.dp, VelaBorder),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Icon(Icons.Default.Share, null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Экспорт")
-                }
-                OutlinedButton(
-                    onClick = onClearLogs,
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = VelaRed),
-                    border = BorderStroke(1.dp, VelaBorder),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Icon(Icons.Rounded.CleaningServices, null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Очистить")
-                }
+        // Horizontal source chips
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            filterTabs.forEach { (label, source) ->
+                val selected = logFilter == source && (source != null || label == "Все")
+                VelaPillChip(
+                    label = label,
+                    selected = selected,
+                    onClick = { logFilter = source },
+                )
             }
-            Spacer(Modifier.height(10.dp))
-            SubscreenChips(
-                options = listOf("ALL") + LogSource.entries.map { it.tag.trim('[', ']') },
-                selected = logFilter?.tag?.trim('[', ']') ?: "ALL",
-                onSelect = { tag ->
-                    logFilter = if (tag == "ALL") null else LogSource.entries.firstOrNull { it.tag.trim('[', ']') == tag }
+        }
+
+        // Export and Clear pills
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            VelaSecondaryPillButton(
+                text = "Экспорт",
+                contentColor = VelaColors.TextPrimary,
+                onClick = {
+                    val text = logs.joinToString("\n").ifBlank { "Логи пока пусты." }
+                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TEXT, text)
+                    }
+                    context.startActivity(Intent.createChooser(sendIntent, "Экспорт логов"))
                 },
+                modifier = Modifier.weight(1f),
+                height = 48.dp,
+            )
+            VelaSecondaryPillButton(
+                text = "Очистить",
+                contentColor = VelaColors.DangerCoral,
+                onClick = onClearLogs,
+                modifier = Modifier.weight(1f),
+                height = 48.dp,
             )
         }
 
         if (!lastCrashText.isNullOrBlank()) {
-            VelaCard(
+            VelaGroupedCard(
                 modifier = Modifier.fillMaxWidth(),
-                cornerRadius = 18.dp,
-                containerColor = VelaRed.copy(alpha = 0.10f),
+                borderColor = VelaColors.DangerCoral.copy(alpha = 0.45f),
                 contentPadding = PaddingValues(14.dp),
             ) {
                 Row(
@@ -1009,22 +1008,22 @@ internal fun LogsSubscreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.BugReport, null, tint = VelaRed, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Rounded.BugReport, null, tint = VelaColors.DangerCoral, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Последний краш", color = VelaRed, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                        Text("Последний краш", color = VelaColors.DangerCoral, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                     }
                     Row {
                         TextButton(onClick = { clipboard.setText(AnnotatedString(lastCrashText)) }) {
-                            Text("Копировать", fontSize = 12.sp)
+                            Text("Копировать", color = VelaColors.AccentEmerald, fontSize = 12.sp)
                         }
                         TextButton(onClick = onClearLastCrash) {
-                            Text("Скрыть", fontSize = 12.sp)
+                            Text("Скрыть", color = VelaColors.TextSecondary, fontSize = 12.sp)
                         }
                     }
                 }
                 Text(
                     text = lastCrashText.take(2500),
-                    color = VelaMuted,
+                    color = VelaColors.TextSecondary,
                     fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace,
                 )
@@ -1033,21 +1032,57 @@ internal fun LogsSubscreen(
 
         val displayed = remember(logs, logFilter) {
             val f = if (logFilter == null) logs else logs.filter { it.contains(logFilter!!.tag) }
-            f.takeLast(80)
+            f.takeLast(120)
         }
-        Surface(
-            color = VelaSurface,
-            shape = RoundedCornerShape(18.dp),
-            border = BorderStroke(1.dp, VelaBorder),
+        VelaGroupedCard(
             modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(14.dp),
         ) {
-            Text(
-                text = if (displayed.isEmpty()) "Логи пока не записаны." else displayed.joinToString("\n"),
-                color = VelaMuted,
-                fontSize = 11.sp,
-                fontFamily = FontFamily.Monospace,
-                modifier = Modifier.padding(14.dp),
-            )
+            if (displayed.isEmpty()) {
+                Text(
+                    text = "Логи пока не записаны.",
+                    color = VelaColors.TextSecondary,
+                    fontSize = 12.sp,
+                    fontFamily = FontFamily.Monospace,
+                )
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    displayed.forEach { line ->
+                        Text(
+                            text = formatColoredLogLine(line),
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun formatColoredLogLine(line: String): AnnotatedString {
+    val upper = line.uppercase()
+    val lineColor = when {
+        upper.contains("ERROR") || upper.contains("FATAL") || upper.contains("FAIL") || upper.contains("EXCEPTION") ->
+            VelaColors.DangerCoral
+        upper.contains("WARN") || upper.contains("TIMEOUT") ->
+            VelaColors.WarningAmber
+        else -> VelaColors.TextPrimary
+    }
+    val match = LOG_TIMESTAMP_REGEX.find(line)
+    return buildAnnotatedString {
+        if (match != null && match.range.first == 0) {
+            withStyle(SpanStyle(color = VelaColors.AccentEmerald)) {
+                append(line.substring(0, match.range.last + 1))
+            }
+            withStyle(SpanStyle(color = lineColor)) {
+                append(line.substring(match.range.last + 1))
+            }
+        } else {
+            withStyle(SpanStyle(color = lineColor)) {
+                append(line)
+            }
         }
     }
 }
@@ -1074,258 +1109,160 @@ internal fun AboutSubscreen(
             .fillMaxSize()
             .navigationBarsPadding()
             .verticalScroll(rememberScrollState())
-            .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+            .padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
-        SettingsSectionCard(title = "Обновления (GitHub Releases)") {
-            SettingsSwitchRow(
-                icon = Icons.Rounded.CloudDownload,
-                iconTint = VelaEmerald,
-                title = "Автопроверка обновлений",
-                subtitle = "Не чаще 1 раза в 24 часа при открытии приложения",
-                checked = autoCheckUpdatesEnabled,
-                onCheckedChange = onToggleAutoCheckUpdates,
+        // Large version card
+        VelaGroupedCard(
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 20.dp),
+        ) {
+            Text(
+                text = "Vela ${BuildConfig.VERSION_NAME}",
+                color = VelaColors.TextPrimary,
+                fontSize = 24.sp,
+                fontWeight = FontWeight.Bold,
             )
-            VelaDivider()
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "Сборка ${BuildConfig.VERSION_CODE}",
+                color = VelaColors.TextSecondary,
+                fontSize = 14.sp,
+            )
+        }
+
+        // Updates section
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            VelaSectionLabel(text = "Обновления")
+            VelaGroupedCard(
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
             ) {
-                Button(
-                    onClick = onCheckForUpdates,
-                    enabled = !isCheckingUpdate && updateDownloadState !is UpdateDownloadState.Downloading,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = VelaEmerald,
-                        contentColor = Color(0xFF062013),
-                    ),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text(
-                        text = if (isCheckingUpdate) "Проверка..." else "Проверить обновления",
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
+                SettingsSwitchRow(
+                    icon = Icons.Rounded.CloudDownload,
+                    iconTint = VelaColors.AccentEmerald,
+                    title = "Проверять автоматически",
+                    subtitle = "Раз в 24 часа при открытии",
+                    checked = autoCheckUpdatesEnabled,
+                    onCheckedChange = onToggleAutoCheckUpdates,
+                )
             }
+            VelaPrimaryPillButton(
+                text = if (isCheckingUpdate) "Проверка…" else "Проверить обновления",
+                loading = isCheckingUpdate,
+                enabled = !isCheckingUpdate && updateDownloadState !is UpdateDownloadState.Downloading,
+                onClick = onCheckForUpdates,
+            )
             if (!updateStatusMessage.isNullOrBlank()) {
                 Text(
                     text = updateStatusMessage,
-                    color = VelaMuted,
+                    color = VelaColors.TextSecondary,
                     fontSize = 12.sp,
-                    modifier = Modifier.padding(top = 8.dp),
+                    modifier = Modifier.padding(horizontal = 6.dp),
                 )
             }
             if (availableUpdate != null) {
-                Spacer(Modifier.height(10.dp))
-                VelaDivider()
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = "Доступна Vela v${availableUpdate.version}",
-                    color = VelaEmerald,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 14.sp,
-                )
-                Text(
-                    text = availableUpdate.apkAssetName,
-                    color = VelaMuted,
-                    fontSize = 11.sp,
-                    fontFamily = FontFamily.Monospace,
-                )
-                Spacer(Modifier.height(8.dp))
-                when (updateDownloadState) {
-                    is UpdateDownloadState.Downloading -> {
-                        val total = updateDownloadState.totalBytes
-                        val frac = if (total > 0L) (updateDownloadState.downloadedBytes.toFloat() / total.toFloat()).coerceIn(0f, 1f) else null
-                        if (frac != null) {
-                            androidx.compose.material3.LinearProgressIndicator(
-                                progress = { frac },
-                                color = VelaEmerald,
-                                trackColor = VelaSurfaceHigh,
+                VelaGroupedCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    borderColor = VelaColors.AccentEmerald.copy(alpha = 0.45f),
+                    contentPadding = PaddingValues(16.dp),
+                ) {
+                    Text(
+                        text = "Доступна Vela v${availableUpdate.version}",
+                        color = VelaColors.AccentEmerald,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 15.sp,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = availableUpdate.apkAssetName,
+                        color = VelaColors.TextSecondary,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    when (updateDownloadState) {
+                        is UpdateDownloadState.Downloading -> {
+                            val total = updateDownloadState.totalBytes
+                            val frac = if (total > 0L) (updateDownloadState.downloadedBytes.toFloat() / total.toFloat()).coerceIn(0f, 1f) else null
+                            if (frac != null) {
+                                LinearProgressIndicator(
+                                    progress = { frac },
+                                    color = VelaColors.AccentEmerald,
+                                    trackColor = VelaColors.SurfaceElevated,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            } else {
+                                LinearProgressIndicator(
+                                    color = VelaColors.AccentEmerald,
+                                    trackColor = VelaColors.SurfaceElevated,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Row(
                                 modifier = Modifier.fillMaxWidth(),
-                            )
-                        } else {
-                            androidx.compose.material3.LinearProgressIndicator(
-                                color = VelaEmerald,
-                                trackColor = VelaSurfaceHigh,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-                        Spacer(Modifier.height(4.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = updateDownloadState.label,
-                                color = VelaMuted,
-                                fontSize = 11.sp,
-                                modifier = Modifier.weight(1f),
-                            )
-                            TextButton(onClick = onCancelUpdateDownload) {
-                                Text("Отмена", color = VelaRed)
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(updateDownloadState.label, color = VelaColors.TextSecondary, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                                TextButton(onClick = onCancelUpdateDownload) {
+                                    Text("Отмена", color = VelaColors.DangerCoral)
+                                }
                             }
                         }
-                    }
-                    is UpdateDownloadState.ReadyToInstall -> {
-                        Button(
-                            onClick = onInstallDownloadedUpdate,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = VelaEmerald,
-                                contentColor = Color(0xFF062013),
-                            ),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text("Установить v${availableUpdate.version}", fontWeight = FontWeight.SemiBold)
+                        is UpdateDownloadState.ReadyToInstall -> {
+                            VelaPrimaryPillButton(
+                                text = "Установить v${availableUpdate.version}",
+                                onClick = onInstallDownloadedUpdate,
+                                height = 48.dp,
+                            )
                         }
-                    }
-                    else -> {
-                        Button(
-                            onClick = { onDownloadAndInstallUpdate(availableUpdate) },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = VelaEmerald,
-                                contentColor = Color(0xFF062013),
-                            ),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text("Скачать и проверить SHA-256", fontWeight = FontWeight.SemiBold)
+                        else -> {
+                            VelaPrimaryPillButton(
+                                text = "Скачать и проверить SHA-256",
+                                onClick = { onDownloadAndInstallUpdate(availableUpdate) },
+                                height = 48.dp,
+                            )
                         }
                     }
                 }
             }
         }
 
-        SettingsSectionCard(title = "Vela VPN") {
-            SettingsRow(
-                icon = Icons.Rounded.Info,
-                iconTint = VelaEmerald,
-                title = "Версия приложения",
-                subtitle = "Vela v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
-            )
-            VelaDivider()
-            SettingsRow(
-                icon = Icons.Rounded.Memory,
-                iconTint = if (RustCoreBridge.isNativeAvailable) VelaEmerald else VelaAmber,
-                title = "Нативное ядро RustCore",
-                subtitle = if (RustCoreBridge.isNativeAvailable) {
-                    "libvela_core.so активно (${RustCoreBridge.loadStatusMessage})"
-                } else {
-                    "Фолбэк на Kotlin (${RustCoreBridge.loadStatusMessage})"
-                },
-            )
-            VelaDivider()
-            SettingsRow(
-                icon = Icons.Rounded.Bolt,
-                iconTint = if (velaTunVersion != null) VelaEmerald else VelaAmber,
-                title = "Прямой движок Vela TUN",
-                subtitle = if (velaTunVersion != null) {
-                    "Активен: $velaTunVersion (sing-tun / gVisor)"
-                } else {
-                    "Недоступен на текущем ABI (нет libvelatunjni.so)"
-                },
-            )
-            VelaDivider()
-            SettingsRow(
-                icon = Icons.Rounded.Dns,
-                iconTint = VelaBlue,
-                title = "Сетевые ядра",
-                subtitle = "Vela TUN (Go/gVisor) · Xray-core · sing-box (Libbox)",
-            )
-        }
-    }
-}
-
-@Composable
-private fun SubscreenChoiceChip(
-    label: String,
-    selected: Boolean,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit,
-) {
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(12.dp),
-        color = if (selected) VelaActiveFill else VelaSurfaceHigh,
-        border = BorderStroke(1.dp, if (selected) VelaActiveBorder else VelaBorder),
-        onClick = onClick,
-    ) {
-        Box(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = label,
-                color = if (selected) VelaEmerald else VelaMuted,
-                fontSize = 13.sp,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun SubscreenChips(
-    options: List<String>,
-    selected: String,
-    onSelect: (String) -> Unit,
-    labelOf: (String) -> String = { it },
-) {
-    val haptics = LocalHapticFeedback.current
-    FlowRow(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        options.forEach { option ->
-            val isSelected = option == selected
-            FilterChip(
-                selected = isSelected,
-                onClick = {
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onSelect(option)
-                },
-                label = {
-                    Text(
-                        text = labelOf(option),
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontFeatureSettings = VELA_TNUM,
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                        ),
-                    )
-                },
-                shape = RoundedCornerShape(12.dp),
-                colors = FilterChipDefaults.filterChipColors(
-                    containerColor = VelaSurfaceHigh,
-                    labelColor = VelaMuted,
-                    selectedContainerColor = VelaActiveFill,
-                    selectedLabelColor = VelaEmerald,
-                ),
-                border = FilterChipDefaults.filterChipBorder(
-                    enabled = true,
-                    selected = isSelected,
-                    borderColor = VelaBorder,
-                    selectedBorderColor = VelaActiveBorder,
-                ),
-            )
+        // Components section
+        Column {
+            VelaSectionLabel(text = "Компоненты")
+            VelaGroupedCard(modifier = Modifier.fillMaxWidth()) {
+                VelaKeyValueRow(
+                    label = "RustCore",
+                    value = if (RustCoreBridge.isNativeAvailable) "Активно" else "Kotlin fallback",
+                    valueColor = if (RustCoreBridge.isNativeAvailable) VelaColors.AccentEmerald else VelaColors.WarningAmber,
+                )
+                VelaGroupedDivider()
+                VelaKeyValueRow(label = "Xray-core", value = "Встроен")
+                VelaGroupedDivider()
+                VelaKeyValueRow(
+                    label = "Vela TUN",
+                    value = velaTunVersion ?: "Недоступен",
+                    valueColor = if (velaTunVersion != null) VelaColors.AccentEmerald else VelaColors.WarningAmber,
+                )
+                VelaGroupedDivider()
+                VelaKeyValueRow(label = "sing-box", value = "Libbox")
+            }
         }
     }
 }
 
 @Composable
 private fun subscreenFieldColors() = OutlinedTextFieldDefaults.colors(
-    focusedBorderColor = VelaEmerald,
-    unfocusedBorderColor = VelaBorder,
-    focusedLabelColor = VelaEmerald,
-    unfocusedLabelColor = VelaMuted,
-    focusedTextColor = VelaText,
-    unfocusedTextColor = VelaText,
-    cursorColor = VelaEmerald,
-    focusedContainerColor = VelaSurfaceHigh,
-    unfocusedContainerColor = VelaSurfaceHigh,
+    focusedBorderColor = VelaColors.AccentEmerald,
+    unfocusedBorderColor = VelaColors.BorderSubtle,
+    focusedLabelColor = VelaColors.AccentEmerald,
+    unfocusedLabelColor = VelaColors.TextSecondary,
+    focusedTextColor = VelaColors.TextPrimary,
+    unfocusedTextColor = VelaColors.TextPrimary,
+    cursorColor = VelaColors.AccentEmerald,
+    focusedContainerColor = VelaColors.SurfaceElevated,
+    unfocusedContainerColor = VelaColors.SurfaceElevated,
 )

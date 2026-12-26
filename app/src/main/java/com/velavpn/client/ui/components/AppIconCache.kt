@@ -117,7 +117,7 @@ fun AsyncAppIcon(
     } else {
         Box(
             modifier = modifier
-                .clip(RoundedCornerShape(10.dp))
+                .clip(RoundedCornerShape(12.dp))
                 .background(VelaSurfaceHigh),
             contentAlignment = Alignment.Center,
         ) {
