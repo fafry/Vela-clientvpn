@@ -248,6 +248,14 @@ pub async fn run_network_diagnostics(
                     latency_ms: Some(ms),
                 }
             }
+            Ok((code, _, _)) => DiagCheck {
+                id: "ipv4".into(),
+                title: "Внешний IPv4".into(),
+                status: DiagCheckStatus::Error,
+                summary: format!("HTTP {code}"),
+                detail: "Источник: 1.1.1.1/cdn-cgi/trace".into(),
+                latency_ms: None,
+            },
             Err(e) => DiagCheck {
                 id: "ipv4".into(),
                 title: "Внешний IPv4".into(),
@@ -299,6 +307,14 @@ pub async fn run_network_diagnostics(
                 summary: "Доступно (резерв)".into(),
                 detail: "https://www.gstatic.com/generate_204".into(),
                 latency_ms: Some(ms),
+            },
+            Ok((code, _, _)) => DiagCheck {
+                id: "http204".into(),
+                title: "Связность HTTP 204".into(),
+                status: DiagCheckStatus::Error,
+                summary: format!("Неожиданный HTTP {code}"),
+                detail: "https://www.gstatic.com/generate_204".into(),
+                latency_ms: None,
             },
             Err(e) => DiagCheck {
                 id: "http204".into(),

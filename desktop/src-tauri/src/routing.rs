@@ -532,12 +532,17 @@ pub fn decode_profile(raw_input: &str) -> Result<RoutingProfile, String> {
         for raw in items {
             let (norm, kind) = normalize_target(raw)
                 .ok_or_else(|| format!("Невалидное правило в {label}: '{raw}'"))?;
-            let target = match kind {
-                TargetKind::Domain => dom_dst,
-                TargetKind::IpCidr => ip_dst,
-            };
-            if !target.contains(&norm) {
-                target.push(norm);
+            match kind {
+                TargetKind::Domain => {
+                    if !dom_dst.contains(&norm) {
+                        dom_dst.push(norm);
+                    }
+                }
+                TargetKind::IpCidr => {
+                    if !ip_dst.contains(&norm) {
+                        ip_dst.push(norm);
+                    }
+                }
             }
         }
         Ok(())
