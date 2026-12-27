@@ -127,7 +127,7 @@ fun AutoSelectPickerCard(
                 )
                 Text(
                     text = if (selected && !nodeSummary.isNullOrBlank()) {
-                        "Сервер с лучшим пингом · ${ServerDisplayFormatter.stripLeadingFlagEmoji(nodeSummary)}"
+                        "Сервер с лучшим пингом · ${ServerBadgeFormatter.resolve(nodeSummary).cleanTitle}"
                     } else {
                         "Сервер с лучшим пингом"
                     },
@@ -173,7 +173,7 @@ fun ChainCreatorDialog(
             val entry = entryNode
             val exit = exitNode
             name = if (entry != null && exit != null) {
-                "${ServerDisplayFormatter.stripLeadingFlagEmoji(entry.name).take(18)} → ${ServerDisplayFormatter.stripLeadingFlagEmoji(exit.name).take(18)}"
+                "${ServerBadgeFormatter.resolve(entry.name, entry.countryCode, entry.flagEmoji).cleanTitle.take(18)} → ${ServerBadgeFormatter.resolve(exit.name, exit.countryCode, exit.flagEmoji).cleanTitle.take(18)}"
             } else {
                 ""
             }
@@ -198,7 +198,7 @@ fun ChainCreatorDialog(
                     val x = exitNode
                     if (e != null && x != null) {
                         val finalName = name.trim().ifEmpty {
-                            "${ServerDisplayFormatter.stripLeadingFlagEmoji(e.name)} → ${ServerDisplayFormatter.stripLeadingFlagEmoji(x.name)}"
+                            "${ServerBadgeFormatter.resolve(e.name, e.countryCode, e.flagEmoji).cleanTitle} → ${ServerBadgeFormatter.resolve(x.name, x.countryCode, x.flagEmoji).cleanTitle}"
                         }
                         onCreateChain(finalName, e.id, x.id)
                         onDismiss()
@@ -285,7 +285,10 @@ private fun VelaNodePicker(
         onExpandedChange = onExpandedChange,
     ) {
         OutlinedTextField(
-            value = selectedNode?.let { ServerDisplayFormatter.stripLeadingFlagEmoji(it.name) } ?: "",
+            value = selectedNode?.let {
+                val b = ServerBadgeFormatter.resolve(it.name, it.countryCode, it.flagEmoji)
+                "${b.code} · ${b.cleanTitle}"
+            } ?: "",
             onValueChange = {},
             readOnly = true,
             label = { Text(label, color = VelaColors.TextSecondary, fontSize = 12.sp) },
@@ -320,12 +323,19 @@ private fun VelaNodePicker(
                 nodes.forEach { node ->
                     DropdownMenuItem(
                         text = {
-                            Text(
-                                text = "${node.countryCode.uppercase().take(2)} · ${ServerDisplayFormatter.stripLeadingFlagEmoji(node.name)}",
-                                color = if (node.id == selectedNode?.id) VelaColors.AccentEmerald else VelaColors.TextPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            val b = ServerBadgeFormatter.resolve(node.name, node.countryCode, node.flagEmoji)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                VelaServerCodeBadge(code = b.code, size = 28.dp, cornerRadius = 8.dp)
+                                Text(
+                                    text = b.cleanTitle,
+                                    color = if (node.id == selectedNode?.id) VelaColors.AccentEmerald else VelaColors.TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         },
                         onClick = {
                             onNodeSelected(node)
@@ -420,9 +430,11 @@ private fun ChainRow(
             .padding(start = 16.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        VelaCountryBadge(
-            code = exit?.countryCode ?: "XX",
-            size = 38.dp,
+        val exitBadge = exit?.let { ServerBadgeFormatter.resolve(it.name, it.countryCode, it.flagEmoji) }
+        val entryBadge = entry?.let { ServerBadgeFormatter.resolve(it.name, it.countryCode, it.flagEmoji) }
+        VelaServerCodeBadge(
+            code = exitBadge?.code ?: "CH",
+            size = 40.dp,
             textColor = if (isActive) VelaColors.AccentEmerald else VelaColors.TextPrimary,
         )
         Spacer(Modifier.width(12.dp))
@@ -431,7 +443,7 @@ private fun ChainRow(
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Text(
-                text = chain.name,
+                text = ServerBadgeFormatter.resolve(chain.name, exit?.countryCode).cleanTitle,
                 color = VelaColors.TextPrimary,
                 fontSize = 15.sp,
                 fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
@@ -446,7 +458,11 @@ private fun ChainRow(
                 )
             } else {
                 Text(
-                    text = if (isActive) "Выбран · ${entry!!.countryCode} → ${exit!!.countryCode}" else "${entry!!.name} → ${exit!!.name}",
+                    text = if (isActive) {
+                        "Выбран · ${entryBadge!!.code} → ${exitBadge!!.code}"
+                    } else {
+                        "${entryBadge!!.cleanTitle} → ${exitBadge!!.cleanTitle}"
+                    },
                     color = if (isActive) VelaColors.AccentEmerald else VelaColors.TextSecondary,
                     fontSize = 12.sp,
                     maxLines = 1,
@@ -531,19 +547,30 @@ fun NodeQrBottomSheet(
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Text(
-                text = "QR-код подключения",
-                color = VelaColors.TextPrimary,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.Bold,
-            )
-            Text(
-                text = ServerDisplayFormatter.stripLeadingFlagEmoji(node.name),
-                color = VelaColors.TextSecondary,
-                fontSize = 14.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            val qrBadge = remember(node.name, node.countryCode, node.flagEmoji) {
+                ServerBadgeFormatter.resolve(node.name, node.countryCode, node.flagEmoji)
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                VelaServerCodeBadge(code = qrBadge.code, size = 38.dp)
+                Column {
+                    Text(
+                        text = "QR-код подключения",
+                        color = VelaColors.TextPrimary,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = qrBadge.cleanTitle,
+                        color = VelaColors.TextSecondary,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
 
             when (val p = payload) {
                 is NodeSharePayload.Ready -> {

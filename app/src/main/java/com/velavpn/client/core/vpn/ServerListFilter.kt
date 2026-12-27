@@ -1,6 +1,7 @@
 package com.velavpn.client.core.vpn
 
 import com.velavpn.client.data.db.ServerNodeEntity
+import com.velavpn.client.ui.components.ServerBadgeFormatter
 
 enum class ServerSortOrder(val label: String) {
     DEFAULT("По порядку"),
@@ -57,7 +58,10 @@ object ServerListFilter {
     ): Boolean {
         val q = query.trim()
         if (q.isEmpty()) return true
+        val badge = ServerBadgeFormatter.resolve(node.name, node.countryCode, node.flagEmoji)
         return node.name.contains(q, ignoreCase = true) ||
+            badge.cleanTitle.contains(q, ignoreCase = true) ||
+            badge.code.contains(q, ignoreCase = true) ||
             node.host.contains(q, ignoreCase = true) ||
             node.countryCode.contains(q, ignoreCase = true) ||
             node.flagEmoji.contains(q) ||

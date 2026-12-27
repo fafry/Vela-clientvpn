@@ -111,14 +111,14 @@ import com.velavpn.client.data.db.SubscriptionWithNodes
 import com.velavpn.client.ui.MainUiState
 import com.velavpn.client.ui.SpeedSample
 import com.velavpn.client.ui.components.NodeQrBottomSheet
-import com.velavpn.client.ui.components.ServerDisplayFormatter
+import com.velavpn.client.ui.components.ServerBadgeFormatter
 import com.velavpn.client.ui.components.VELA_TNUM
 import com.velavpn.client.ui.components.VelaCircleIconButton
-import com.velavpn.client.ui.components.VelaCountryBadge
 import com.velavpn.client.ui.components.VelaGroupedCard
 import com.velavpn.client.ui.components.VelaGroupedDivider
 import com.velavpn.client.ui.components.VelaOledBackground
 import com.velavpn.client.ui.components.VelaSecondaryPillButton
+import com.velavpn.client.ui.components.VelaServerCodeBadge
 import com.velavpn.client.ui.components.bounceClick
 import com.velavpn.client.ui.theme.VelaColors
 import kotlinx.coroutines.delay
@@ -750,10 +750,17 @@ private fun SelectedServerCard(
 ) {
     val selected = state.selectedNode
     val chain = state.activeChain
+    val exitNode = chain?.let { c -> allNodes.firstOrNull { it.id == c.exitNodeId } }
+    val selectedBadge = remember(selected?.name, selected?.countryCode, selected?.flagEmoji) {
+        selected?.let { ServerBadgeFormatter.resolve(it.name, it.countryCode, it.flagEmoji) }
+    }
+    val exitBadge = remember(exitNode?.name, exitNode?.countryCode, exitNode?.flagEmoji) {
+        exitNode?.let { ServerBadgeFormatter.resolve(it.name, it.countryCode, it.flagEmoji) }
+    }
     val badgeCode = when {
-        state.autoSelectModeEnabled && chain == null -> selected?.countryCode ?: "AU"
-        chain != null -> allNodes.firstOrNull { it.id == chain.exitNodeId }?.countryCode ?: "CH"
-        selected != null -> selected.countryCode
+        state.autoSelectModeEnabled && chain == null -> selectedBadge?.code ?: "AU"
+        chain != null -> exitBadge?.code ?: "CH"
+        selectedBadge != null -> selectedBadge.code
         else -> "XX"
     }
     val serverTitle = resolveCleanTargetTitle(state, allNodes, activeSubTitle)
@@ -772,7 +779,7 @@ private fun SelectedServerCard(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            VelaCountryBadge(
+            VelaServerCodeBadge(
                 code = badgeCode,
                 size = 40.dp,
                 cornerRadius = 12.dp,
@@ -1056,9 +1063,13 @@ private fun SubscriptionCard(
                         val exit = allNodes.firstOrNull { it.id == chain.exitNodeId }
                         val isMissing = entry == null || exit == null
                         val selected = state.activeChainId == chain.id
+                        val exitCode = exit?.let {
+                            ServerBadgeFormatter.codeOnly(it.name, it.countryCode, it.flagEmoji)
+                        } ?: "CH"
+                        val chainTitle = ServerBadgeFormatter.resolve(chain.name, exit?.countryCode).cleanTitle
                         InlineServerItemRow(
-                            badgeCode = exit?.countryCode ?: "CH",
-                            title = chain.name,
+                            badgeCode = exitCode,
+                            title = chainTitle,
                             subtitle = when {
                                 isMissing -> "Узел недоступен"
                                 selected -> "Выбран"
@@ -1078,9 +1089,12 @@ private fun SubscriptionCard(
 
                     items(sortedNodes, key = { it.id }) { node ->
                         val isSelected = !state.autoSelectModeEnabled && state.activeChainId == null && node.id == state.selectedNodeId
+                        val badge = remember(node.name, node.countryCode, node.flagEmoji) {
+                            ServerBadgeFormatter.resolve(node.name, node.countryCode, node.flagEmoji)
+                        }
                         InlineServerItemRow(
-                            badgeCode = node.countryCode,
-                            title = ServerDisplayFormatter.stripLeadingFlagEmoji(node.name),
+                            badgeCode = badge.code,
+                            title = badge.cleanTitle,
                             subtitle = when {
                                 isSelected && state.showTechnicalDetails -> "Выбран · ${node.protocol.uppercase()}"
                                 isSelected -> "Выбран"
@@ -1130,7 +1144,7 @@ private fun InlineServerItemRow(
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        VelaCountryBadge(code = badgeCode, size = 34.dp, cornerRadius = 10.dp)
+        VelaServerCodeBadge(code = badgeCode, size = 34.dp, cornerRadius = 10.dp)
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
@@ -1261,7 +1275,10 @@ private fun QuickGlobeSheetContent(
                 }
                 info != null -> {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        VelaCountryBadge(code = info.countryCode, size = 40.dp)
+                        VelaServerCodeBadge(
+                            code = ServerBadgeFormatter.codeOnly(info.country, info.countryCode, info.flagEmoji),
+                            size = 40.dp,
+                        )
                         Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
@@ -1531,7 +1548,7 @@ private fun resolveCleanTargetTitle(
     if (state.autoSelectModeEnabled && state.activeChainId == null) {
         val current = state.selectedNode
         return if (current != null) {
-            "Авто · ${ServerDisplayFormatter.stripLeadingFlagEmoji(current.name)}"
+            "Авто · ${ServerBadgeFormatter.resolve(current.name, current.countryCode, current.flagEmoji).cleanTitle}"
         } else {
             "Автовыбор"
         }
@@ -1540,15 +1557,16 @@ private fun resolveCleanTargetTitle(
     if (chain != null) {
         val entry = allNodes.firstOrNull { it.id == chain.entryNodeId }
         val exit = allNodes.firstOrNull { it.id == chain.exitNodeId }
+        val cleanChainName = ServerBadgeFormatter.resolve(chain.name, exit?.countryCode).cleanTitle
         return if (entry == null || exit == null) {
-            "${chain.name} (недоступен)"
+            "$cleanChainName (недоступен)"
         } else {
-            chain.name
+            cleanChainName
         }
     }
     val selected = state.selectedNode
     if (selected != null) {
-        return ServerDisplayFormatter.stripLeadingFlagEmoji(selected.name)
+        return ServerBadgeFormatter.resolve(selected.name, selected.countryCode, selected.flagEmoji).cleanTitle
     }
     return activeSubTitle?.take(28)?.ifBlank { "Сервер не выбран" } ?: "Сервер не выбран"
 }

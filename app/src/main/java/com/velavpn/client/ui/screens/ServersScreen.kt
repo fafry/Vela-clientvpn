@@ -85,16 +85,16 @@ import com.velavpn.client.ui.components.AutoSelectPickerCard
 import com.velavpn.client.ui.components.ChainCreatorDialog
 import com.velavpn.client.ui.components.NodeQrBottomSheet
 import com.velavpn.client.ui.components.ProxyChainsListSection
-import com.velavpn.client.ui.components.ServerDisplayFormatter
+import com.velavpn.client.ui.components.ServerBadgeFormatter
 import com.velavpn.client.ui.components.VELA_TNUM
 import com.velavpn.client.ui.components.VelaCircleIconButton
-import com.velavpn.client.ui.components.VelaCountryBadge
 import com.velavpn.client.ui.components.VelaGroupedCard
 import com.velavpn.client.ui.components.VelaGroupedDivider
 import com.velavpn.client.ui.components.VelaOledBackground
 import com.velavpn.client.ui.components.VelaPillChip
 import com.velavpn.client.ui.components.VelaScreenHeader
 import com.velavpn.client.ui.components.VelaSearchPillField
+import com.velavpn.client.ui.components.VelaServerCodeBadge
 import com.velavpn.client.ui.theme.VelaColors
 import kotlinx.serialization.json.Json
 
@@ -463,8 +463,8 @@ fun ServersScreen(
                                             node.id == state.selectedNodeId
                                         val isFav = node.id in state.favoriteNodeIds
                                         var menuOpen by remember { mutableStateOf(false) }
-                                        val cleanName = remember(node.name) {
-                                            ServerDisplayFormatter.stripLeadingFlagEmoji(node.name)
+                                        val badge = remember(node.name, node.countryCode, node.flagEmoji) {
+                                            ServerBadgeFormatter.resolve(node.name, node.countryCode, node.flagEmoji)
                                         }
 
                                         Row(
@@ -483,16 +483,16 @@ fun ServersScreen(
                                                 .padding(start = 14.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
-                                            VelaCountryBadge(
-                                                code = node.countryCode,
-                                                size = 38.dp,
+                                            VelaServerCodeBadge(
+                                                code = badge.code,
+                                                size = 40.dp,
                                                 cornerRadius = 12.dp,
                                             )
                                             Spacer(Modifier.width(12.dp))
                                             Column(modifier = Modifier.weight(1f)) {
                                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                                     Text(
-                                                        text = cleanName,
+                                                        text = badge.cleanTitle,
                                                         color = VelaColors.TextPrimary,
                                                         fontSize = 15.sp,
                                                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
@@ -825,11 +825,30 @@ private fun WireGuardNodeEditDialog(
         containerColor = VelaColors.SurfaceCard,
         shape = RoundedCornerShape(24.dp),
         title = {
-            Text(
-                if (spec.hasAmneziaWgParams) "Параметры AmneziaWG" else "Параметры WireGuard",
-                color = VelaColors.TextPrimary,
-                fontWeight = FontWeight.Bold,
-            )
+            val badge = remember(node.name, node.countryCode, node.flagEmoji) {
+                ServerBadgeFormatter.resolve(node.name, node.countryCode, node.flagEmoji)
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                VelaServerCodeBadge(code = badge.code, size = 34.dp, cornerRadius = 10.dp)
+                Column {
+                    Text(
+                        if (spec.hasAmneziaWgParams) "Параметры AmneziaWG" else "Параметры WireGuard",
+                        color = VelaColors.TextPrimary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 17.sp,
+                    )
+                    Text(
+                        badge.cleanTitle,
+                        color = VelaColors.TextSecondary,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         },
         text = {
             Column(

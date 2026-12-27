@@ -668,13 +668,14 @@ fun VelaKeyValueRow(
 }
 
 /**
- * Rounded square country code badge (e.g. FI, DE, FR, ES) on SurfaceElevated.
+ * Monochrome rounded-square server code badge (e.g. FI, DE, FR, ES) on SurfaceElevated.
+ * Zero borders and zero color emojis.
  */
 @Composable
-fun VelaCountryBadge(
+fun VelaServerCodeBadge(
     code: String,
     modifier: Modifier = Modifier,
-    size: Dp = 38.dp,
+    size: Dp = 40.dp,
     cornerRadius: Dp = 12.dp,
     textColor: Color = VelaColors.TextPrimary,
 ) {
@@ -689,12 +690,33 @@ fun VelaCountryBadge(
         Text(
             text = cleanCode,
             color = textColor,
-            fontSize = if (size >= 40.dp) 13.sp else 12.sp,
+            fontSize = 13.sp,
             fontWeight = FontWeight.SemiBold,
             letterSpacing = 0.4.sp,
             maxLines = 1,
+            softWrap = false,
         )
     }
+}
+
+/**
+ * Compatibility alias delegating to [VelaServerCodeBadge].
+ */
+@Composable
+fun VelaCountryBadge(
+    code: String,
+    modifier: Modifier = Modifier,
+    size: Dp = 38.dp,
+    cornerRadius: Dp = 12.dp,
+    textColor: Color = VelaColors.TextPrimary,
+) {
+    VelaServerCodeBadge(
+        code = code,
+        modifier = modifier,
+        size = size,
+        cornerRadius = cornerRadius,
+        textColor = textColor,
+    )
 }
 
 private data class OledTabItem(
