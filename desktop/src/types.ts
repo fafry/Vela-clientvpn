@@ -116,11 +116,67 @@ export interface VpnSnapshot {
   lastError: string | null;
 }
 
+export interface RoutingProfile {
+  id: string;
+  name: string;
+  preset: string;
+  bypassCountryCode: string;
+  bypassLan: boolean;
+  bypassRu: boolean;
+  directDomains: string[];
+  proxyDomains: string[];
+  blockDomains: string[];
+  directIps: string[];
+  proxyIps: string[];
+  blockIps: string[];
+  disabledPatterns: string[];
+  updatedAtMs: number;
+}
+
+export interface BackupImportSummary {
+  subscriptionsRestored: number;
+  manualNodesRestored: number;
+  routingProfilesRestored: number;
+  favoritesRestored: number;
+  chainsRestored: number;
+}
+
+export type DiagCheckStatus = "ok" | "warning" | "error";
+
+export interface DiagCheck {
+  id: string;
+  title: string;
+  status: DiagCheckStatus;
+  summary: string;
+  detail: string;
+  latencyMs: number | null;
+}
+
+export interface DiagnosticsSnapshot {
+  ranAtMs: number;
+  overallStatus: DiagCheckStatus;
+  summaryLines: [string, string][];
+  checks: DiagCheck[];
+  sanitizedReport: string;
+}
+
+export interface DesktopUpdateInfo {
+  currentVersion: string;
+  latestVersion: string;
+  updateAvailable: boolean;
+  releaseUrl: string;
+  assetName: string | null;
+  assetDownloadUrl: string | null;
+  assetSizeBytes: number | null;
+}
+
 export interface AppSnapshot {
   subscriptions: DesktopSubscriptionView[];
   servers: DesktopServerView[];
   selectedServerId: string | null;
   chainExitServerId: string | null;
+  routingProfiles: RoutingProfile[];
+  activeRoutingProfileId: string | null;
   settings: DesktopSettings;
   vpn: VpnSnapshot;
   stats: TrafficStats;

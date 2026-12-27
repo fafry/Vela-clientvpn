@@ -3,8 +3,12 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AppSnapshot,
   AwgEditParams,
+  BackupImportSummary,
   DesktopSettings,
+  DesktopUpdateInfo,
+  DiagnosticsSnapshot,
   LogEntry,
+  RoutingProfile,
   ServiceStatus,
   TrafficStats,
   VpnSnapshot,
@@ -18,6 +22,8 @@ const fallbackSnapshot: AppSnapshot = {
   servers: [],
   selectedServerId: null,
   chainExitServerId: null,
+  routingProfiles: [],
+  activeRoutingProfileId: null,
   settings: {
     showTechnicalDetails: false,
     autoSelect: true,
@@ -129,6 +135,32 @@ export const api = {
   exportLogsText: () => invoke<string>("export_logs_text"),
   updateSettings: (settings: DesktopSettings) =>
     invoke<AppSnapshot>("update_settings", { settings }),
+  setActiveRoutingProfile: (profileId: string, templateKind?: string) =>
+    invoke<AppSnapshot>("set_active_routing_profile", {
+      profileId,
+      templateKind,
+    }),
+  exportRoutingProfileUri: (profileId: string) =>
+    invoke<string>("export_routing_profile_uri", { profileId }),
+  previewRoutingProfile: (rawInput: string) =>
+    invoke<RoutingProfile>("preview_routing_profile", { rawInput }),
+  importRoutingProfile: (rawInput: string) =>
+    invoke<AppSnapshot>("import_routing_profile", { rawInput }),
+  exportBackupJson: (includeSubscriptionUrls: boolean, password?: string) =>
+    invoke<string>("export_backup_json", {
+      includeSubscriptionUrls,
+      password,
+    }),
+  importBackupJson: (rawJson: string, password?: string) =>
+    invoke<[AppSnapshot, BackupImportSummary]>("import_backup_json", {
+      rawJson,
+      password,
+    }),
+  isBackupEncrypted: (rawJson: string) =>
+    invoke<boolean>("is_backup_encrypted", { rawJson }),
+  runNetworkDiagnostics: () =>
+    invoke<DiagnosticsSnapshot>("run_network_diagnostics"),
+  checkDesktopUpdate: () => invoke<DesktopUpdateInfo>("check_desktop_update"),
   onLog: async (cb: (entry: LogEntry) => void): Promise<UnlistenFn> => {
     if (!isTauriEnv()) return () => {};
     return listen<LogEntry>("vela://log", (ev) => cb(ev.payload));

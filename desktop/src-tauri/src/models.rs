@@ -430,6 +430,8 @@ pub struct AppSnapshot {
     pub servers: Vec<DesktopServerView>,
     pub selected_server_id: Option<String>,
     pub chain_exit_server_id: Option<String>,
+    pub routing_profiles: Vec<crate::routing::RoutingProfile>,
+    pub active_routing_profile_id: Option<String>,
     pub settings: DesktopSettings,
     pub vpn: VpnSnapshot,
     pub stats: TrafficStats,
@@ -439,12 +441,14 @@ pub struct AppSnapshot {
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct PersistedState {
     pub subscriptions: Vec<DesktopSubscription>,
     pub servers: Vec<DesktopServer>,
     pub selected_server_id: Option<String>,
     pub chain_exit_server_id: Option<String>,
+    pub routing_profiles: Vec<crate::routing::RoutingProfile>,
+    pub active_routing_profile_id: Option<String>,
     pub settings: DesktopSettings,
 }
 

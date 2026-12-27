@@ -269,8 +269,21 @@ impl CoreRunner {
         server: &DesktopServer,
         chain_exit: Option<&DesktopServer>,
         settings: &DesktopSettings,
+        active_profile: Option<&crate::routing::RoutingProfile>,
     ) -> Result<(String, &'static str, &'static str, String), String> {
         let is_wg = matches!(server.protocol, ProxyProtocol::Wireguard);
+        let (effective_preset, custom_rules, bypass_cc) = match active_profile {
+            Some(p) => (
+                p.effective_xray_preset(),
+                p.to_rule_dtos(),
+                p.bypass_country_code.clone(),
+            ),
+            None => (
+                settings.routing_preset.clone(),
+                Vec::new(),
+                "ru".to_string(),
+            ),
+        };
         match settings.network_mode {
             NetworkMode::SystemProxy => {
                 if is_wg {
@@ -283,7 +296,9 @@ impl CoreRunner {
                     http_port,
                     enable_socks_inbound: true,
                     enable_http_inbound: true,
-                    preset: settings.routing_preset.clone(),
+                    preset: effective_preset,
+                    bypass_country_code: bypass_cc,
+                    custom_rules,
                     dns_preset: settings.dns_preset.clone(),
                     geo_files_available: false,
                     ..Default::default()
@@ -312,7 +327,9 @@ impl CoreRunner {
                     let options = XrayBuildOptionsDto {
                         enable_socks_inbound: false,
                         enable_http_inbound: false,
-                        preset: settings.routing_preset.clone(),
+                        preset: effective_preset,
+                        bypass_country_code: bypass_cc,
+                        custom_rules,
                         dns_preset: settings.dns_preset.clone(),
                         geo_files_available: false,
                         ..Default::default()
@@ -399,11 +416,12 @@ impl CoreRunner {
         server: &DesktopServer,
         chain_exit: Option<&DesktopServer>,
         settings: &DesktopSettings,
+        active_profile: Option<&crate::routing::RoutingProfile>,
     ) -> Result<VpnSnapshot, String> {
         self.stop(app).await;
 
         let (config_json, mode_arg, proto_arg, mode_label) =
-            Self::build_payload(server, chain_exit, settings)?;
+            Self::build_payload(server, chain_exit, settings, active_profile)?;
 
         let is_tun = settings.network_mode == NetworkMode::Tun;
         let socks_port = settings.proxy_port;

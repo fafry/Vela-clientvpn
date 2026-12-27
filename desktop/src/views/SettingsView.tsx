@@ -8,8 +8,21 @@ import {
   RotateCcw,
   Plus,
   X,
+  Route,
+  Copy,
+  Download,
+  Upload,
+  Stethoscope,
+  RefreshCw,
 } from "lucide-react";
-import type { AppSnapshot, DesktopSettings, ServiceStatus } from "../types";
+import type {
+  AppSnapshot,
+  DesktopSettings,
+  DesktopUpdateInfo,
+  DiagnosticsSnapshot,
+  RoutingProfile,
+  ServiceStatus,
+} from "../types";
 import { api } from "../api";
 
 interface SettingsViewProps {
@@ -17,6 +30,7 @@ interface SettingsViewProps {
   onSaveSettings: (next: DesktopSettings) => Promise<void>;
   onEmergencyReset: () => Promise<void>;
   onNotify: (msg: string) => void;
+  onReplaceSnapshot: (next: AppSnapshot) => void;
 }
 
 const Toggle: React.FC<{
@@ -56,14 +70,29 @@ const GAMING_PRESET = [
   "telegram.exe",
 ];
 
+const ROUTING_TEMPLATES = [
+  { id: "default", label: "По умолчанию" },
+  { id: "tpl_home", label: "Дом" },
+  { id: "tpl_work", label: "Работа" },
+  { id: "tpl_games", label: "Игры" },
+];
+
 export const SettingsView: React.FC<SettingsViewProps> = ({
   snapshot,
   onSaveSettings,
   onEmergencyReset,
   onNotify,
+  onReplaceSnapshot,
 }) => {
-  const { settings, appVersion, platform, servers, selectedServerId } =
-    snapshot;
+  const {
+    settings,
+    appVersion,
+    platform,
+    servers,
+    selectedServerId,
+    routingProfiles,
+    activeRoutingProfileId,
+  } = snapshot;
   const [portInput, setPortInput] = useState(String(settings.proxyPort));
   const [savedHint, setSavedHint] = useState(false);
   const [svc, setSvc] = useState<ServiceStatus | null>(null);
@@ -71,8 +100,32 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [appInput, setAppInput] = useState("");
   const [procPicker, setProcPicker] = useState<string[] | null>(null);
 
+  // Routing state
+  const [importPreview, setImportPreview] = useState<{
+    raw: string;
+    profile: RoutingProfile;
+  } | null>(null);
+
+  // Backup state
+  const [backupIncludeUrls, setBackupIncludeUrls] = useState(true);
+  const [backupEncrypt, setBackupEncrypt] = useState(true);
+  const [backupPassword, setBackupPassword] = useState("");
+  const [backupBusy, setBackupBusy] = useState(false);
+
+  // Diagnostics state
+  const [diag, setDiag] = useState<DiagnosticsSnapshot | null>(null);
+  const [diagBusy, setDiagBusy] = useState(false);
+
+  // Updater state
+  const [updateInfo, setUpdateInfo] = useState<DesktopUpdateInfo | null>(null);
+  const [updateBusy, setUpdateBusy] = useState(false);
+
   const isAwgSelected =
     servers.find((s) => s.id === selectedServerId)?.protocol === "wireguard";
+
+  const activeProfile =
+    routingProfiles.find((p) => p.id === activeRoutingProfileId) ??
+    routingProfiles[0];
 
   useEffect(() => {
     api.getServiceStatus().then(setSvc).catch(() => {});
@@ -140,13 +193,165 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setProcPicker(list);
   };
 
+  const handleSelectRoutingProfile = async (id: string) => {
+    try {
+      const next = await api.setActiveRoutingProfile(id, id);
+      onReplaceSnapshot(next);
+      onNotify("Профиль маршрутизации активирован");
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleCopyRoutingUri = async () => {
+    try {
+      const id = activeProfile?.id ?? "default";
+      const uri = await api.exportRoutingProfileUri(id);
+      await navigator.clipboard.writeText(uri);
+      onNotify("Ссылка vela://routing скопирована");
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handlePreviewRoutingClipboard = async () => {
+    try {
+      const raw = await navigator.clipboard.readText();
+      const profile = await api.previewRoutingProfile(raw);
+      setImportPreview({ raw, profile });
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleConfirmRoutingImport = async () => {
+    if (!importPreview) return;
+    try {
+      const next = await api.importRoutingProfile(importPreview.raw);
+      onReplaceSnapshot(next);
+      setImportPreview(null);
+      onNotify("Профиль маршрутизации импортирован");
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleExportBackup = async () => {
+    if (backupEncrypt && !backupPassword.trim()) {
+      onNotify("Введите пароль для AES-256 шифрования");
+      return;
+    }
+    setBackupBusy(true);
+    try {
+      const json = await api.exportBackupJson(
+        backupIncludeUrls,
+        backupEncrypt ? backupPassword : undefined,
+      );
+      const blob = new Blob([json], { type: "application/octet-stream" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, "");
+      a.download = `vela-backup-${dateStr}.velabackup`;
+      a.click();
+      URL.revokeObjectURL(url);
+      onNotify("Резервная копия создана");
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
+  const handleImportBackupFile = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setBackupBusy(true);
+    try {
+      const raw = await file.text();
+      const encrypted = await api.isBackupEncrypted(raw);
+      if (encrypted && !backupPassword.trim()) {
+        onNotify("Копия зашифрована — введите пароль и повторите выбор файла");
+        return;
+      }
+      const [next, summary] = await api.importBackupJson(
+        raw,
+        encrypted ? backupPassword : undefined,
+      );
+      onReplaceSnapshot(next);
+      onNotify(
+        `Восстановлено: подписок ${summary.subscriptionsRestored}, узлов ${summary.manualNodesRestored}, профилей ${summary.routingProfilesRestored}`,
+      );
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
+  const handleRunDiagnostics = async () => {
+    setDiagBusy(true);
+    try {
+      const result = await api.runNetworkDiagnostics();
+      setDiag(result);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDiagBusy(false);
+    }
+  };
+
+  const handleCopyDiagnostics = async () => {
+    if (!diag) return;
+    await navigator.clipboard.writeText(diag.sanitizedReport);
+    onNotify("Очищенный отчёт скопирован");
+  };
+
+  const handleSaveDiagnostics = () => {
+    if (!diag) return;
+    const blob = new Blob([diag.sanitizedReport], {
+      type: "text/plain;charset=utf-8",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "vela-diagnostics.txt";
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleCheckUpdates = async () => {
+    setUpdateBusy(true);
+    try {
+      const info = await api.checkDesktopUpdate();
+      setUpdateInfo(info);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err));
+    } finally {
+      setUpdateBusy(false);
+    }
+  };
+
+  const countDirect = activeProfile
+    ? activeProfile.directDomains.length + activeProfile.directIps.length
+    : 0;
+  const countProxy = activeProfile
+    ? activeProfile.proxyDomains.length + activeProfile.proxyIps.length
+    : 0;
+  const countBlock = activeProfile
+    ? activeProfile.blockDomains.length + activeProfile.blockIps.length
+    : 0;
+
   return (
     <div className="max-w-3xl mx-auto px-6 pt-5 pb-28 flex flex-col gap-4">
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-xl font-bold text-textPrimary">Настройки</h1>
           <p className="text-xs text-textSecondary mt-0.5">
-            Режим сети, служба TUN, безопасность и приложения
+            Режим сети, маршрутизация, копии, диагностика и обновления
           </p>
         </div>
         {savedHint && (
@@ -279,6 +484,247 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         )}
       </section>
 
+      {/* Routing profiles (vela://routing) */}
+      <section className="rounded-2xl bg-surfaceCard border border-borderSubtle p-4 space-y-3">
+        <div className="flex items-center gap-2 text-sm font-semibold text-textPrimary">
+          <Route className="w-4 h-4 text-accentEmerald" />
+          <span>Маршрутизация (vela://routing)</span>
+        </div>
+
+        <div className="flex flex-wrap gap-2">
+          {ROUTING_TEMPLATES.map((tpl) => {
+            const active =
+              (activeRoutingProfileId ?? "default") === tpl.id;
+            return (
+              <button
+                key={tpl.id}
+                type="button"
+                onClick={() => handleSelectRoutingProfile(tpl.id)}
+                className={`rounded-full px-3.5 py-1.5 text-xs font-medium border transition ${
+                  active
+                    ? "bg-accentEmeraldContainer border-accentEmeraldRing/70 text-accentEmerald"
+                    : "bg-surfaceElevated/40 border-borderSubtle text-textSecondary hover:text-textPrimary"
+                }`}
+              >
+                {tpl.label}
+              </button>
+            );
+          })}
+        </div>
+
+        <p className="text-xs text-textSecondary tabular-nums">
+          Активный профиль:{" "}
+          <span className="text-textPrimary font-medium">
+            {activeProfile?.name ?? "По умолчанию"}
+          </span>{" "}
+          · Direct: {countDirect} · Proxy: {countProxy} · Block: {countBlock}
+        </p>
+
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={handleCopyRoutingUri}
+            className="flex items-center gap-1.5 rounded-full bg-surfaceElevated border border-borderSubtle hover:border-accentEmeraldRing/60 px-3.5 py-1.5 text-xs text-textPrimary"
+          >
+            <Copy className="w-3.5 h-3.5 text-accentEmerald" />
+            <span>Копировать vela://routing</span>
+          </button>
+          <button
+            type="button"
+            onClick={handlePreviewRoutingClipboard}
+            className="flex items-center gap-1.5 rounded-full bg-accentEmeraldContainer border border-accentEmeraldRing/60 px-3.5 py-1.5 text-xs text-accentEmerald"
+          >
+            <Upload className="w-3.5 h-3.5" />
+            <span>Импорт из буфера</span>
+          </button>
+        </div>
+
+        {importPreview && (
+          <div className="rounded-xl bg-surfaceElevated border border-accentEmeraldRing/50 p-3 space-y-2">
+            <p className="text-xs text-textPrimary font-medium">
+              Предпросмотр: «{importPreview.profile.name}»
+            </p>
+            <p className="text-[11px] text-textSecondary tabular-nums">
+              Direct:{" "}
+              {importPreview.profile.directDomains.length +
+                importPreview.profile.directIps.length}{" "}
+              · Proxy:{" "}
+              {importPreview.profile.proxyDomains.length +
+                importPreview.profile.proxyIps.length}{" "}
+              · Block:{" "}
+              {importPreview.profile.blockDomains.length +
+                importPreview.profile.blockIps.length}
+            </p>
+            <div className="flex gap-2 justify-end">
+              <button
+                type="button"
+                onClick={() => setImportPreview(null)}
+                className="rounded-full px-3 py-1 text-xs text-textSecondary hover:text-textPrimary"
+              >
+                Отмена
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmRoutingImport}
+                className="rounded-full bg-accentEmerald text-textOnAccent font-semibold px-3.5 py-1 text-xs"
+              >
+                Импортировать
+              </button>
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* Backup (.velabackup) */}
+      <section className="rounded-2xl bg-surfaceCard border border-borderSubtle p-4 space-y-3">
+        <div className="flex items-center gap-2 text-sm font-semibold text-textPrimary">
+          <Download className="w-4 h-4 text-accentEmerald" />
+          <span>Резервная копия (.velabackup)</span>
+        </div>
+
+        <div className="flex items-center justify-between">
+          <span className="text-xs text-textPrimary">Ссылки подписок</span>
+          <Toggle
+            checked={backupIncludeUrls}
+            onChange={setBackupIncludeUrls}
+          />
+        </div>
+        <div className="flex items-center justify-between">
+          <span className="text-xs text-textPrimary">
+            Защитить паролем AES-256-GCM
+          </span>
+          <Toggle checked={backupEncrypt} onChange={setBackupEncrypt} />
+        </div>
+
+        <input
+          type="password"
+          value={backupPassword}
+          onChange={(e) => setBackupPassword(e.target.value)}
+          placeholder="Пароль для шифрования / расшифровки"
+          className="w-full rounded-xl bg-surfaceElevated border border-borderSubtle px-3 py-2 text-xs text-textPrimary focus:outline-none focus:border-accentEmeraldRing"
+        />
+
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            disabled={backupBusy}
+            onClick={handleExportBackup}
+            className="rounded-full bg-accentEmerald text-textOnAccent font-semibold px-4 py-2 text-xs disabled:opacity-50"
+          >
+            Создать копию
+          </button>
+          <label className="cursor-pointer rounded-full bg-surfaceElevated border border-borderSubtle hover:border-accentEmeraldRing/60 px-4 py-2 text-xs text-textPrimary">
+            Восстановить из файла
+            <input
+              type="file"
+              accept=".velabackup,.json"
+              onChange={handleImportBackupFile}
+              className="hidden"
+            />
+          </label>
+        </div>
+      </section>
+
+      {/* Network Diagnostics */}
+      <section className="rounded-2xl bg-surfaceCard border border-borderSubtle p-4 space-y-3">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2 text-sm font-semibold text-textPrimary">
+            <Stethoscope className="w-4 h-4 text-accentEmerald" />
+            <span>Диагностика сети</span>
+          </div>
+          <button
+            type="button"
+            disabled={diagBusy}
+            onClick={handleRunDiagnostics}
+            className="rounded-full bg-accentEmeraldContainer border border-accentEmeraldRing/60 hover:border-accentEmerald px-3.5 py-1.5 text-xs font-medium text-accentEmerald disabled:opacity-50"
+          >
+            {diagBusy ? "Проверка..." : "Запустить проверку"}
+          </button>
+        </div>
+
+        {diag && (
+          <>
+            <div
+              className={`rounded-xl border p-3 flex items-center gap-2.5 text-xs font-medium ${
+                diag.overallStatus === "ok"
+                  ? "bg-accentEmeraldContainer border-accentEmeraldRing/70 text-accentEmerald"
+                  : diag.overallStatus === "warning"
+                  ? "bg-warningAmber/10 border-warningAmber/40 text-warningAmber"
+                  : "bg-dangerCoral/10 border-dangerCoral/40 text-dangerCoral"
+              }`}
+            >
+              <span
+                className={`w-2.5 h-2.5 rounded-full ${
+                  diag.overallStatus === "ok"
+                    ? "bg-accentEmerald"
+                    : diag.overallStatus === "warning"
+                    ? "bg-warningAmber"
+                    : "bg-dangerCoral"
+                }`}
+              />
+              <span>
+                {diag.overallStatus === "ok"
+                  ? "Все проверки пройдены"
+                  : diag.overallStatus === "warning"
+                  ? "Есть предупреждения"
+                  : "Обнаружены проблемы сети"}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+              {diag.checks.map((c) => (
+                <div
+                  key={c.id}
+                  className="rounded-xl bg-surfaceElevated/60 border border-borderSubtle p-3"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-textPrimary">
+                      {c.title}
+                    </span>
+                    <span
+                      className={`text-[11px] tabular-nums ${
+                        c.status === "ok"
+                          ? "text-accentEmerald"
+                          : c.status === "warning"
+                          ? "text-warningAmber"
+                          : "text-dangerCoral"
+                      }`}
+                    >
+                      {c.latencyMs ? `${c.latencyMs} мс` : c.status}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-textSecondary mt-1">
+                    {c.summary}
+                  </p>
+                </div>
+              ))}
+            </div>
+
+            <div className="flex items-center justify-between flex-wrap gap-2">
+              <p className="text-[11px] text-textSecondary">
+                Ключи, пароли и ссылки скрываются при экспорте.
+              </p>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={handleCopyDiagnostics}
+                  className="rounded-full bg-surfaceElevated border border-borderSubtle px-3 py-1.5 text-xs text-textPrimary"
+                >
+                  Копировать
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveDiagnostics}
+                  className="rounded-full bg-surfaceElevated border border-borderSubtle px-3 py-1.5 text-xs text-textPrimary"
+                >
+                  Сохранить .txt
+                </button>
+              </div>
+            </div>
+          </>
+        )}
+      </section>
+
       {/* Security & Kill Switch */}
       <section className="rounded-2xl bg-surfaceCard border border-borderSubtle p-4 space-y-3">
         <div className="flex items-center gap-2 text-sm font-semibold text-textPrimary">
@@ -334,10 +780,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           />
         </div>
 
+        <p className="rounded-xl bg-surfaceElevated/60 border border-borderSubtle px-3 py-2 text-[11px] text-textSecondary">
+          Превью: фильтрация по процессам на уровне ОС сохраняет выбранные
+          метаданные. Для боевого разделения трафика используйте профили
+          маршрутизации по доменам и IP выше.
+        </p>
+
         {isAwgSelected && (
           <p className="rounded-xl bg-warningAmber/10 border border-warningAmber/30 px-3 py-2 text-xs text-warningAmber">
             AmneziaWG работает в прямом L3-режиме без фильтрации по приложениям.
-            Для Split Tunneling выберите узел Xray (VLESS / HY2 / Trojan / VMess / SS).
           </p>
         )}
 
@@ -433,7 +884,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         )}
       </section>
 
-      {/* Local proxy & interface */}
+      {/* Local proxy & UI */}
       <section className="rounded-2xl bg-surfaceCard border border-borderSubtle p-4 space-y-4">
         <div className="flex items-center gap-2 text-sm font-semibold text-textPrimary">
           <Sliders className="w-4 h-4 text-accentEmerald" />
@@ -479,45 +930,74 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             onChange={(v) => patch({ showTechnicalDetails: v })}
           />
         </div>
-
-        <div className="flex items-center justify-between pt-3 border-t border-dividerHairline">
-          <div>
-            <p className="text-sm text-textPrimary">Профиль маршрутизации</p>
-            <p className="text-xs text-textSecondary">
-              Применяется генератором ядра rust-core
-            </p>
-          </div>
-          <select
-            value={settings.routingPreset}
-            onChange={(e) => patch({ routingPreset: e.target.value })}
-            className="rounded-xl bg-surfaceElevated border border-borderSubtle px-3 py-1.5 text-xs text-textPrimary focus:outline-none focus:border-accentEmeraldRing"
-          >
-            <option value="ALL_VPN">Весь трафик через VPN</option>
-            <option value="BYPASS_LAN">Исключать локальные сети</option>
-            <option value="BYPASS_RU">Обход РФ-ресурсов</option>
-          </select>
-        </div>
       </section>
 
-      {/* About */}
-      <section className="rounded-2xl bg-surfaceCard border border-borderSubtle p-4 space-y-2">
-        <div className="flex items-center gap-2 text-sm font-semibold text-textPrimary">
-          <Info className="w-4 h-4 text-accentEmerald" />
-          <span>О приложении</span>
+      {/* About & Updates */}
+      <section className="rounded-2xl bg-surfaceCard border border-borderSubtle p-4 space-y-3">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2 text-sm font-semibold text-textPrimary">
+            <Info className="w-4 h-4 text-accentEmerald" />
+            <span>О приложении</span>
+          </div>
+          <button
+            type="button"
+            disabled={updateBusy}
+            onClick={handleCheckUpdates}
+            className="flex items-center gap-1.5 rounded-full bg-surfaceElevated border border-borderSubtle hover:border-accentEmeraldRing/60 px-3 py-1.5 text-xs text-textPrimary disabled:opacity-50"
+          >
+            <RefreshCw
+              className={`w-3.5 h-3.5 ${updateBusy ? "animate-spin text-accentEmerald" : "text-accentEmerald"}`}
+            />
+            <span>Проверить обновления</span>
+          </button>
         </div>
+
         <div className="flex items-center justify-between text-xs text-textSecondary">
-          <span>Vela Desktop (Tauri v2 · Emerald OLED)</span>
+          <span>Vela Desktop ({platform})</span>
           <span className="tabular-nums text-textPrimary">v{appVersion}</span>
         </div>
-        <div className="flex items-center justify-between text-xs text-textSecondary">
-          <span>Платформа</span>
-          <span className="text-textPrimary">{platform}</span>
-        </div>
-        <div className="flex items-center justify-between text-xs text-textSecondary">
-          <span>Общее ядро</span>
-          <span className="text-textPrimary font-mono">
-            rust-core + vela-tun-core
-          </span>
+
+        {updateInfo && (
+          <div className="rounded-xl bg-surfaceElevated/70 border border-borderSubtle p-3 text-xs">
+            {updateInfo.updateAvailable ? (
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-accentEmerald font-medium">
+                  Доступна версия v{updateInfo.latestVersion}
+                </span>
+                <a
+                  href={updateInfo.assetDownloadUrl ?? updateInfo.releaseUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-accentEmerald underline"
+                >
+                  Скачать
+                </a>
+              </div>
+            ) : (
+              <span className="text-textSecondary">
+                Установлена актуальная версия (v{updateInfo.currentVersion})
+              </span>
+            )}
+          </div>
+        )}
+
+        <div className="rounded-xl border border-dividerHairline divide-y divide-dividerHairline text-xs">
+          <div className="flex justify-between px-3 py-2">
+            <span className="text-textSecondary">RustCore</span>
+            <span className="font-mono text-textPrimary">shared (no-jni)</span>
+          </div>
+          <div className="flex justify-between px-3 py-2">
+            <span className="text-textSecondary">Vela Desktop Daemon</span>
+            <span className="font-mono text-textPrimary">Go sidecar + IPC</span>
+          </div>
+          <div className="flex justify-between px-3 py-2">
+            <span className="text-textSecondary">Xray-core</span>
+            <span className="font-mono text-textPrimary">v26.3.27</span>
+          </div>
+          <div className="flex justify-between px-3 py-2">
+            <span className="text-textSecondary">AmneziaWG</span>
+            <span className="font-mono text-textPrimary">amneziawg-go v1.0.4</span>
+          </div>
         </div>
       </section>
 
@@ -549,7 +1029,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     }}
                     className="w-full flex items-center justify-between px-3 py-2 text-xs font-mono hover:bg-surfaceElevated transition"
                   >
-                    <span className={added ? "text-accentEmerald" : "text-textPrimary"}>
+                    <span
+                      className={
+                        added ? "text-accentEmerald" : "text-textPrimary"
+                      }
+                    >
                       {name}
                     </span>
                     <span className="text-[11px] text-textSecondary">

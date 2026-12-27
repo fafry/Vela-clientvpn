@@ -21,8 +21,13 @@ permissions:
 
 jobs:
   release:
-    name: Build, verify & publish signed release
+    name: Build, verify & sign Android APKs
     runs-on: ubuntu-latest
+    outputs:
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+      version_name: ${{ steps.meta.outputs.version_name }}
+      dry_run: ${{ steps.meta.outputs.dry_run }}
+      cert_sha256: ${{ steps.verify-apks.outputs.cert_sha256 }}
     env:
       LIBBOX_VERSION: "2.1.6"
       LIBBOX_URL: "https://repo1.maven.org/maven2/net/clever-vpn/libbox-android/2.1.6/libbox-android-2.1.6.aar"
@@ -545,71 +550,300 @@ jobs:
           echo "cert_sha256=${CERT_SHA256}" >> "$GITHUB_OUTPUT"
           echo "Signed release APK verification PASSED (cert SHA-256: ${CERT_SHA256})."
 
-      - name: Prepare release assets, SHA256SUMS.txt, and release notes
+      - name: Stage Android APKs for monorelease
         shell: bash
         env:
           RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}
-          CERT_SHA256: ${{ steps.verify-apks.outputs.cert_sha256 }}
         run: |
           set -euo pipefail
-          rm -rf release-out
-          mkdir -p release-out
-
+          rm -rf android-out
+          mkdir -p android-out
           APK_DIR="app/build/outputs/apk/release"
           for abi in arm64-v8a armeabi-v7a; do
             src="$(find "$APK_DIR" -maxdepth 1 -type f -name "*${abi}*-release.apk" | head -n 1)"
-            cp "$src" "release-out/Vela-${RELEASE_TAG}-${abi}.apk"
+            cp "$src" "android-out/Vela-${RELEASE_TAG}-${abi}.apk"
           done
+          ls -lh android-out/
+
+      - name: Upload signed Android APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: vela-android-apks
+          path: android-out/*.apk
+          retention-days: 7
+
+  build-desktop-windows:
+    name: Build Desktop installer (Windows x64)
+    needs: [release]
+    runs-on: windows-latest
+    env:
+      RELEASE_TAG: ${{ needs.release.outputs.release_tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Sync Desktop version from release tag
+        shell: pwsh
+        run: |
+          $ver = $env:RELEASE_TAG -replace '^v', ''
+          python -c "
+          import json, re, sys
+          ver = sys.argv[1]
+          for p in ['desktop/package.json', 'desktop/src-tauri/tauri.conf.json']:
+              with open(p, 'r', encoding='utf-8') as f:
+                  d = json.load(f)
+              d['version'] = ver
+              with open(p, 'w', encoding='utf-8') as f:
+                  json.dump(d, f, indent=2)
+                  f.write('\n')
+          cp = 'desktop/src-tauri/Cargo.toml'
+          with open(cp, 'r', encoding='utf-8') as f:
+              t = f.read()
+          t2 = re.sub(r'(?m)^version\s*=\s*\"[^\"]+\"', f'version = \"{ver}\"', t, count=1)
+          with open(cp, 'w', encoding='utf-8') as f:
+              f.write(t2)
+          print('Synced Desktop version to', ver)
+          " $ver
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: vela-tun-core/go.mod
+          cache-dependency-path: vela-tun-core/go.sum
+
+      - name: Build vela-desktop-daemon sidecar (Windows)
+        working-directory: vela-tun-core
+        shell: bash
+        run: |
+          mkdir -p ../desktop/src-tauri/binaries
+          go build -trimpath -o ../desktop/src-tauri/binaries/vela-desktop-daemon-x86_64-pc-windows-msvc.exe ./cmd/vela-desktop-daemon
+
+      - name: Fetch and verify Wintun driver (SHA-256)
+        shell: pwsh
+        run: ./scripts/fetch_wintun.ps1 -Arch amd64
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri
+
+      - name: Build NSIS installer
+        working-directory: desktop
+        shell: bash
+        run: |
+          npm ci
+          npx tauri build --bundles nsis
+
+      - name: Rename Windows installer
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p desktop-win-out
+          src="$(find desktop/src-tauri/target/release/bundle/nsis -maxdepth 1 -type f -name '*-setup.exe' | head -n 1)"
+          if [[ -z "$src" ]]; then
+            src="$(find desktop/src-tauri/target/release/bundle/nsis -maxdepth 1 -type f -name '*.exe' | head -n 1)"
+          fi
+          cp "$src" "desktop-win-out/Vela-Desktop-${RELEASE_TAG}-windows-x64-setup.exe"
+          ls -lh desktop-win-out/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vela-desktop-windows
+          path: desktop-win-out/*
+          retention-days: 7
+
+  build-desktop-linux:
+    name: Build Desktop installers (Linux x64)
+    needs: [release]
+    runs-on: ubuntu-latest
+    env:
+      RELEASE_TAG: ${{ needs.release.outputs.release_tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux Tauri system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev
+
+      - name: Sync Desktop version from release tag
+        shell: bash
+        run: |
+          VER="${RELEASE_TAG#v}"
+          python3 - "$VER" <<'PYEOF'
+          import json, re, sys
+          ver = sys.argv[1]
+          for p in ["desktop/package.json", "desktop/src-tauri/tauri.conf.json"]:
+              with open(p, "r", encoding="utf-8") as f:
+                  d = json.load(f)
+              d["version"] = ver
+              with open(p, "w", encoding="utf-8") as f:
+                  json.dump(d, f, indent=2)
+                  f.write("\n")
+          cp = "desktop/src-tauri/Cargo.toml"
+          with open(cp, "r", encoding="utf-8") as f:
+              t = f.read()
+          t2 = re.sub(r'(?m)^version\s*=\s*"[^"]+"', f'version = "{ver}"', t, count=1)
+          with open(cp, "w", encoding="utf-8") as f:
+              f.write(t2)
+          print("Synced Desktop version to", ver)
+          PYEOF
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: vela-tun-core/go.mod
+          cache-dependency-path: vela-tun-core/go.sum
+
+      - name: Build vela-desktop-daemon sidecar (Linux)
+        working-directory: vela-tun-core
+        shell: bash
+        run: |
+          mkdir -p ../desktop/src-tauri/binaries
+          go build -trimpath -o ../desktop/src-tauri/binaries/vela-desktop-daemon-x86_64-unknown-linux-gnu ./cmd/vela-desktop-daemon
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri
+
+      - name: Build AppImage and DEB installers
+        working-directory: desktop
+        shell: bash
+        run: |
+          npm ci
+          npx tauri build --bundles appimage,deb
+
+      - name: Rename Linux installers
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p desktop-linux-out
+          appimg="$(find desktop/src-tauri/target/release/bundle/appimage -maxdepth 1 -type f -name '*.AppImage' | head -n 1)"
+          deb="$(find desktop/src-tauri/target/release/bundle/deb -maxdepth 1 -type f -name '*.deb' | head -n 1)"
+          cp "$appimg" "desktop-linux-out/Vela-Desktop-${RELEASE_TAG}-linux-x64.AppImage"
+          cp "$deb" "desktop-linux-out/Vela-Desktop-${RELEASE_TAG}-linux-x64.deb"
+          ls -lh desktop-linux-out/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vela-desktop-linux
+          path: desktop-linux-out/*
+          retention-days: 7
+
+  publish-release:
+    name: Create unified monorelease Draft Release
+    needs: [release, build-desktop-windows, build-desktop-linux]
+    runs-on: ubuntu-latest
+    env:
+      RELEASE_TAG: ${{ needs.release.outputs.release_tag }}
+      DRY_RUN: ${{ needs.release.outputs.dry_run }}
+      CERT_SHA256: ${{ needs.release.outputs.cert_sha256 }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: vela-android-apks
+          path: release-out
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: vela-desktop-windows
+          path: release-out
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: vela-desktop-linux
+          path: release-out
+
+      - name: Generate unified SHA256SUMS.txt and RELEASE_NOTES.md
+        shell: bash
+        run: |
+          set -euo pipefail
+          ARM64_NAME="Vela-${RELEASE_TAG}-arm64-v8a.apk"
+          ARMV7_NAME="Vela-${RELEASE_TAG}-armeabi-v7a.apk"
+          WIN_NAME="Vela-Desktop-${RELEASE_TAG}-windows-x64-setup.exe"
+          APPIMG_NAME="Vela-Desktop-${RELEASE_TAG}-linux-x64.AppImage"
+          DEB_NAME="Vela-Desktop-${RELEASE_TAG}-linux-x64.deb"
 
           (
             cd release-out
-            sha256sum "Vela-${RELEASE_TAG}-arm64-v8a.apk" "Vela-${RELEASE_TAG}-armeabi-v7a.apk" > SHA256SUMS.txt
+            sha256sum "$ARM64_NAME" "$ARMV7_NAME" "$WIN_NAME" "$APPIMG_NAME" "$DEB_NAME" > SHA256SUMS.txt
           )
 
           echo "=== SHA256SUMS.txt ==="
           cat release-out/SHA256SUMS.txt
 
-          ARM64_NAME="Vela-${RELEASE_TAG}-arm64-v8a.apk"
-          ARMV7_NAME="Vela-${RELEASE_TAG}-armeabi-v7a.apk"
-          ARM64_SIZE="$(du -h "release-out/${ARM64_NAME}" | awk '{print $1}')"
-          ARMV7_SIZE="$(du -h "release-out/${ARMV7_NAME}" | awk '{print $1}')"
-          ARM64_SHA="$(grep "  ${ARM64_NAME}$" release-out/SHA256SUMS.txt | awk '{print $1}')"
-          ARMV7_SHA="$(grep "  ${ARMV7_NAME}$" release-out/SHA256SUMS.txt | awk '{print $1}')"
+          row() {
+            local name="$1"
+            local size sha
+            size="$(du -h "release-out/${name}" | awk '{print $1}')"
+            sha="$(grep "  ${name}$" release-out/SHA256SUMS.txt | awk '{print $1}')"
+            echo "| \`${name}\` | ${size} | \`${sha}\` |"
+          }
 
-          cat > release-out/RELEASE_NOTES.md <<EOF
-          ## Vela ${RELEASE_TAG}
+          {
+            echo "## Vela ${RELEASE_TAG}"
+            echo ""
+            echo "### Android"
+            echo "| Файл | Размер | SHA-256 |"
+            echo "| --- | --- | --- |"
+            row "$ARM64_NAME"
+            row "$ARMV7_NAME"
+            echo ""
+            echo "### Desktop (Windows / Linux)"
+            echo "| Файл | Размер | SHA-256 |"
+            echo "| --- | --- | --- |"
+            row "$WIN_NAME"
+            row "$APPIMG_NAME"
+            row "$DEB_NAME"
+            echo ""
+            echo "### Подпись Android APK"
+            echo "- **Сертификат (SHA-256):** \`${CERT_SHA256}\`"
+            echo "- Проверено через \`apksigner verify --print-certs\` (\`CN=Vela\`, без \`Android Debug\`)."
+            echo "- Единые контрольные суммы всех файлов приложены в \`SHA256SUMS.txt\`."
+          } > release-out/RELEASE_NOTES.md
 
-          ### Артефакты
-          | Файл | Размер | SHA-256 |
-          | --- | --- | --- |
-          | \`${ARM64_NAME}\` | ${ARM64_SIZE} | \`${ARM64_SHA}\` |
-          | \`${ARMV7_NAME}\` | ${ARMV7_SIZE} | \`${ARMV7_SHA}\` |
-
-          ### Подпись APK
-          - **Сертификат (SHA-256):** \`${CERT_SHA256}\`
-          - Проверено через \`apksigner verify --print-certs\` (\`CN=Vela\`, без \`Android Debug\`).
-          - Контрольные суммы приложены в \`SHA256SUMS.txt\`.
-          EOF
-
-      - name: Upload dry-run release artifacts
-        if: steps.meta.outputs.dry_run == 'true'
+      - name: Upload dry-run monorelease artifacts
+        if: env.DRY_RUN == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: vela-release-${{ steps.meta.outputs.release_tag }}-dry-run
+          name: vela-release-${{ needs.release.outputs.release_tag }}-dry-run
           path: release-out/*
           retention-days: 7
 
       - name: Create GitHub Draft Release
-        if: steps.meta.outputs.dry_run != 'true'
+        if: env.DRY_RUN != 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}
         run: |
           set -euo pipefail
           gh release create "$RELEASE_TAG" \
             "release-out/Vela-${RELEASE_TAG}-arm64-v8a.apk" \
             "release-out/Vela-${RELEASE_TAG}-armeabi-v7a.apk" \
+            "release-out/Vela-Desktop-${RELEASE_TAG}-windows-x64-setup.exe" \
+            "release-out/Vela-Desktop-${RELEASE_TAG}-linux-x64.AppImage" \
+            "release-out/Vela-Desktop-${RELEASE_TAG}-linux-x64.deb" \
             "release-out/SHA256SUMS.txt" \
             --draft \
             --title "Vela ${RELEASE_TAG}" \

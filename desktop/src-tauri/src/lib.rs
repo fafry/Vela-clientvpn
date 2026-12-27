@@ -1,12 +1,16 @@
+pub mod backup;
 pub mod commands;
 pub mod core_runner;
+pub mod diagnostics;
 pub mod kill_switch;
 pub mod models;
 pub mod ping;
 pub mod process_list;
+pub mod routing;
 pub mod service_client;
 pub mod storage;
 pub mod system_proxy;
+pub mod updater;
 
 use commands::AppState;
 use core_runner::CoreRunner;
@@ -90,7 +94,7 @@ pub fn run() {
                             {
                                 state.core.stop(Some(&handle)).await;
                             } else {
-                                let (srv, exit, settings) = {
+                                let (srv, exit, settings, prof) = {
                                     let data = state.data.lock().unwrap_or_else(|e| e.into_inner());
                                     let sel = data.selected_server_id.clone();
                                     let s = sel.and_then(|id| {
@@ -99,12 +103,25 @@ pub fn run() {
                                     let ex = data.chain_exit_server_id.as_ref().and_then(|id| {
                                         data.servers.iter().find(|x| &x.id == id).cloned()
                                     });
-                                    (s, ex, data.settings.clone())
+                                    let p =
+                                        data.active_routing_profile_id.as_ref().and_then(|id| {
+                                            data.routing_profiles
+                                                .iter()
+                                                .find(|r| &r.id == id)
+                                                .cloned()
+                                        });
+                                    (s, ex, data.settings.clone(), p)
                                 };
                                 if let Some(server) = srv {
                                     let _ = state
                                         .core
-                                        .start(Some(&handle), &server, exit.as_ref(), &settings)
+                                        .start(
+                                            Some(&handle),
+                                            &server,
+                                            exit.as_ref(),
+                                            &settings,
+                                            prof.as_ref(),
+                                        )
                                         .await;
                                 } else {
                                     show_main_window(&handle);
@@ -171,6 +188,15 @@ pub fn run() {
             commands::clear_logs,
             commands::export_logs_text,
             commands::update_settings,
+            commands::set_active_routing_profile,
+            commands::export_routing_profile_uri,
+            commands::preview_routing_profile,
+            commands::import_routing_profile,
+            commands::export_backup_json,
+            commands::import_backup_json,
+            commands::is_backup_encrypted,
+            commands::run_network_diagnostics,
+            commands::check_desktop_update,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Vela Desktop")

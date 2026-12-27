@@ -228,6 +228,7 @@ export const App: React.FC = () => {
             onSaveSettings={handleSaveSettings}
             onEmergencyReset={handleEmergencyReset}
             onNotify={showToast}
+            onReplaceSnapshot={setSnapshot}
           />
         )}
       </main>

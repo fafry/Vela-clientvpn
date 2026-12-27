@@ -1,4 +1,6 @@
+use crate::backup;
 use crate::core_runner::CoreRunner;
+use crate::diagnostics;
 use crate::models::{
     now_ms, redact_secrets, AppSnapshot, AwgEditParams, DesktopServer, DesktopServerView,
     DesktopSettings, DesktopSubscription, DesktopSubscriptionView, PersistedState, ServiceStatus,
@@ -6,8 +8,10 @@ use crate::models::{
 };
 use crate::ping::{ping_batch, ping_one};
 use crate::process_list;
+use crate::routing::{self, RoutingProfile};
 use crate::service_client;
 use crate::storage::Storage;
+use crate::updater;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, State};
@@ -34,6 +38,12 @@ impl AppState {
             servers: data.servers.iter().map(DesktopServerView::from).collect(),
             selected_server_id: data.selected_server_id.clone(),
             chain_exit_server_id: data.chain_exit_server_id.clone(),
+            routing_profiles: if data.routing_profiles.is_empty() {
+                vec![RoutingProfile::default()]
+            } else {
+                data.routing_profiles.clone()
+            },
+            active_routing_profile_id: data.active_routing_profile_id.clone(),
             settings: data.settings.clone(),
             vpn: self.core.snapshot(),
             stats: self.core.stats_snapshot(),
@@ -645,7 +655,7 @@ pub async fn connect_vpn(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<VpnSnapshot, String> {
-    let (server, chain_exit, settings) = {
+    let (server, chain_exit, settings, active_profile) = {
         let data = state.data.lock().unwrap_or_else(|e| e.into_inner());
         let selected_id = data
             .selected_server_id
@@ -661,12 +671,154 @@ pub async fn connect_vpn(
             .chain_exit_server_id
             .as_ref()
             .and_then(|id| data.servers.iter().find(|s| &s.id == id).cloned());
-        (srv, exit, data.settings.clone())
+        let prof = data
+            .active_routing_profile_id
+            .as_ref()
+            .and_then(|id| data.routing_profiles.iter().find(|p| &p.id == id).cloned());
+        (srv, exit, data.settings.clone(), prof)
     };
     state
         .core
-        .start(Some(&app), &server, chain_exit.as_ref(), &settings)
+        .start(
+            Some(&app),
+            &server,
+            chain_exit.as_ref(),
+            &settings,
+            active_profile.as_ref(),
+        )
         .await
+}
+
+#[tauri::command]
+pub fn set_active_routing_profile(
+    state: State<'_, AppState>,
+    profile_id: String,
+    template_kind: Option<String>,
+) -> Result<AppSnapshot, String> {
+    {
+        let mut data = state.data.lock().unwrap_or_else(|e| e.into_inner());
+        if !data.routing_profiles.iter().any(|p| p.id == profile_id) {
+            let tpl = template_kind.as_deref().unwrap_or(&profile_id);
+            data.routing_profiles.push(RoutingProfile::template(tpl));
+        }
+        data.active_routing_profile_id = Some(profile_id);
+    }
+    state.save_current()?;
+    Ok(state.build_snapshot())
+}
+
+#[tauri::command]
+pub fn export_routing_profile_uri(
+    state: State<'_, AppState>,
+    profile_id: String,
+) -> Result<String, String> {
+    let data = state.data.lock().unwrap_or_else(|e| e.into_inner());
+    let prof = data
+        .routing_profiles
+        .iter()
+        .find(|p| p.id == profile_id)
+        .cloned()
+        .unwrap_or_else(|| RoutingProfile::template(&profile_id));
+    routing::encode_profile_uri(&prof)
+}
+
+#[tauri::command]
+pub fn preview_routing_profile(raw_input: String) -> Result<RoutingProfile, String> {
+    routing::decode_profile(&raw_input)
+}
+
+#[tauri::command]
+pub fn import_routing_profile(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    raw_input: String,
+) -> Result<AppSnapshot, String> {
+    let profile = routing::decode_profile(&raw_input)?;
+    let name = profile.name.clone();
+    {
+        let mut data = state.data.lock().unwrap_or_else(|e| e.into_inner());
+        data.active_routing_profile_id = Some(profile.id.clone());
+        data.routing_profiles.push(profile);
+    }
+    state.save_current()?;
+    state.core.push_log(
+        Some(&app),
+        "info",
+        "routing",
+        &format!("Импортирован профиль маршрутизации «{name}»"),
+    );
+    Ok(state.build_snapshot())
+}
+
+#[tauri::command]
+pub fn export_backup_json(
+    state: State<'_, AppState>,
+    include_subscription_urls: bool,
+    password: Option<String>,
+) -> Result<String, String> {
+    let data = state.data.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    backup::export_backup_from_state(&data, include_subscription_urls, password.as_deref())
+}
+
+#[tauri::command]
+pub fn import_backup_json(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    raw_json: String,
+    password: Option<String>,
+) -> Result<(AppSnapshot, backup::BackupImportSummary), String> {
+    let dto = backup::decode_backup_dto(&raw_json, password.as_deref())?;
+    let summary = {
+        let mut data = state.data.lock().unwrap_or_else(|e| e.into_inner());
+        backup::apply_backup_to_state(&mut data, dto)
+    };
+    state.save_current()?;
+    state.core.push_log(
+        Some(&app),
+        "info",
+        "backup",
+        &format!(
+            "Восстановлено из копии: подписок {}, узлов {}, профилей {}",
+            summary.subscriptions_restored,
+            summary.manual_nodes_restored,
+            summary.routing_profiles_restored
+        ),
+    );
+    Ok((state.build_snapshot(), summary))
+}
+
+#[tauri::command]
+pub fn is_backup_encrypted(raw_json: String) -> bool {
+    backup::is_encrypted_backup(&raw_json)
+}
+
+#[tauri::command]
+pub async fn run_network_diagnostics(
+    state: State<'_, AppState>,
+) -> Result<diagnostics::DiagnosticsSnapshot, String> {
+    let vpn = state.core.snapshot();
+    let svc = service_client::get_service_status();
+    let logs = state.core.logs_snapshot();
+    let profile_name = {
+        let data = state.data.lock().unwrap_or_else(|e| e.into_inner());
+        data.active_routing_profile_id
+            .as_ref()
+            .and_then(|id| {
+                data.routing_profiles
+                    .iter()
+                    .find(|p| &p.id == id)
+                    .map(|p| p.name.clone())
+            })
+            .unwrap_or_else(|| routing::DEFAULT_PROFILE_NAME.to_string())
+    };
+    Ok(diagnostics::run_network_diagnostics(&vpn, &svc, &profile_name, &logs).await)
+}
+
+#[tauri::command]
+pub async fn check_desktop_update(
+    state: State<'_, AppState>,
+) -> Result<updater::DesktopUpdateInfo, String> {
+    updater::check_desktop_update(&state.http).await
 }
 
 #[tauri::command]
