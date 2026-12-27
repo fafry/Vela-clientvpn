@@ -1,17 +1,26 @@
 package com.velavpn.client.ui.components
 
 /**
- * Monochrome two-letter badge code and clean server title with emoji flags removed.
+ * Display badge metadata for a VPN server row or card.
+ * - [flagEmoji]: Unicode flag emoji (e.g. "🇫🇮") when country is known, or `null` otherwise.
+ * - [countryCode]: 2-letter uppercase ISO code (e.g. "FI") when country is known, or `null`.
+ * - [fallbackCode]: 1–2 uppercase alphanumeric characters (or "XX") shown when [flagEmoji] is `null`.
+ * - [cleanTitle]: Server title with flag emojis and redundant whitespace removed (DB/URI `name` stays untouched).
  */
 data class BadgeInfo(
-    val code: String,
+    val flagEmoji: String?,
+    val countryCode: String?,
+    val fallbackCode: String,
     val cleanTitle: String,
-)
+) {
+    /** Convenience code for search/compatibility consumers: ISO country code if known, else [fallbackCode]. */
+    val code: String
+        get() = countryCode ?: fallbackCode
+}
 
 /**
- * Converts server node names/metadata containing Unicode flag emojis or country names
- * into monochrome 2-character codes (`FI`, `DE`, `FR`, `ES`, ...) and clean titles.
- * Never mutates persisted DB or URI names — used purely for display and search matching.
+ * Extracts or resolves country flags (Unicode Regional Indicator pairs) and clean titles
+ * from server names and metadata without ever mutating persisted DB/URI names.
  */
 object ServerBadgeFormatter {
 
@@ -24,7 +33,6 @@ object ServerBadgeFormatter {
      * Stems and full country/city names (>= 4 chars) matched as case-insensitive substrings.
      */
     private val COUNTRY_STEM_TO_ISO: List<Pair<String, String>> = listOf(
-        // Popular European & neighboring countries
         "финлянд" to "FI", "finland" to "FI", "helsinki" to "FI", "хельсинк" to "FI",
         "герман" to "DE", "german" to "DE", "deutsch" to "DE", "frankfurt" to "DE", "франкфурт" to "DE", "berlin" to "DE", "берлин" to "DE", "münchen" to "DE", "munich" to "DE",
         "франц" to "FR", "france" to "FR", "paris" to "FR", "париж" to "FR",
@@ -64,7 +72,6 @@ object ServerBadgeFormatter {
         "греци" to "GR", "greece" to "GR", "athens" to "GR",
         "хорват" to "HR", "croat" to "HR",
         "исланд" to "IS", "iceland" to "IS",
-        // Americas, Asia, Middle East, Oceania
         "united states" to "US", "america" to "US", "америк" to "US", "new york" to "US", "los angeles" to "US", "miami" to "US", "dallas" to "US", "seattle" to "US", "chicago" to "US", "ашберн" to "US", "ashburn" to "US",
         "канад" to "CA", "canada" to "CA", "toronto" to "CA", "торонто" to "CA",
         "япон" to "JP", "japan" to "JP", "tokyo" to "JP", "токио" to "JP",
@@ -86,121 +93,134 @@ object ServerBadgeFormatter {
     )
 
     /**
-     * Exact short word aliases (matched only as standalone tokens so "Custom" never hits "us").
+     * Exact uppercase 2-letter ISO codes accepted as prefixes (`FI-`, `DE `, `MY_`, ...)
+     * or standalone uppercase tokens (`FI`, `DE`, `MY`, ...).
+     * Never matches mixed-case or lowercase English words like `"My"`, `"in"`, `"no"`, `"be"`.
+     */
+    private val UPPERCASE_ISO_CODES: Map<String, String> = mapOf(
+        "FI" to "FI", "DE" to "DE", "FR" to "FR", "ES" to "ES", "NL" to "NL",
+        "US" to "US", "SE" to "SE", "GB" to "GB", "UK" to "GB", "JP" to "JP",
+        "TR" to "TR", "PL" to "PL", "KZ" to "KZ", "SG" to "SG", "CA" to "CA",
+        "CH" to "CH", "AT" to "AT", "CZ" to "CZ", "LV" to "LV", "EE" to "EE",
+        "LT" to "LT", "RU" to "RU", "HK" to "HK", "NO" to "NO", "DK" to "DK",
+        "IE" to "IE", "RO" to "RO", "BG" to "BG", "HU" to "HU", "BE" to "BE",
+        "PT" to "PT", "RS" to "RS", "MD" to "MD", "UA" to "UA", "BY" to "BY",
+        "AM" to "AM", "GE" to "GE", "CY" to "CY", "LU" to "LU", "SK" to "SK",
+        "SI" to "SI", "GR" to "GR", "HR" to "HR", "IS" to "IS", "IT" to "IT",
+        "KR" to "KR", "TW" to "TW", "IL" to "IL", "AE" to "AE", "AU" to "AU",
+        "BR" to "BR", "IN" to "IN", "MX" to "MX", "AR" to "AR", "VN" to "VN",
+        "TH" to "TH", "MY" to "MY", "ID" to "ID",
+    )
+
+    /**
+     * Case-insensitive standalone token aliases (unambiguous abbreviations only).
      */
     private val SHORT_TOKEN_TO_ISO: Map<String, String> = mapOf(
         "сша" to "US",
         "usa" to "US",
-        "us" to "US",
-        "uk" to "GB",
-        "gb" to "GB",
         "оаэ" to "AE",
         "uae" to "AE",
-        "ae" to "AE",
         "рф" to "RU",
-        "fi" to "FI",
-        "de" to "DE",
-        "fr" to "FR",
-        "es" to "ES",
-        "nl" to "NL",
-        "se" to "SE",
-        "pl" to "PL",
-        "ch" to "CH",
-        "at" to "AT",
-        "it" to "IT",
-        "cz" to "CZ",
-        "tr" to "TR",
-        "ru" to "RU",
-        "kz" to "KZ",
-        "lv" to "LV",
-        "lt" to "LT",
-        "ee" to "EE",
-        "no" to "NO",
-        "dk" to "DK",
-        "ie" to "IE",
-        "ro" to "RO",
-        "bg" to "BG",
-        "hu" to "HU",
-        "be" to "BE",
-        "pt" to "PT",
-        "rs" to "RS",
-        "md" to "MD",
-        "ua" to "UA",
-        "by" to "BY",
-        "am" to "AM",
-        "ge" to "GE",
-        "cy" to "CY",
-        "lu" to "LU",
-        "sk" to "SK",
-        "si" to "SI",
-        "gr" to "GR",
-        "hr" to "HR",
-        "is" to "IS",
-        "ca" to "CA",
-        "jp" to "JP",
-        "sg" to "SG",
-        "hk" to "HK",
-        "kr" to "KR",
-        "tw" to "TW",
-        "il" to "IL",
-        "au" to "AU",
-        "br" to "BR",
-        "in" to "IN",
-        "mx" to "MX",
-        "ar" to "AR",
-        "vn" to "VN",
-        "th" to "TH",
-        "my" to "MY",
-        "id" to "ID",
     )
+
+    private val LEADING_ISO_PREFIX_REGEX = Regex("^([A-Z]{2})(?:[\\s\\-_:·|]+|$)")
 
     fun resolve(
         name: String,
         countryCode: String? = null,
         flagEmoji: String? = null,
     ): BadgeInfo {
-        val (flagFromName, strippedTitle) = extractAndStripFlags(name)
+        val (flagIsoFromName, strippedTitle) = extractAndStripFlags(name)
         val cleanTitle = strippedTitle.ifBlank { FALLBACK_TITLE }
+        val fallbackCode = extractFallbackInitials(strippedTitle) ?: FALLBACK_CODE
 
         // 1. Flag pair directly inside the node name (highest priority, e.g. "🇫🇮 Финляндия GAMING")
-        if (flagFromName != null) {
-            return BadgeInfo(code = flagFromName, cleanTitle = cleanTitle)
+        if (flagIsoFromName != null) {
+            return BadgeInfo(
+                flagEmoji = isoToFlagEmoji(flagIsoFromName),
+                countryCode = flagIsoFromName,
+                fallbackCode = fallbackCode,
+                cleanTitle = cleanTitle,
+            )
         }
 
         // 2. Explicit valid 2-letter countryCode (excluding placeholder XX / ZZ)
-        val normalizedCountry = normalizeIsoCode(countryCode)
-        if (normalizedCountry != null) {
-            return BadgeInfo(code = normalizedCountry, cleanTitle = cleanTitle)
+        val explicitIso = normalizeIsoCode(countryCode)
+        if (explicitIso != null) {
+            return BadgeInfo(
+                flagEmoji = isoToFlagEmoji(explicitIso),
+                countryCode = explicitIso,
+                fallbackCode = fallbackCode,
+                cleanTitle = cleanTitle,
+            )
         }
 
         // 3. Flag pair in the separate flagEmoji field
-        val flagFromField = flagEmoji?.let { extractFirstFlagIso(it) }
-        if (flagFromField != null) {
-            return BadgeInfo(code = flagFromField, cleanTitle = cleanTitle)
+        val fieldIso = flagEmoji?.let { extractFirstFlagIso(it) }
+        if (fieldIso != null) {
+            return BadgeInfo(
+                flagEmoji = isoToFlagEmoji(fieldIso),
+                countryCode = fieldIso,
+                fallbackCode = fallbackCode,
+                cleanTitle = cleanTitle,
+            )
         }
 
-        // 4. Country name / city dictionary lookup (RU & EN)
-        val dictCode = lookupCountryCode(cleanTitle)
-        if (dictCode != null) {
-            return BadgeInfo(code = dictCode, cleanTitle = cleanTitle)
+        // 4. Leading ISO prefix like "FI-", "DE ", "FR_" (checked against known ISO map)
+        val prefixIso = extractLeadingIsoPrefix(cleanTitle)
+        if (prefixIso != null) {
+            return BadgeInfo(
+                flagEmoji = isoToFlagEmoji(prefixIso),
+                countryCode = prefixIso,
+                fallbackCode = fallbackCode,
+                cleanTitle = cleanTitle,
+            )
         }
 
-        // 5. Fallback: first 2 letters/digits from cleaned title in uppercase (max 2 chars)
-        val initials = extractFallbackInitials(strippedTitle)
+        // 5. Country name / city dictionary lookup (RU & EN)
+        val dictIso = lookupCountryCode(cleanTitle)
+        if (dictIso != null) {
+            return BadgeInfo(
+                flagEmoji = isoToFlagEmoji(dictIso),
+                countryCode = dictIso,
+                fallbackCode = fallbackCode,
+                cleanTitle = cleanTitle,
+            )
+        }
+
+        // 6. Unknown country -> no emoji flag, crisp 2-char alphanumeric fallback code
         return BadgeInfo(
-            code = initials ?: FALLBACK_CODE,
+            flagEmoji = null,
+            countryCode = null,
+            fallbackCode = fallbackCode,
             cleanTitle = cleanTitle,
         )
     }
 
     /**
-     * Convenience helper that resolves only the 2-character badge code for a name/country pair.
+     * Convenience helper returning the 2-letter ISO code when known, else fallbackCode.
      */
     fun codeOnly(
         name: String,
         countryCode: String? = null,
         flagEmoji: String? = null,
     ): String = resolve(name, countryCode, flagEmoji).code
+
+    /**
+     * Converts a 2-letter uppercase ISO 3166-1 alpha-2 code (e.g. "FI") into a Unicode flag emoji ("🇫🇮").
+     */
+    fun isoToFlagEmoji(isoCode: String): String? {
+        val code = isoCode.trim().uppercase()
+        if (code.length != 2 || !code.all { it in 'A'..'Z' }) return null
+        val cp1 = REGIONAL_INDICATOR_START + (code[0] - 'A')
+        val cp2 = REGIONAL_INDICATOR_START + (code[1] - 'A')
+        return String(Character.toChars(cp1)) + String(Character.toChars(cp2))
+    }
+
+    private fun extractLeadingIsoPrefix(text: String): String? {
+        val m = LEADING_ISO_PREFIX_REGEX.find(text) ?: return null
+        return UPPERCASE_ISO_CODES[m.groupValues[1]]
+    }
 
     private fun extractFirstFlagIso(text: String): String? {
         var i = 0
@@ -251,7 +271,6 @@ object ServerBadgeFormatter {
                 }
             }
 
-            // Skip stray variation selectors / zero-width chars left next to emojis
             if (cp1 == 0xFE0F || cp1 == 0x200B || cp1 == 0x200D) {
                 i = next
                 continue
@@ -273,7 +292,8 @@ object ServerBadgeFormatter {
         val code = raw?.trim()?.uppercase().orEmpty()
         if (code.length != 2) return null
         if (code == "XX" || code == "ZZ") return null
-        return if (code.all { it in 'A'..'Z' }) code else null
+        val normalized = if (code == "UK") "GB" else code
+        return if (normalized.all { it in 'A'..'Z' }) normalized else null
     }
 
     private fun lookupCountryCode(text: String): String? {
@@ -281,10 +301,11 @@ object ServerBadgeFormatter {
         for ((stem, iso) in COUNTRY_STEM_TO_ISO) {
             if (lower.contains(stem)) return iso
         }
-        val tokens = lower.split(Regex("[^\\p{L}\\p{N}]+"))
-        for (token in tokens) {
+        val rawTokens = text.split(Regex("[^\\p{L}\\p{N}]+"))
+        for (token in rawTokens) {
             if (token.isEmpty()) continue
-            SHORT_TOKEN_TO_ISO[token]?.let { return it }
+            SHORT_TOKEN_TO_ISO[token.lowercase()]?.let { return it }
+            UPPERCASE_ISO_CODES[token]?.let { return it }
         }
         return null
     }

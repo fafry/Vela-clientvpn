@@ -94,7 +94,7 @@ import com.velavpn.client.ui.components.VelaOledBackground
 import com.velavpn.client.ui.components.VelaPillChip
 import com.velavpn.client.ui.components.VelaScreenHeader
 import com.velavpn.client.ui.components.VelaSearchPillField
-import com.velavpn.client.ui.components.VelaServerCodeBadge
+import com.velavpn.client.ui.components.VelaServerFlagBadge
 import com.velavpn.client.ui.theme.VelaColors
 import kotlinx.serialization.json.Json
 
@@ -483,8 +483,8 @@ fun ServersScreen(
                                                 .padding(start = 14.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
-                                            VelaServerCodeBadge(
-                                                code = badge.code,
+                                            VelaServerFlagBadge(
+                                                badge = badge,
                                                 size = 40.dp,
                                                 cornerRadius = 12.dp,
                                             )
@@ -832,7 +832,7 @@ private fun WireGuardNodeEditDialog(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                VelaServerCodeBadge(code = badge.code, size = 34.dp, cornerRadius = 10.dp)
+                VelaServerFlagBadge(badge = badge, size = 36.dp, cornerRadius = 10.dp)
                 Column {
                     Text(
                         if (spec.hasAmneziaWgParams) "Параметры AmneziaWG" else "Параметры WireGuard",

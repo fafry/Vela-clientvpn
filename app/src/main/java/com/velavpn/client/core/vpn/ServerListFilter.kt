@@ -61,7 +61,9 @@ object ServerListFilter {
         val badge = ServerBadgeFormatter.resolve(node.name, node.countryCode, node.flagEmoji)
         return node.name.contains(q, ignoreCase = true) ||
             badge.cleanTitle.contains(q, ignoreCase = true) ||
-            badge.code.contains(q, ignoreCase = true) ||
+            (badge.countryCode?.contains(q, ignoreCase = true) == true) ||
+            badge.fallbackCode.contains(q, ignoreCase = true) ||
+            (badge.flagEmoji?.contains(q) == true) ||
             node.host.contains(q, ignoreCase = true) ||
             node.countryCode.contains(q, ignoreCase = true) ||
             node.flagEmoji.contains(q) ||

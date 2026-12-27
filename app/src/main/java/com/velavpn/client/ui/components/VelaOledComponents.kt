@@ -668,8 +668,50 @@ fun VelaKeyValueRow(
 }
 
 /**
+ * Dark rounded-square server flag badge (`SurfaceElevated`, `12.dp` radius):
+ * displays the Unicode flag emoji (`20.sp`–`22.sp`) when resolved, or falls back
+ * to a crisp monochrome 2-character code (`13.sp`, `SemiBold`, `TextPrimary`).
+ */
+@Composable
+fun VelaServerFlagBadge(
+    badge: BadgeInfo,
+    modifier: Modifier = Modifier,
+    size: Dp = 40.dp,
+    cornerRadius: Dp = 12.dp,
+    textColor: Color = VelaColors.TextPrimary,
+) {
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(RoundedCornerShape(cornerRadius))
+            .background(VelaColors.SurfaceElevated),
+        contentAlignment = Alignment.Center,
+    ) {
+        val flag = badge.flagEmoji
+        if (!flag.isNullOrBlank()) {
+            Text(
+                text = flag,
+                fontSize = if (size >= 38.dp) 21.sp else 17.sp,
+                maxLines = 1,
+                softWrap = false,
+            )
+        } else {
+            val cleanCode = badge.fallbackCode.trim().uppercase().take(2).ifBlank { "XX" }
+            Text(
+                text = cleanCode,
+                color = textColor,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 0.4.sp,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+    }
+}
+
+/**
  * Monochrome rounded-square server code badge (e.g. FI, DE, FR, ES) on SurfaceElevated.
- * Zero borders and zero color emojis.
  */
 @Composable
 fun VelaServerCodeBadge(

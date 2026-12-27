@@ -110,6 +110,7 @@ import com.velavpn.client.data.db.SubscriptionEntity
 import com.velavpn.client.data.db.SubscriptionWithNodes
 import com.velavpn.client.ui.MainUiState
 import com.velavpn.client.ui.SpeedSample
+import com.velavpn.client.ui.components.BadgeInfo
 import com.velavpn.client.ui.components.NodeQrBottomSheet
 import com.velavpn.client.ui.components.ServerBadgeFormatter
 import com.velavpn.client.ui.components.VELA_TNUM
@@ -118,7 +119,7 @@ import com.velavpn.client.ui.components.VelaGroupedCard
 import com.velavpn.client.ui.components.VelaGroupedDivider
 import com.velavpn.client.ui.components.VelaOledBackground
 import com.velavpn.client.ui.components.VelaSecondaryPillButton
-import com.velavpn.client.ui.components.VelaServerCodeBadge
+import com.velavpn.client.ui.components.VelaServerFlagBadge
 import com.velavpn.client.ui.components.bounceClick
 import com.velavpn.client.ui.theme.VelaColors
 import kotlinx.coroutines.delay
@@ -757,11 +758,11 @@ private fun SelectedServerCard(
     val exitBadge = remember(exitNode?.name, exitNode?.countryCode, exitNode?.flagEmoji) {
         exitNode?.let { ServerBadgeFormatter.resolve(it.name, it.countryCode, it.flagEmoji) }
     }
-    val badgeCode = when {
-        state.autoSelectModeEnabled && chain == null -> selectedBadge?.code ?: "AU"
-        chain != null -> exitBadge?.code ?: "CH"
-        selectedBadge != null -> selectedBadge.code
-        else -> "XX"
+    val displayBadge = when {
+        state.autoSelectModeEnabled && chain == null -> selectedBadge ?: BadgeInfo(null, null, "AU", "Автовыбор")
+        chain != null -> exitBadge ?: BadgeInfo(null, null, "CH", chain.name)
+        selectedBadge != null -> selectedBadge
+        else -> BadgeInfo(null, null, "XX", "Сервер не выбран")
     }
     val serverTitle = resolveCleanTargetTitle(state, allNodes, activeSubTitle)
     val subtitle = if (state.showTechnicalDetails && selected != null) {
@@ -779,8 +780,8 @@ private fun SelectedServerCard(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            VelaServerCodeBadge(
-                code = badgeCode,
+            VelaServerFlagBadge(
+                badge = displayBadge,
                 size = 40.dp,
                 cornerRadius = 12.dp,
             )
@@ -1048,7 +1049,7 @@ private fun SubscriptionCard(
                 ) {
                     item(key = "inline_auto_select") {
                         InlineServerItemRow(
-                            badgeCode = "AU",
+                            badge = BadgeInfo(null, null, "AU", "Авто"),
                             title = "Авто | Лучший сервер",
                             subtitle = if (isAutoActive) "Выбран" else "Лучший пинг",
                             subtitleColor = if (isAutoActive) VelaColors.AccentEmerald else VelaColors.TextSecondary,
@@ -1063,12 +1064,12 @@ private fun SubscriptionCard(
                         val exit = allNodes.firstOrNull { it.id == chain.exitNodeId }
                         val isMissing = entry == null || exit == null
                         val selected = state.activeChainId == chain.id
-                        val exitCode = exit?.let {
-                            ServerBadgeFormatter.codeOnly(it.name, it.countryCode, it.flagEmoji)
-                        } ?: "CH"
+                        val exitBadge = exit?.let {
+                            ServerBadgeFormatter.resolve(it.name, it.countryCode, it.flagEmoji)
+                        } ?: BadgeInfo(null, null, "CH", chain.name)
                         val chainTitle = ServerBadgeFormatter.resolve(chain.name, exit?.countryCode).cleanTitle
                         InlineServerItemRow(
-                            badgeCode = exitCode,
+                            badge = exitBadge,
                             title = chainTitle,
                             subtitle = when {
                                 isMissing -> "Узел недоступен"
@@ -1093,7 +1094,7 @@ private fun SubscriptionCard(
                             ServerBadgeFormatter.resolve(node.name, node.countryCode, node.flagEmoji)
                         }
                         InlineServerItemRow(
-                            badgeCode = badge.code,
+                            badge = badge,
                             title = badge.cleanTitle,
                             subtitle = when {
                                 isSelected && state.showTechnicalDetails -> "Выбран · ${node.protocol.uppercase()}"
@@ -1130,7 +1131,7 @@ private fun SubscriptionCard(
 
 @Composable
 private fun InlineServerItemRow(
-    badgeCode: String,
+    badge: BadgeInfo,
     title: String,
     subtitle: String?,
     subtitleColor: Color,
@@ -1144,7 +1145,7 @@ private fun InlineServerItemRow(
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        VelaServerCodeBadge(code = badgeCode, size = 34.dp, cornerRadius = 10.dp)
+        VelaServerFlagBadge(badge = badge, size = 34.dp, cornerRadius = 10.dp)
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
@@ -1275,8 +1276,8 @@ private fun QuickGlobeSheetContent(
                 }
                 info != null -> {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        VelaServerCodeBadge(
-                            code = ServerBadgeFormatter.codeOnly(info.country, info.countryCode, info.flagEmoji),
+                        VelaServerFlagBadge(
+                            badge = ServerBadgeFormatter.resolve(info.country, info.countryCode, info.flagEmoji),
                             size = 40.dp,
                         )
                         Spacer(Modifier.width(12.dp))

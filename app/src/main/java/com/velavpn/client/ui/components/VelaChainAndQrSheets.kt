@@ -328,7 +328,7 @@ private fun VelaNodePicker(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                VelaServerCodeBadge(code = b.code, size = 28.dp, cornerRadius = 8.dp)
+                                VelaServerFlagBadge(badge = b, size = 30.dp, cornerRadius = 8.dp)
                                 Text(
                                     text = b.cleanTitle,
                                     color = if (node.id == selectedNode?.id) VelaColors.AccentEmerald else VelaColors.TextPrimary,
@@ -431,9 +431,10 @@ private fun ChainRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         val exitBadge = exit?.let { ServerBadgeFormatter.resolve(it.name, it.countryCode, it.flagEmoji) }
+            ?: BadgeInfo(null, null, "CH", chain.name)
         val entryBadge = entry?.let { ServerBadgeFormatter.resolve(it.name, it.countryCode, it.flagEmoji) }
-        VelaServerCodeBadge(
-            code = exitBadge?.code ?: "CH",
+        VelaServerFlagBadge(
+            badge = exitBadge,
             size = 40.dp,
             textColor = if (isActive) VelaColors.AccentEmerald else VelaColors.TextPrimary,
         )
@@ -554,7 +555,7 @@ fun NodeQrBottomSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                VelaServerCodeBadge(code = qrBadge.code, size = 38.dp)
+                VelaServerFlagBadge(badge = qrBadge, size = 40.dp)
                 Column {
                     Text(
                         text = "QR-код подключения",
