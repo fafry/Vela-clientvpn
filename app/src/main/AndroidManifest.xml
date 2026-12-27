@@ -40,6 +40,12 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
+            <!-- Long-press Quick Settings Tile opens MainActivity on Home tab -->
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE_PREFERENCES" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+
             <!-- Custom Deep Link: myvpn://add/<url>, myvpn://crypt/..., vela://routing/..., happ://routing/... -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />

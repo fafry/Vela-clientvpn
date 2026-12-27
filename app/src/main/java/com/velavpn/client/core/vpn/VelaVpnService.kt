@@ -1938,6 +1938,7 @@ class VelaVpnService : VpnService() {
 
     private fun buildContentPendingIntent(): PendingIntent {
         val openIntent = Intent(this, MainActivity::class.java).apply {
+            action = com.velavpn.client.ui.MainIntentResolver.ACTION_OPEN_HOME
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
         return PendingIntent.getActivity(

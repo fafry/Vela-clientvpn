@@ -151,11 +151,34 @@ private suspend fun readWgConfSafWithLimit(
     }
 }
 
+internal sealed interface IncomingMainIntentAction {
+    data object OpenHome : IncomingMainIntentAction
+    data class ImportDeepLink(val uri: String) : IncomingMainIntentAction
+    data object None : IncomingMainIntentAction
+}
+
+internal object MainIntentResolver {
+    const val ACTION_QS_TILE_PREFERENCES = "android.service.quicksettings.action.QS_TILE_PREFERENCES"
+    const val ACTION_OPEN_HOME = "com.velavpn.client.action.OPEN_HOME"
+
+    fun resolve(action: String?, dataUri: String?): IncomingMainIntentAction {
+        if (action == ACTION_QS_TILE_PREFERENCES || action == ACTION_OPEN_HOME) {
+            return IncomingMainIntentAction.OpenHome
+        }
+        val cleanUri = dataUri?.takeIf { it.isNotBlank() }
+        if (cleanUri != null) {
+            return IncomingMainIntentAction.ImportDeepLink(cleanUri)
+        }
+        return IncomingMainIntentAction.None
+    }
+}
+
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
 
     private val viewModel: MainViewModel by viewModels()
     private var pendingDeepLinkInput by mutableStateOf<String?>(null)
+    private var openHomeRequestToken by mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -172,6 +195,8 @@ class MainActivity : ComponentActivity() {
                     viewModel = viewModel,
                     pendingDeepLinkInput = pendingDeepLinkInput,
                     onConsumePendingDeepLink = { pendingDeepLinkInput = null },
+                    openHomeRequestToken = openHomeRequestToken,
+                    onConsumeOpenHomeRequest = { openHomeRequestToken = 0 },
                 )
             }
         }
@@ -184,9 +209,21 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
-        val dataUri = intent?.data?.toString()?.takeIf { it.isNotBlank() } ?: return
-        intent.data = null
-        pendingDeepLinkInput = dataUri
+        if (intent == null) return
+        val safeAction = runCatching { intent.action }.getOrNull()
+        val safeDataUri = runCatching { intent.data?.toString() }.getOrNull()
+        when (val resolved = MainIntentResolver.resolve(safeAction, safeDataUri)) {
+            IncomingMainIntentAction.OpenHome -> {
+                intent.action = null
+                intent.data = null
+                openHomeRequestToken++
+            }
+            is IncomingMainIntentAction.ImportDeepLink -> {
+                intent.data = null
+                pendingDeepLinkInput = resolved.uri
+            }
+            IncomingMainIntentAction.None -> Unit
+        }
     }
 }
 
@@ -195,6 +232,8 @@ private fun VelaRootScreen(
     viewModel: MainViewModel,
     pendingDeepLinkInput: String? = null,
     onConsumePendingDeepLink: () -> Unit = {},
+    openHomeRequestToken: Int = 0,
+    onConsumeOpenHomeRequest: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -214,6 +253,19 @@ private fun VelaRootScreen(
     var pendingRestoreJson by remember { mutableStateOf<String?>(null) }
     var pendingRestorePassword by remember { mutableStateOf<String?>(null) }
     var pendingEncryptedRestoreRaw by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(openHomeRequestToken) {
+        if (openHomeRequestToken > 0) {
+            selectedTab = 0
+            showQrScanner = false
+            showTunnelSettings = false
+            showLiveConnections = false
+            showRoutingScreen = false
+            showNetworkDiagnostics = false
+            isSettingsSubOpen = false
+            onConsumeOpenHomeRequest()
+        }
+    }
 
     val notifLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
