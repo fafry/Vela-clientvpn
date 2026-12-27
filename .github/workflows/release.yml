@@ -841,6 +841,7 @@ jobs:
         run: |
           set -euo pipefail
           gh release create "$RELEASE_TAG" \
+            --repo "$GITHUB_REPOSITORY" \
             "release-out/Vela-${RELEASE_TAG}-arm64-v8a.apk" \
             "release-out/Vela-${RELEASE_TAG}-armeabi-v7a.apk" \
             "release-out/Vela-Desktop-${RELEASE_TAG}-windows-x64-setup.exe" \
