@@ -6,11 +6,17 @@ import {
   Activity,
   GitBranch,
   Plus,
+  Pencil,
 } from "lucide-react";
-import type { AppSnapshot, DesktopServerView } from "../types";
+import type {
+  AppSnapshot,
+  AwgEditParams,
+  DesktopServerView,
+} from "../types";
 import { latencyColorClass } from "../api";
 import { FlagBadge } from "../components/FlagBadge";
 import type { ImportMode } from "../components/ImportModal";
+import { AwgEditModal } from "../components/AwgEditModal";
 
 interface ServersViewProps {
   snapshot: AppSnapshot;
@@ -22,6 +28,9 @@ interface ServersViewProps {
   onSetChain: (serverId: string | null) => void;
   onToggleTechDetails: (value: boolean) => void;
   onOpenImport: (mode: ImportMode) => void;
+  onLoadAwg: (serverId: string) => Promise<AwgEditParams>;
+  onRevealAwgKeys: (serverId: string) => Promise<[string, string | null]>;
+  onSaveAwg: (serverId: string, params: AwgEditParams) => Promise<void>;
 }
 
 type FilterChip = "all" | "fav" | "vless" | "wg" | "awg" | "chain";
@@ -45,6 +54,9 @@ export const ServersView: React.FC<ServersViewProps> = ({
   onSetChain,
   onToggleTechDetails,
   onOpenImport,
+  onLoadAwg,
+  onRevealAwgKeys,
+  onSaveAwg,
 }) => {
   const {
     servers,
@@ -55,6 +67,7 @@ export const ServersView: React.FC<ServersViewProps> = ({
   } = snapshot;
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<FilterChip>("all");
+  const [editingSrv, setEditingSrv] = useState<DesktopServerView | null>(null);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -180,6 +193,7 @@ export const ServersView: React.FC<ServersViewProps> = ({
                 {list.map((srv) => {
                   const isSelected = srv.id === selectedServerId;
                   const isChainExit = srv.id === chainExitServerId;
+                  const isWg = srv.protocol === "wireguard";
                   return (
                     <div
                       key={srv.id}
@@ -203,7 +217,9 @@ export const ServersView: React.FC<ServersViewProps> = ({
                           <div className="flex items-center gap-2">
                             <span
                               className={`text-sm font-medium truncate ${
-                                isSelected ? "text-accentEmerald" : "text-textPrimary"
+                                isSelected
+                                  ? "text-accentEmerald"
+                                  : "text-textPrimary"
                               }`}
                             >
                               {srv.name}
@@ -219,7 +235,8 @@ export const ServersView: React.FC<ServersViewProps> = ({
                           </div>
                           {settings.showTechnicalDetails && (
                             <p className="text-[11px] font-mono text-textSecondary truncate mt-0.5">
-                              {srv.host}:{srv.port} · {srv.network}
+                              {srv.host}:{srv.port} ·{" "}
+                              {isWg ? "Direct L3" : srv.network}
                               {srv.tlsEnabled ? " · TLS" : ""}
                               {srv.sni ? ` · ${srv.sni}` : ""}
                             </p>
@@ -234,6 +251,17 @@ export const ServersView: React.FC<ServersViewProps> = ({
                       >
                         {srv.latencyMs ? `${srv.latencyMs} мс` : "—"}
                       </span>
+
+                      {isWg && (
+                        <button
+                          type="button"
+                          onClick={() => setEditingSrv(srv)}
+                          title="Настроить WireGuard / AmneziaWG"
+                          className="p-1.5 rounded-full text-textSecondary hover:text-accentEmerald hover:bg-accentEmeraldContainer transition"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                      )}
 
                       {srv.isChainCapable && !isSelected && (
                         <button
@@ -285,6 +313,17 @@ export const ServersView: React.FC<ServersViewProps> = ({
             </section>
           ))}
         </div>
+      )}
+
+      {editingSrv && (
+        <AwgEditModal
+          serverId={editingSrv.id}
+          serverName={editingSrv.name}
+          onClose={() => setEditingSrv(null)}
+          onLoad={onLoadAwg}
+          onRevealKeys={onRevealAwgKeys}
+          onSave={onSaveAwg}
+        />
       )}
     </div>
   );

@@ -1,7 +1,10 @@
 pub mod commands;
 pub mod core_runner;
+pub mod kill_switch;
 pub mod models;
 pub mod ping;
+pub mod process_list;
+pub mod service_client;
 pub mod storage;
 pub mod system_proxy;
 
@@ -33,7 +36,6 @@ pub fn run() {
             let storage = Storage::new(app_data_dir.clone())?;
             let system_proxy = Arc::new(SystemProxyManager::new(app_data_dir));
 
-            // Recover proxy settings if the previous session crashed unexpectedly.
             if let Ok(true) = system_proxy.recover_stale_backup() {
                 // Recovered silently before UI loads.
             }
@@ -45,7 +47,7 @@ pub fn run() {
                 "info",
                 "app",
                 &format!(
-                    "Vela Desktop v{} готов (Этап 1: Системный прокси)",
+                    "Vela Desktop v{} готов (Этап 2: TUN + AmneziaWG + Proxy)",
                     env!("CARGO_PKG_VERSION")
                 ),
             );
@@ -62,7 +64,6 @@ pub fn run() {
                 http,
             });
 
-            // Build system tray menu.
             let open_item = MenuItem::with_id(app, "open", "Открыть Vela", true, None::<&str>)?;
             let toggle_item =
                 MenuItem::with_id(app, "toggle", "Подключить / Отключить", true, None::<&str>)?;
@@ -138,13 +139,20 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
-                // Closing the window minimizes to system tray instead of killing the tunnel.
                 let _ = window.hide();
                 api.prevent_close();
             }
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_snapshot,
+            commands::get_service_status,
+            commands::install_tun_service,
+            commands::uninstall_tun_service,
+            commands::list_running_processes,
+            commands::reset_network_emergency,
+            commands::get_server_awg_params,
+            commands::reveal_server_awg_keys,
+            commands::update_server_awg_params,
             commands::import_subscription_url,
             commands::refresh_subscription,
             commands::import_raw_text,

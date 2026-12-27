@@ -2,11 +2,13 @@ package main
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRedactSecrets(t *testing.T) {
@@ -34,6 +36,11 @@ func TestRedactSecrets(t *testing.T) {
 			name:      "bearer header",
 			in:        "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig",
 			forbidden: []string{"eyJhbGciOiJIUzI1NiJ9"},
+		},
+		{
+			name:      "uapi private key",
+			in:        "private_key=00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+			forbidden: []string{"00112233445566778899aabbccddeeff"},
 		},
 	}
 
@@ -75,6 +82,87 @@ func TestLoadConfigFromStdinAndFile(t *testing.T) {
 	}
 	if gotFile != raw {
 		t.Fatalf("got %q want %q", gotFile, raw)
+	}
+}
+
+func TestStripDesktopMetadata(t *testing.T) {
+	raw := `{"outbounds":[{"protocol":"freedom"}],"velaDesktop":{"splitTunnelEnabled":true,"splitTunnelMode":"OnlySelected","splitTunnelApps":["discord.exe"],"killSwitchEnabled":true}}`
+	clean, meta, err := stripDesktopMetadata(raw)
+	if err != nil {
+		t.Fatalf("strip failed: %v", err)
+	}
+	if strings.Contains(clean, "velaDesktop") {
+		t.Fatalf("velaDesktop leaked into cleaned config: %s", clean)
+	}
+	if !meta.SplitTunnelEnabled || meta.SplitTunnelMode != "OnlySelected" || len(meta.SplitTunnelApps) != 1 || !meta.KillSwitchEnabled {
+		t.Fatalf("unexpected metadata: %+v", meta)
+	}
+}
+
+func TestStatsTrackerComputesBps(t *testing.T) {
+	tr := &statsTracker{}
+	t0 := time.Unix(100, 0)
+	rxBps, txBps := tr.update(1000, 500, t0)
+	if rxBps != 0 || txBps != 0 {
+		t.Fatalf("initial sample should report 0 bps, got %d/%d", rxBps, txBps)
+	}
+	rxBps, txBps = tr.update(3000, 1500, t0.Add(2*time.Second))
+	if rxBps != 1000 || txBps != 500 {
+		t.Fatalf("expected 1000/500 bps, got %d/%d", rxBps, txBps)
+	}
+}
+
+func TestDesktopAwgValidationAndStats(t *testing.T) {
+	key := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))
+	pub := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{9}, 32))
+	jc, jmin, jmax := 4, 40, 80
+	validJSON, _ := json.Marshal(desktopAwgConfig{
+		Endpoint:   "203.0.113.10:51820",
+		PrivateKey: key,
+		PublicKey:  pub,
+		MTU:        1420,
+		Jc:         &jc,
+		Jmin:       &jmin,
+		Jmax:       &jmax,
+	})
+	cfg, err := parseAndValidateDesktopAwg(string(validJSON))
+	if err != nil {
+		t.Fatalf("expected valid awg config, got %v", err)
+	}
+	uapi, err := buildDesktopAwgUapi(cfg, "203.0.113.10:51820")
+	if err != nil {
+		t.Fatalf("build uapi failed: %v", err)
+	}
+	if !strings.Contains(uapi, "jc=4") || !strings.Contains(uapi, "jmax=80") {
+		t.Fatalf("missing AWG obfuscation parameters in UAPI")
+	}
+
+	rx, tx := parseAwgStatsText("public_key=abc\nrx_bytes=1200\ntx_bytes=800\nrx_bytes=300\n")
+	if rx != 1500 || tx != 800 {
+		t.Fatalf("expected 1500/800, got %d/%d", rx, tx)
+	}
+}
+
+func TestIPCValidationAndStatus(t *testing.T) {
+	var buf bytes.Buffer
+	ctrl := newServiceController("", 128, newEmitter(&buf))
+
+	vResp := ctrl.handleRequest(ipcRequest{ID: "1", Method: "version"})
+	if !vResp.OK || vResp.Version == "" {
+		t.Fatalf("unexpected version resp: %+v", vResp)
+	}
+	sResp := ctrl.handleRequest(ipcRequest{ID: "2", Method: "status"})
+	if !sResp.OK || sResp.Running {
+		t.Fatalf("unexpected status resp: %+v", sResp)
+	}
+	badStart := ctrl.handleRequest(ipcRequest{ID: "3", Method: "start", Mode: "tun", Protocol: "xray", Config: "{bad"})
+	if badStart.OK {
+		t.Fatal("expected invalid json start to fail")
+	}
+	oversized := strings.Repeat("a", maxIPCConfigSize+10)
+	bigStart := ctrl.handleRequest(ipcRequest{ID: "4", Method: "start", Mode: "tun", Config: oversized})
+	if bigStart.OK {
+		t.Fatal("expected oversized start config to fail")
 	}
 }
 

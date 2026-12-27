@@ -9,6 +9,7 @@ on:
       - "desktop/**"
       - "rust-core/**"
       - "vela-tun-core/**"
+      - "scripts/fetch_wintun.ps1"
       - ".github/workflows/desktop-ci.yml"
   pull_request:
     branches:
@@ -17,6 +18,7 @@ on:
       - "desktop/**"
       - "rust-core/**"
       - "vela-tun-core/**"
+      - "scripts/fetch_wintun.ps1"
       - ".github/workflows/desktop-ci.yml"
   workflow_dispatch:
 
@@ -81,13 +83,21 @@ jobs:
           go-version-file: vela-tun-core/go.mod
           cache-dependency-path: vela-tun-core/go.sum
 
-      - name: Build vela-desktop-daemon sidecar
+      - name: Test & build vela-desktop-daemon sidecar
         working-directory: vela-tun-core
         shell: bash
         run: |
           mkdir -p ../desktop/src-tauri/binaries
-          go test -v -count=1 ./cmd/vela-desktop-daemon
+          go vet ./...
+          go test -v -count=1 ./cmd/vela-desktop-daemon/...
           go build -trimpath -o "../desktop/src-tauri/binaries/${{ matrix.sidecar_name }}" ./cmd/vela-desktop-daemon
+
+      - name: Cross-check Linux sidecar build from Windows
+        if: matrix.os == 'windows-latest'
+        working-directory: vela-tun-core
+        shell: bash
+        run: |
+          GOOS=linux GOARCH=amd64 go build -trimpath -o "${RUNNER_TEMP}/vela-desktop-daemon-linux-check" ./cmd/vela-desktop-daemon
 
       - uses: actions/setup-node@v4
         with:

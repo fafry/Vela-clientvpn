@@ -1,6 +1,9 @@
+use crate::kill_switch::KillSwitchManager;
 use crate::models::{
-    now_ms, redact_secrets, DesktopServer, DesktopSettings, LogEntry, VpnSnapshot, VpnState,
+    now_ms, push_stats_history, redact_secrets, DesktopServer, DesktopSettings, LogEntry,
+    NetworkMode, TrafficStats, VpnSnapshot, VpnState,
 };
+use crate::service_client::{self, IpcRequest};
 use crate::storage::{write_private_file, Storage};
 use crate::system_proxy::SystemProxyManager;
 use serde::Deserialize;
@@ -26,6 +29,14 @@ struct DaemonMessage {
     state: Option<String>,
     version: Option<String>,
     error: Option<String>,
+    #[serde(rename = "rxBytes")]
+    rx_bytes: Option<u64>,
+    #[serde(rename = "txBytes")]
+    tx_bytes: Option<u64>,
+    #[serde(rename = "rxBps")]
+    rx_bps: Option<u64>,
+    #[serde(rename = "txBps")]
+    tx_bps: Option<u64>,
 }
 
 #[cfg(windows)]
@@ -143,13 +154,50 @@ impl LogBuffer {
     }
 }
 
+#[derive(Default)]
+struct StatsState {
+    rx_bytes: u64,
+    tx_bytes: u64,
+    rx_bps: u64,
+    tx_bps: u64,
+    history: VecDeque<u64>,
+}
+
+impl StatsState {
+    fn to_dto(&self) -> TrafficStats {
+        TrafficStats {
+            rx_bytes: self.rx_bytes,
+            tx_bytes: self.tx_bytes,
+            rx_bps: self.rx_bps,
+            tx_bps: self.tx_bps,
+            history_rx_bps: self.history.iter().copied().collect(),
+        }
+    }
+
+    fn update(&mut self, rx: u64, tx: u64, rx_bps: u64, tx_bps: u64) -> TrafficStats {
+        self.rx_bytes = rx;
+        self.tx_bytes = tx;
+        self.rx_bps = rx_bps;
+        self.tx_bps = tx_bps;
+        push_stats_history(&mut self.history, rx_bps);
+        self.to_dto()
+    }
+
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
 pub struct CoreRunner {
     storage: Storage,
-    system_proxy: Arc<SystemProxyManager>,
+    pub system_proxy: Arc<SystemProxyManager>,
+    pub kill_switch: Arc<KillSwitchManager>,
     process: tokio::sync::Mutex<Option<RunningProcess>>,
     snapshot: Arc<Mutex<VpnSnapshot>>,
+    stats: Arc<Mutex<StatsState>>,
     logs: Arc<Mutex<LogBuffer>>,
     run_generation: Arc<Mutex<u64>>,
+    using_service_ipc: Arc<Mutex<bool>>,
 }
 
 impl CoreRunner {
@@ -157,10 +205,13 @@ impl CoreRunner {
         Self {
             storage,
             system_proxy,
+            kill_switch: Arc::new(KillSwitchManager::default()),
             process: tokio::sync::Mutex::new(None),
             snapshot: Arc::new(Mutex::new(VpnSnapshot::default())),
+            stats: Arc::new(Mutex::new(StatsState::default())),
             logs: Arc::new(Mutex::new(LogBuffer::default())),
             run_generation: Arc::new(Mutex::new(0)),
+            using_service_ipc: Arc::new(Mutex::new(false)),
         }
     }
 
@@ -169,6 +220,13 @@ impl CoreRunner {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
+    }
+
+    pub fn stats_snapshot(&self) -> TrafficStats {
+        self.stats
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .to_dto()
     }
 
     pub fn logs_snapshot(&self) -> Vec<LogEntry> {
@@ -200,34 +258,100 @@ impl CoreRunner {
         }
     }
 
-    pub fn build_proxy_config(
+    fn emit_stats(&self, app: Option<&AppHandle>) {
+        let st = self.stats_snapshot();
+        if let Some(handle) = app {
+            let _ = handle.emit("vela://stats", &st);
+        }
+    }
+
+    pub fn build_payload(
         server: &DesktopServer,
         chain_exit: Option<&DesktopServer>,
         settings: &DesktopSettings,
-    ) -> Result<String, String> {
-        if matches!(server.protocol, ProxyProtocol::Wireguard) {
-            return Err("WireGuard / AmneziaWG TUN-режим будет доступен на Этапе 2. Выберите VLESS / HY2 / Trojan / VMess / SS узел.".to_string());
-        }
-
-        let socks_port = settings.proxy_port as i32;
-        let http_port = settings.proxy_port.saturating_add(1) as i32;
-
-        let options = XrayBuildOptionsDto {
-            socks_port,
-            http_port,
-            enable_socks_inbound: true,
-            enable_http_inbound: true,
-            preset: settings.routing_preset.clone(),
-            geo_files_available: false,
-            ..Default::default()
-        };
-
-        if let Some(exit) = chain_exit {
-            if !matches!(exit.protocol, ProxyProtocol::Wireguard) && exit.id != server.id {
-                return build_xray_chain_config(&server.spec, &exit.spec, &options);
+    ) -> Result<(String, &'static str, &'static str, String), String> {
+        let is_wg = matches!(server.protocol, ProxyProtocol::Wireguard);
+        match settings.network_mode {
+            NetworkMode::SystemProxy => {
+                if is_wg {
+                    return Err("WireGuard / AmneziaWG требует TUN-режим. Переключите режим сети в Настройках на «TUN-режим».".to_string());
+                }
+                let socks_port = settings.proxy_port as i32;
+                let http_port = settings.proxy_port.saturating_add(1) as i32;
+                let options = XrayBuildOptionsDto {
+                    socks_port,
+                    http_port,
+                    enable_socks_inbound: true,
+                    enable_http_inbound: true,
+                    preset: settings.routing_preset.clone(),
+                    dns_preset: settings.dns_preset.clone(),
+                    geo_files_available: false,
+                    ..Default::default()
+                };
+                let cfg = if let Some(exit) = chain_exit {
+                    if !matches!(exit.protocol, ProxyProtocol::Wireguard) && exit.id != server.id {
+                        build_xray_chain_config(&server.spec, &exit.spec, &options)?
+                    } else {
+                        build_xray_config(&server.spec, &options)?
+                    }
+                } else {
+                    build_xray_config(&server.spec, &options)?
+                };
+                Ok((cfg, "proxy", "xray", "Системный прокси".to_string()))
+            }
+            NetworkMode::Tun => {
+                if is_wg {
+                    let cfg = server.build_awg_json()?;
+                    Ok((
+                        cfg,
+                        "tun",
+                        "amneziawg",
+                        "TUN · AmneziaWG (Direct L3)".to_string(),
+                    ))
+                } else {
+                    let options = XrayBuildOptionsDto {
+                        enable_socks_inbound: false,
+                        enable_http_inbound: false,
+                        preset: settings.routing_preset.clone(),
+                        dns_preset: settings.dns_preset.clone(),
+                        geo_files_available: false,
+                        ..Default::default()
+                    };
+                    let raw_cfg = if let Some(exit) = chain_exit {
+                        if !matches!(exit.protocol, ProxyProtocol::Wireguard)
+                            && exit.id != server.id
+                        {
+                            build_xray_chain_config(&server.spec, &exit.spec, &options)?
+                        } else {
+                            build_xray_config(&server.spec, &options)?
+                        }
+                    } else {
+                        build_xray_config(&server.spec, &options)?
+                    };
+                    // Attach velaDesktop metadata (stripped before core.StartInstance inside daemon).
+                    let mut root: serde_json::Value = serde_json::from_str(&raw_cfg)
+                        .map_err(|e| format!("invalid xray config json: {e}"))?;
+                    if let Some(obj) = root.as_object_mut() {
+                        obj.insert(
+                            "velaDesktop".to_string(),
+                            serde_json::json!({
+                                "splitTunnelEnabled": settings.split_tunnel_enabled,
+                                "splitTunnelMode": match settings.split_tunnel_mode {
+                                    crate::models::SplitTunnelMode::AllExcept => "AllExcept",
+                                    crate::models::SplitTunnelMode::OnlySelected => "OnlySelected",
+                                },
+                                "splitTunnelApps": settings.split_tunnel_apps,
+                                "killSwitchEnabled": settings.kill_switch_enabled,
+                                "dnsPreset": settings.dns_preset,
+                            }),
+                        );
+                    }
+                    let cfg = serde_json::to_string(&root)
+                        .map_err(|e| format!("encode xray tun json: {e}"))?;
+                    Ok((cfg, "tun", "xray", "TUN · Xray".to_string()))
+                }
             }
         }
-        build_xray_config(&server.spec, &options)
     }
 
     pub fn resolve_daemon_binary() -> Option<PathBuf> {
@@ -253,7 +377,6 @@ impl CoreRunner {
                     candidates.push(parent.join(name));
                     candidates.push(parent.join("binaries").join(name));
                 }
-                // Walk up from target/debug/ during local `cargo run` / `tauri dev`.
                 if let Some(p2) = parent.parent().and_then(|p| p.parent()) {
                     for name in &names {
                         candidates.push(p2.join("binaries").join(name));
@@ -279,17 +402,12 @@ impl CoreRunner {
     ) -> Result<VpnSnapshot, String> {
         self.stop(app).await;
 
+        let (config_json, mode_arg, proto_arg, mode_label) =
+            Self::build_payload(server, chain_exit, settings)?;
+
+        let is_tun = settings.network_mode == NetworkMode::Tun;
         let socks_port = settings.proxy_port;
         let http_port = settings.proxy_port.saturating_add(1);
-        let config_json = Self::build_proxy_config(server, chain_exit, settings)?;
-
-        let daemon = Self::resolve_daemon_binary().ok_or_else(|| {
-            "Не найден бинарник vela-desktop-daemon в desktop/src-tauri/binaries/".to_string()
-        })?;
-
-        let runtime_dir = self.storage.runtime_dir()?;
-        let config_path = runtime_dir.join(format!("run-{}.json", uuid::Uuid::new_v4()));
-        write_private_file(&config_path, config_json.as_bytes())?;
 
         let generation = {
             let mut g = self
@@ -300,28 +418,154 @@ impl CoreRunner {
             *g
         };
 
+        self.stats.lock().unwrap_or_else(|e| e.into_inner()).reset();
+        self.emit_stats(app);
+
         {
             let mut snap = self.snapshot.lock().unwrap_or_else(|e| e.into_inner());
             snap.state = VpnState::Connecting;
             snap.active_server_id = Some(server.id.clone());
-            snap.active_socks_port = Some(socks_port);
-            snap.active_http_port = Some(http_port);
+            snap.active_mode_label = Some(mode_label.clone());
+            snap.active_network_mode = Some(settings.network_mode);
+            snap.active_socks_port = if is_tun { None } else { Some(socks_port) };
+            snap.active_http_port = if is_tun { None } else { Some(http_port) };
             snap.last_error = None;
             snap.connected_since_ms = None;
+            snap.using_service_ipc = false;
+            snap.kill_switch_applied = false;
         }
         self.emit_status(app);
         self.push_log(
             app,
             "info",
             "core",
-            &format!(
-                "Запуск ядра для «{}» (SOCKS5 :{socks_port} / HTTP :{http_port})",
-                server.name
-            ),
+            &format!("Запуск «{}» ({mode_label})", server.name),
         );
 
+        // In TUN mode, prefer the privileged background IPC service (no UAC prompt!).
+        if is_tun {
+            let svc_status = service_client::get_service_status();
+            if svc_status.ipc_reachable {
+                let req = IpcRequest {
+                    id: "start",
+                    method: "start",
+                    mode: Some(mode_arg),
+                    protocol: Some(proto_arg),
+                    config: Some(&config_json),
+                };
+                match service_client::send_ipc(&req) {
+                    Ok(resp) if resp.ok => {
+                        *self
+                            .using_service_ipc
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner()) = true;
+                        let mut ks_applied = false;
+                        if settings.kill_switch_enabled {
+                            if self.kill_switch.enable(Some(&server.host)).is_ok() {
+                                ks_applied = true;
+                                self.push_log(app, "info", "security", "Kill Switch активирован");
+                            } else {
+                                self.push_log(
+                                    app,
+                                    "warning",
+                                    "security",
+                                    "Не удалось включить Kill Switch",
+                                );
+                            }
+                        }
+
+                        // Poll IPC stats once per second while active.
+                        let stats_arc = Arc::clone(&self.stats);
+                        let run_gen = Arc::clone(&self.run_generation);
+                        let app_opt = app.cloned();
+                        tokio::spawn(async move {
+                            let mut ticker =
+                                tokio::time::interval(std::time::Duration::from_secs(1));
+                            loop {
+                                ticker.tick().await;
+                                if *run_gen.lock().unwrap_or_else(|e| e.into_inner()) != generation
+                                {
+                                    break;
+                                }
+                                let resp = service_client::send_ipc(&IpcRequest {
+                                    id: "stats",
+                                    method: "stats",
+                                    mode: None,
+                                    protocol: None,
+                                    config: None,
+                                });
+                                if let Ok(r) = resp {
+                                    if r.ok {
+                                        let dto = stats_arc
+                                            .lock()
+                                            .unwrap_or_else(|e| e.into_inner())
+                                            .update(
+                                                r.rx_bytes.unwrap_or(0),
+                                                r.tx_bytes.unwrap_or(0),
+                                                r.rx_bps.unwrap_or(0),
+                                                r.tx_bps.unwrap_or(0),
+                                            );
+                                        if let Some(ref h) = app_opt {
+                                            let _ = h.emit("vela://stats", &dto);
+                                        }
+                                    }
+                                }
+                            }
+                        });
+
+                        let snap = {
+                            let mut s = self.snapshot.lock().unwrap_or_else(|e| e.into_inner());
+                            s.state = VpnState::Connected;
+                            s.connected_since_ms = Some(now_ms());
+                            s.core_version = resp.version;
+                            s.using_service_ipc = true;
+                            s.kill_switch_applied = ks_applied;
+                            s.clone()
+                        };
+                        self.push_log(
+                            app,
+                            "info",
+                            "service",
+                            "Туннель запущен через службу VelaVpnService",
+                        );
+                        self.emit_status(app);
+                        return Ok(snap);
+                    }
+                    Ok(resp) => {
+                        let msg = resp
+                            .error
+                            .unwrap_or_else(|| "Служба отклонила запуск туннеля".to_string());
+                        self.set_error(app, &msg);
+                        return Err(msg);
+                    }
+                    Err(e) => {
+                        self.push_log(
+                            app,
+                            "warning",
+                            "service",
+                            &format!("IPC недоступен ({e}), пробую прямой запуск"),
+                        );
+                    }
+                }
+            }
+        }
+
+        let daemon = Self::resolve_daemon_binary().ok_or_else(|| {
+            "Не найден бинарник vela-desktop-daemon в desktop/src-tauri/binaries/".to_string()
+        })?;
+
+        let runtime_dir = self.storage.runtime_dir()?;
+        let config_path = runtime_dir.join(format!("run-{}.json", uuid::Uuid::new_v4()));
+        write_private_file(&config_path, config_json.as_bytes())?;
+
         let mut cmd = Command::new(&daemon);
-        cmd.arg("--config")
+        cmd.arg("--mode")
+            .arg(mode_arg)
+            .arg("--protocol")
+            .arg(proto_arg)
+            .arg("--stats-interval")
+            .arg("1000ms")
+            .arg("--config")
             .arg(&config_path)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -370,12 +614,13 @@ impl CoreRunner {
             });
         }
 
-        // Stream structured JSON stdout from daemon.
         if let Some(stdout) = stdout {
             let logs = Arc::clone(&self.logs);
             let snapshot = Arc::clone(&self.snapshot);
+            let stats_arc = Arc::clone(&self.stats);
             let run_gen = Arc::clone(&self.run_generation);
             let proxy_mgr = Arc::clone(&self.system_proxy);
+            let ks_mgr = Arc::clone(&self.kill_switch);
             let app_opt = app.cloned();
             tokio::spawn(async move {
                 let mut lines = BufReader::new(stdout).lines();
@@ -392,15 +637,30 @@ impl CoreRunner {
                                 let entry = logs
                                     .lock()
                                     .unwrap_or_else(|e| e.into_inner())
-                                    .push(level, "xray", text, msg.ts);
+                                    .push(level, proto_arg, text, msg.ts);
                                 if let Some(ref h) = app_opt {
                                     let _ = h.emit("vela://log", &entry);
                                 }
                             }
+                            Some("stats") => {
+                                if *run_gen.lock().unwrap_or_else(|e| e.into_inner()) != generation
+                                {
+                                    continue;
+                                }
+                                let dto =
+                                    stats_arc.lock().unwrap_or_else(|e| e.into_inner()).update(
+                                        msg.rx_bytes.unwrap_or(0),
+                                        msg.tx_bytes.unwrap_or(0),
+                                        msg.rx_bps.unwrap_or(0),
+                                        msg.tx_bps.unwrap_or(0),
+                                    );
+                                if let Some(ref h) = app_opt {
+                                    let _ = h.emit("vela://stats", &dto);
+                                }
+                            }
                             Some("state") => {
-                                let is_current = *run_gen.lock().unwrap_or_else(|e| e.into_inner())
-                                    == generation;
-                                if !is_current {
+                                if *run_gen.lock().unwrap_or_else(|e| e.into_inner()) != generation
+                                {
                                     continue;
                                 }
                                 let mut snap = snapshot.lock().unwrap_or_else(|e| e.into_inner());
@@ -418,14 +678,18 @@ impl CoreRunner {
                                         snap.state = VpnState::Disconnected;
                                         snap.connected_since_ms = None;
                                         snap.system_proxy_applied = false;
+                                        snap.kill_switch_applied = false;
                                         let _ = proxy_mgr.disable();
+                                        let _ = ks_mgr.disable();
                                     }
                                     Some("error") => {
                                         snap.state = VpnState::Error;
                                         snap.connected_since_ms = None;
                                         snap.last_error = msg.error.map(|e| redact_secrets(&e));
                                         snap.system_proxy_applied = false;
+                                        snap.kill_switch_applied = false;
                                         let _ = proxy_mgr.disable();
+                                        let _ = ks_mgr.disable();
                                     }
                                     _ => {}
                                 }
@@ -470,8 +734,7 @@ impl CoreRunner {
             });
         }
 
-        // Brief wait to verify the daemon started cleanly without immediate crash.
-        tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(450)).await;
         {
             let mut proc_guard = self.process.lock().await;
             if let Some(proc) = proc_guard.as_mut() {
@@ -489,7 +752,9 @@ impl CoreRunner {
         }
 
         let mut proxy_applied = false;
-        if settings.system_proxy_enabled {
+        let mut ks_applied = false;
+
+        if !is_tun && settings.system_proxy_enabled {
             match self.system_proxy.enable(socks_port, http_port) {
                 Ok(()) => {
                     proxy_applied = true;
@@ -509,6 +774,18 @@ impl CoreRunner {
                     );
                 }
             }
+        } else if is_tun && settings.kill_switch_enabled {
+            if self.kill_switch.enable(Some(&server.host)).is_ok() {
+                ks_applied = true;
+                self.push_log(app, "info", "security", "Kill Switch активирован");
+            } else {
+                self.push_log(
+                    app,
+                    "warning",
+                    "security",
+                    "Не удалось включить Kill Switch (нужны права администратора)",
+                );
+            }
         }
 
         let snap = {
@@ -518,6 +795,7 @@ impl CoreRunner {
                 s.connected_since_ms = Some(now_ms());
             }
             s.system_proxy_applied = proxy_applied;
+            s.kill_switch_applied = ks_applied;
             s.clone()
         };
         self.emit_status(app);
@@ -526,6 +804,9 @@ impl CoreRunner {
 
     pub async fn toggle_pause(&self, app: Option<&AppHandle>) -> Result<VpnSnapshot, String> {
         let current = self.snapshot();
+        if current.active_network_mode == Some(NetworkMode::Tun) {
+            return Err("В TUN-режиме используйте полное отключение вместо паузы".to_string());
+        }
         match current.state {
             VpnState::Connected => {
                 if current.system_proxy_applied {
@@ -565,7 +846,6 @@ impl CoreRunner {
     }
 
     pub async fn stop(&self, app: Option<&AppHandle>) {
-        // Bump generation first so any late stdout state event is ignored.
         {
             let mut g = self
                 .run_generation
@@ -574,6 +854,26 @@ impl CoreRunner {
             *g += 1;
         }
 
+        let was_ipc = {
+            let mut flag = self
+                .using_service_ipc
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let v = *flag;
+            *flag = false;
+            v
+        };
+        if was_ipc {
+            let _ = service_client::send_ipc(&IpcRequest {
+                id: "stop",
+                method: "stop",
+                mode: None,
+                protocol: None,
+                config: None,
+            });
+        }
+
+        let _ = self.kill_switch.disable();
         if let Err(e) = self.system_proxy.disable() {
             self.push_log(
                 app,
@@ -585,39 +885,55 @@ impl CoreRunner {
 
         let proc_opt = self.process.lock().await.take();
         if let Some(mut proc) = proc_opt {
-            // Closing stdin triggers graceful shutdown inside vela-desktop-daemon.
             drop(proc.stdin.take());
             let waited =
-                tokio::time::timeout(std::time::Duration::from_millis(800), proc.child.wait())
+                tokio::time::timeout(std::time::Duration::from_millis(900), proc.child.wait())
                     .await;
             if waited.is_err() {
                 let _ = proc.child.kill().await;
                 let _ = proc.child.wait().await;
             }
             let _ = std::fs::remove_file(&proc.config_path);
-            self.push_log(
-                app,
-                "info",
-                "core",
-                "Ядро остановлено, системный прокси восстановлен",
-            );
+            self.push_log(app, "info", "core", "Ядро остановлено, сеть восстановлена");
+        } else if was_ipc {
+            self.push_log(app, "info", "service", "TUN-сессия в службе остановлена");
         }
 
+        self.stats.lock().unwrap_or_else(|e| e.into_inner()).reset();
         {
             let mut s = self.snapshot.lock().unwrap_or_else(|e| e.into_inner());
             s.state = VpnState::Disconnected;
             s.connected_since_ms = None;
             s.active_server_id = None;
+            s.active_mode_label = None;
+            s.active_network_mode = None;
             s.active_socks_port = None;
             s.active_http_port = None;
             s.system_proxy_applied = false;
+            s.kill_switch_applied = false;
+            s.using_service_ipc = false;
             s.last_error = None;
         }
         self.emit_status(app);
+        self.emit_stats(app);
     }
 
     /// Synchronous emergency cleanup invoked on app exit / tray quit.
     pub fn force_cleanup_sync(&self) {
+        let was_ipc = *self
+            .using_service_ipc
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if was_ipc {
+            let _ = service_client::send_ipc(&IpcRequest {
+                id: "stop-exit",
+                method: "stop",
+                mode: None,
+                protocol: None,
+                config: None,
+            });
+        }
+        let _ = self.kill_switch.disable();
         let _ = self.system_proxy.disable();
         if let Ok(mut guard) = self.process.try_lock() {
             if let Some(mut proc) = guard.take() {
@@ -629,12 +945,15 @@ impl CoreRunner {
     }
 
     fn set_error(&self, app: Option<&AppHandle>, message: &str) {
+        let _ = self.kill_switch.disable();
         let _ = self.system_proxy.disable();
         {
             let mut s = self.snapshot.lock().unwrap_or_else(|e| e.into_inner());
             s.state = VpnState::Error;
             s.connected_since_ms = None;
             s.system_proxy_applied = false;
+            s.kill_switch_applied = false;
+            s.using_service_ipc = false;
             s.last_error = Some(redact_secrets(message));
         }
         self.push_log(app, "error", "core", message);

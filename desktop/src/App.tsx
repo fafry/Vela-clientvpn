@@ -1,6 +1,11 @@
 import React, { useEffect, useState } from "react";
 import { api } from "./api";
-import type { AppSnapshot, DesktopSettings, NavTab } from "./types";
+import type {
+  AppSnapshot,
+  AwgEditParams,
+  DesktopSettings,
+  NavTab,
+} from "./types";
 import { NavBar } from "./components/NavBar";
 import { ImportModal, type ImportMode } from "./components/ImportModal";
 import { HomeView } from "./views/HomeView";
@@ -29,18 +34,29 @@ export const App: React.FC = () => {
     });
 
     const cleanups: (() => void)[] = [];
-    api.onLog((entry) => {
-      setSnapshot((prev) => {
-        if (!prev) return prev;
-        const nextLogs = [...prev.logs, entry];
-        if (nextLogs.length > 1000) nextLogs.splice(0, nextLogs.length - 1000);
-        return { ...prev, logs: nextLogs };
-      });
-    }).then((fn) => cleanups.push(fn));
+    api
+      .onLog((entry) => {
+        setSnapshot((prev) => {
+          if (!prev) return prev;
+          const nextLogs = [...prev.logs, entry];
+          if (nextLogs.length > 1000)
+            nextLogs.splice(0, nextLogs.length - 1000);
+          return { ...prev, logs: nextLogs };
+        });
+      })
+      .then((fn) => cleanups.push(fn));
 
-    api.onStatus((vpn) => {
-      setSnapshot((prev) => (prev ? { ...prev, vpn } : prev));
-    }).then((fn) => cleanups.push(fn));
+    api
+      .onStatus((vpn) => {
+        setSnapshot((prev) => (prev ? { ...prev, vpn } : prev));
+      })
+      .then((fn) => cleanups.push(fn));
+
+    api
+      .onStats((stats) => {
+        setSnapshot((prev) => (prev ? { ...prev, stats } : prev));
+      })
+      .then((fn) => cleanups.push(fn));
 
     return () => {
       mounted = false;
@@ -136,6 +152,22 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleEmergencyReset = async () => {
+    try {
+      const vpn = await api.resetNetworkEmergency();
+      setSnapshot((prev) => (prev ? { ...prev, vpn } : prev));
+      showToast("Сеть, Kill Switch и прокси сброшены");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleSaveAwg = async (serverId: string, params: AwgEditParams) => {
+    const next = await api.updateServerAwgParams(serverId, params);
+    setSnapshot(next);
+    showToast("Параметры WireGuard / AmneziaWG сохранены");
+  };
+
   const handleClearLogs = async () => {
     await api.clearLogs();
     setSnapshot((prev) => (prev ? { ...prev, logs: [] } : prev));
@@ -178,6 +210,9 @@ export const App: React.FC = () => {
               })
             }
             onOpenImport={(mode) => setImportMode(mode)}
+            onLoadAwg={api.getServerAwgParams}
+            onRevealAwgKeys={api.revealServerAwgKeys}
+            onSaveAwg={handleSaveAwg}
           />
         )}
         {tab === "logs" && (
@@ -191,6 +226,8 @@ export const App: React.FC = () => {
           <SettingsView
             snapshot={snapshot}
             onSaveSettings={handleSaveSettings}
+            onEmergencyReset={handleEmergencyReset}
+            onNotify={showToast}
           />
         )}
       </main>

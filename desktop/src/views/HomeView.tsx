@@ -11,7 +11,12 @@ import {
   ChevronRight,
 } from "lucide-react";
 import type { AppSnapshot, DesktopServerView } from "../types";
-import { formatBytes, formatDuration, latencyColorClass } from "../api";
+import {
+  formatBytes,
+  formatDuration,
+  formatSpeed,
+  latencyColorClass,
+} from "../api";
 import { FlagBadge } from "../components/FlagBadge";
 import type { ImportMode } from "../components/ImportModal";
 
@@ -28,18 +33,36 @@ interface HomeViewProps {
   onPingAll: (subId?: string) => void;
 }
 
-const Sparkline: React.FC<{ active: boolean; paused: boolean }> = ({
-  active,
-  paused,
-}) => {
-  const path = active && !paused
-    ? "M2 22 L18 18 L34 20 L50 11 L66 15 L82 8 L98 13 L114 5 L130 10 L146 6 L162 12 L178 9"
-    : "M2 20 L34 20 L66 20 L98 20 L130 20 L162 20 L178 20";
+const LiveSparkline: React.FC<{
+  points: number[];
+  active: boolean;
+  paused: boolean;
+}> = ({ points, active, paused }) => {
+  const width = 220;
+  const height = 34;
+  const pad = 3;
+
+  const d = useMemo(() => {
+    if (!active || points.length < 2) {
+      return `M${pad} ${height - 6} L${width - pad} ${height - 6}`;
+    }
+    const maxVal = Math.max(...points, 1024);
+    const step = (width - pad * 2) / Math.max(points.length - 1, 1);
+    return points
+      .map((val, i) => {
+        const x = pad + i * step;
+        const norm = Math.min(1, val / maxVal);
+        const y = height - pad - norm * (height - pad * 2);
+        return `${i === 0 ? "M" : "L"}${x.toFixed(1)} ${y.toFixed(1)}`;
+      })
+      .join(" ");
+  }, [points, active]);
+
   const stroke = paused ? "#E5A93B" : active ? "#2EE676" : "#262C28";
   return (
-    <svg width="180" height="28" viewBox="0 0 180 28" className="opacity-90">
+    <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`}>
       <path
-        d={path}
+        d={d}
         fill="none"
         stroke={stroke}
         strokeWidth="2"
@@ -62,7 +85,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onRefreshSub,
   onPingAll,
 }) => {
-  const { vpn, servers, subscriptions, selectedServerId, settings } = snapshot;
+  const { vpn, stats, servers, subscriptions, selectedServerId, settings } =
+    snapshot;
   const isConnected = vpn.state === "connected";
   const isPaused = vpn.state === "paused";
   const isConnecting = vpn.state === "connecting";
@@ -88,8 +112,19 @@ export const HomeView: React.FC<HomeViewProps> = ({
     );
   }, [subscriptions, selectedServer]);
 
+  const plannedModeLabel = useMemo(() => {
+    if (settings.networkMode === "tun") {
+      return selectedServer?.protocol === "wireguard"
+        ? "TUN · AmneziaWG (Direct L3)"
+        : "TUN · Xray";
+    }
+    return "Системный прокси";
+  }, [settings.networkMode, selectedServer]);
+
+  const modeLabel = vpn.activeModeLabel ?? plannedModeLabel;
+
   const statusText = isConnected
-    ? "Защищено · Системный прокси"
+    ? `Защищено · ${modeLabel}`
     : isPaused
     ? "На паузе · Прокси временно выкл."
     : isConnecting
@@ -129,9 +164,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
             <h1 className="text-xl font-bold tracking-[0.14em] text-textPrimary leading-none">
               VELA
             </h1>
-            <p className="text-[11px] text-textSecondary mt-1">
-              Desktop · Этап 1 (Системный прокси)
-            </p>
+            <p className="text-[11px] text-textSecondary mt-1">{modeLabel}</p>
           </div>
         </div>
         <div className="flex items-center gap-2 rounded-full bg-surfaceCard border border-borderSubtle px-3 py-1.5 text-xs text-textSecondary tabular-nums">
@@ -147,15 +180,19 @@ export const HomeView: React.FC<HomeViewProps> = ({
             }`}
           />
           <span>
-            {isConnected && vpn.activeHttpPort
+            {settings.networkMode === "tun"
+              ? vpn.killSwitchApplied
+                ? "TUN · KS"
+                : "TUN"
+              : isConnected && vpn.activeHttpPort
               ? `127.0.0.1:${vpn.activeHttpPort}`
               : `HTTP :${settings.proxyPort + 1}`}
           </span>
         </div>
       </div>
 
-      {/* Center Power Button + Timer + Sparkline */}
-      <div className="flex flex-col items-center justify-center py-4 gap-3.5">
+      {/* Center Power Button + Timer + Live Telemetry */}
+      <div className="flex flex-col items-center justify-center py-3 gap-3">
         <button
           type="button"
           onClick={onToggleConnect}
@@ -197,9 +234,17 @@ export const HomeView: React.FC<HomeViewProps> = ({
           <div className="text-4xl font-bold tracking-wider tabular-nums text-textPrimary mt-1">
             {elapsed}
           </div>
+          <p className="text-[11px] text-textSecondary tabular-nums mt-1">
+            ↓ {formatSpeed(stats.rxBps)} &nbsp; ↑ {formatSpeed(stats.txBps)}{" "}
+            &nbsp;· за сессию {formatBytes(stats.rxBytes + stats.txBytes)}
+          </p>
         </div>
 
-        <Sparkline active={isConnected} paused={isPaused} />
+        <LiveSparkline
+          points={stats.historyRxBps}
+          active={isConnected}
+          paused={isPaused}
+        />
 
         {vpn.lastError && (
           <div className="max-w-lg rounded-xl bg-dangerCoral/10 border border-dangerCoral/30 px-3.5 py-2 text-xs text-dangerCoral text-center">
@@ -262,25 +307,26 @@ export const HomeView: React.FC<HomeViewProps> = ({
           <ChevronRight className="w-4 h-4 text-textSecondary group-hover:text-textPrimary shrink-0" />
         </button>
 
-        {(isConnected || isPaused) && (
-          <button
-            type="button"
-            onClick={onTogglePause}
-            className="shrink-0 flex items-center gap-1.5 rounded-full bg-surfaceElevated border border-borderSubtle hover:border-accentEmeraldRing/60 px-3.5 py-2 text-xs font-medium text-textPrimary transition"
-          >
-            {isPaused ? (
-              <>
-                <Play className="w-3.5 h-3.5 text-accentEmerald" />
-                <span>Возобновить</span>
-              </>
-            ) : (
-              <>
-                <Pause className="w-3.5 h-3.5 text-warningAmber" />
-                <span>Пауза</span>
-              </>
-            )}
-          </button>
-        )}
+        {(isConnected || isPaused) &&
+          vpn.activeNetworkMode !== "tun" && (
+            <button
+              type="button"
+              onClick={onTogglePause}
+              className="shrink-0 flex items-center gap-1.5 rounded-full bg-surfaceElevated border border-borderSubtle hover:border-accentEmeraldRing/60 px-3.5 py-2 text-xs font-medium text-textPrimary transition"
+            >
+              {isPaused ? (
+                <>
+                  <Play className="w-3.5 h-3.5 text-accentEmerald" />
+                  <span>Возобновить</span>
+                </>
+              ) : (
+                <>
+                  <Pause className="w-3.5 h-3.5 text-warningAmber" />
+                  <span>Пауза</span>
+                </>
+              )}
+            </button>
+          )}
       </div>
 
       {/* Active Subscription Card */}
@@ -313,7 +359,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
             className="w-10 h-10 rounded-full bg-surfaceElevated border border-borderSubtle hover:border-accentEmeraldRing/60 flex items-center justify-center text-textPrimary disabled:opacity-40 transition"
           >
             <RefreshCw
-              className={`w-4 h-4 ${refreshing ? "animate-spin text-accentEmerald" : ""}`}
+              className={`w-4 h-4 ${
+                refreshing ? "animate-spin text-accentEmerald" : ""
+              }`}
             />
           </button>
           <button

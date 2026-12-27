@@ -33,10 +33,7 @@ async fn tcp_fallback_ping(host: &str, port: i32, timeout_ms: u32) -> Option<i32
     )
     .await;
     match res {
-        Ok(Ok(_stream)) => {
-            let ms = start.elapsed().as_millis().max(1) as i32;
-            Some(ms)
-        }
+        Ok(Ok(_stream)) => Some(start.elapsed().as_millis().max(1) as i32),
         _ => None,
     }
 }
@@ -47,30 +44,42 @@ async fn probe_via_daemon(
     test_url: &str,
     timeout_ms: u32,
 ) -> Option<i32> {
-    if matches!(server.protocol, ProxyProtocol::Wireguard) {
-        return None;
-    }
     let daemon = CoreRunner::resolve_daemon_binary()?;
-    let options = XrayBuildOptionsDto {
-        enable_socks_inbound: false,
-        enable_http_inbound: false,
-        geo_files_available: false,
-        ..Default::default()
+    let is_awg = matches!(server.protocol, ProxyProtocol::Wireguard);
+
+    let config_json = if is_awg {
+        server.build_awg_json().ok()?
+    } else {
+        let options = XrayBuildOptionsDto {
+            enable_socks_inbound: false,
+            enable_http_inbound: false,
+            geo_files_available: false,
+            ..Default::default()
+        };
+        build_xray_config(&server.spec, &options).ok()?
     };
-    let config_json = build_xray_config(&server.spec, &options).ok()?;
+
     let runtime_dir = storage.runtime_dir().ok()?;
     let tmp_cfg = runtime_dir.join(format!("ping-{}.json", uuid::Uuid::new_v4()));
     write_private_file(&tmp_cfg, config_json.as_bytes()).ok()?;
 
     let mut cmd = Command::new(daemon);
-    cmd.arg("--measure-delay")
-        .arg("--config")
-        .arg(&tmp_cfg)
-        .arg("--url")
-        .arg(test_url)
-        .arg("--timeout-ms")
-        .arg(timeout_ms.to_string())
-        .stdin(Stdio::null())
+    if is_awg {
+        cmd.arg("--measure-delay-awg")
+            .arg("--config")
+            .arg(&tmp_cfg)
+            .arg("--timeout-ms")
+            .arg(timeout_ms.to_string());
+    } else {
+        cmd.arg("--measure-delay")
+            .arg("--config")
+            .arg(&tmp_cfg)
+            .arg("--url")
+            .arg(test_url)
+            .arg("--timeout-ms")
+            .arg(timeout_ms.to_string());
+    }
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true);
@@ -107,7 +116,13 @@ pub async fn ping_one(
 ) -> (Option<i32>, i64) {
     let rtt = match probe_via_daemon(storage, server, test_url, timeout_ms).await {
         Some(ms) => Some(ms),
-        None => tcp_fallback_ping(&server.host, server.port, timeout_ms.min(2500)).await,
+        None => {
+            if matches!(server.protocol, ProxyProtocol::Wireguard) {
+                None
+            } else {
+                tcp_fallback_ping(&server.host, server.port, timeout_ms.min(2500)).await
+            }
+        }
     };
     (rtt, now_ms())
 }

@@ -1,5 +1,6 @@
 use regex::Regex;
 use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 use vela_core::model::{ProxyOutboundSpec, ProxyProtocol};
@@ -47,6 +48,50 @@ pub fn redact_secrets(input: &str) -> String {
     let s = bearer_re.replace_all(&s, "${1}[REDACTED]");
     let s = kv_re.replace_all(&s, "${1}${2}[REDACTED]");
     query_re.replace_all(&s, "${1}?[REDACTED]").into_owned()
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum NetworkMode {
+    #[default]
+    SystemProxy,
+    Tun,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SplitTunnelMode {
+    #[default]
+    AllExcept,
+    OnlySelected,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TrafficStats {
+    pub rx_bytes: u64,
+    pub tx_bytes: u64,
+    pub rx_bps: u64,
+    pub tx_bps: u64,
+    pub history_rx_bps: Vec<u64>,
+}
+
+pub fn push_stats_history(history: &mut VecDeque<u64>, rx_bps: u64) {
+    if history.len() >= 30 {
+        history.pop_front();
+    }
+    history.push_back(rx_bps);
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ServiceStatus {
+    pub installed: bool,
+    pub running: bool,
+    pub ipc_reachable: bool,
+    pub wintun_present: bool,
+    pub version: Option<String>,
+    pub message: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -140,6 +185,88 @@ impl DesktopServer {
             spec,
         }
     }
+
+    /// Builds JSON payload matching `desktopAwgConfig` in `vela-desktop-daemon`.
+    /// Contains keys — never log the returned string!
+    pub fn build_awg_json(&self) -> Result<String, String> {
+        if self.protocol != ProxyProtocol::Wireguard {
+            return Err("Выбранный сервер не является WireGuard / AmneziaWG".to_string());
+        }
+        let public_key = self
+            .spec
+            .wg_public_key
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| "В конфигурации отсутствует PublicKey".to_string())?;
+        let private_key = self.spec.uuid_or_password.trim().to_string();
+        if private_key.is_empty() {
+            return Err("В конфигурации отсутствует PrivateKey".to_string());
+        }
+        let endpoint = format!("{}:{}", self.spec.host, self.spec.port);
+        let mut payload = serde_json::json!({
+            "endpoint": endpoint,
+            "privateKey": private_key,
+            "publicKey": public_key,
+            "addresses": if self.spec.wg_address.is_empty() { vec!["10.8.0.2/32".to_string()] } else { self.spec.wg_address.clone() },
+            "dns": self.spec.wg_dns,
+            "allowedIps": if self.spec.wg_allowed_ips.is_empty() { vec!["0.0.0.0/0".to_string(), "::/0".to_string()] } else { self.spec.wg_allowed_ips.clone() },
+            "mtu": self.spec.wg_mtu.unwrap_or(1420),
+            "persistentKeepalive": self.spec.wg_keep_alive.unwrap_or(25),
+        });
+        let obj = payload.as_object_mut().expect("json object");
+        if let Some(ref psk) = self.spec.wg_pre_shared_key {
+            if !psk.trim().is_empty() {
+                obj.insert("presharedKey".into(), serde_json::json!(psk));
+            }
+        }
+        for (k, v) in [
+            ("jc", self.spec.wg_jc),
+            ("jmin", self.spec.wg_jmin),
+            ("jmax", self.spec.wg_jmax),
+            ("s1", self.spec.wg_s1),
+            ("s2", self.spec.wg_s2),
+        ] {
+            if let Some(val) = v {
+                obj.insert(k.into(), serde_json::json!(val));
+            }
+        }
+        for (k, v) in [
+            ("h1", self.spec.wg_h1),
+            ("h2", self.spec.wg_h2),
+            ("h3", self.spec.wg_h3),
+            ("h4", self.spec.wg_h4),
+        ] {
+            if let Some(val) = v {
+                if val > 0 {
+                    obj.insert(k.into(), serde_json::json!(val as u32));
+                }
+            }
+        }
+        serde_json::to_string(&payload).map_err(|e| format!("failed to encode AWG json: {e}"))
+    }
+}
+
+/// Non-secret WireGuard/AWG parameters sent to the edit modal.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct AwgEditParams {
+    pub endpoint: String,
+    pub mtu: Option<i32>,
+    pub keepalive: Option<i32>,
+    pub dns: String,
+    pub jc: Option<i32>,
+    pub jmin: Option<i32>,
+    pub jmax: Option<i32>,
+    pub s1: Option<i32>,
+    pub s2: Option<i32>,
+    pub h1: Option<i64>,
+    pub h2: Option<i64>,
+    pub h3: Option<i64>,
+    pub h4: Option<i64>,
+    pub has_private_key: bool,
+    pub has_preshared_key: bool,
+    pub private_key: Option<String>,
+    pub preshared_key: Option<String>,
 }
 
 /// Safe public view of a server sent to the frontend (strips credentials & raw URIs).
@@ -230,6 +357,12 @@ pub struct DesktopSettings {
     pub system_proxy_enabled: bool,
     pub ping_url: String,
     pub ping_timeout_ms: u32,
+    pub network_mode: NetworkMode,
+    pub split_tunnel_enabled: bool,
+    pub split_tunnel_mode: SplitTunnelMode,
+    pub split_tunnel_apps: Vec<String>,
+    pub kill_switch_enabled: bool,
+    pub dns_preset: String,
 }
 
 impl Default for DesktopSettings {
@@ -242,6 +375,12 @@ impl Default for DesktopSettings {
             system_proxy_enabled: true,
             ping_url: "https://www.gstatic.com/generate_204".to_string(),
             ping_timeout_ms: 4500,
+            network_mode: NetworkMode::SystemProxy,
+            split_tunnel_enabled: false,
+            split_tunnel_mode: SplitTunnelMode::AllExcept,
+            split_tunnel_apps: Vec::new(),
+            kill_switch_enabled: false,
+            dns_preset: "CLOUDFLARE".to_string(),
         }
     }
 }
@@ -273,9 +412,13 @@ pub struct VpnSnapshot {
     pub state: VpnState,
     pub connected_since_ms: Option<i64>,
     pub active_server_id: Option<String>,
+    pub active_mode_label: Option<String>,
+    pub active_network_mode: Option<NetworkMode>,
     pub active_socks_port: Option<u16>,
     pub active_http_port: Option<u16>,
     pub system_proxy_applied: bool,
+    pub kill_switch_applied: bool,
+    pub using_service_ipc: bool,
     pub core_version: Option<String>,
     pub last_error: Option<String>,
 }
@@ -289,6 +432,7 @@ pub struct AppSnapshot {
     pub chain_exit_server_id: Option<String>,
     pub settings: DesktopSettings,
     pub vpn: VpnSnapshot,
+    pub stats: TrafficStats,
     pub logs: Vec<LogEntry>,
     pub app_version: String,
     pub platform: String,
@@ -310,11 +454,50 @@ mod tests {
 
     #[test]
     fn redacts_sensitive_tokens_and_uris() {
-        let raw = "ERR vless://11111111-2222-3333-4444-555555555555@example.com:443?pbk=PUB123#de token=abc999 https://sub.example.org/get?key=secret";
+        let raw = "ERR vless://11111111-2222-3333-4444-555555555555@example.com:443?pbk=PUB123#de token=abc999 https://sub.example.org/get?key=secret private_key=abcd";
         let clean = redact_secrets(raw);
         assert!(!clean.contains("11111111-2222"));
         assert!(!clean.contains("PUB123"));
         assert!(!clean.contains("abc999"));
         assert!(!clean.contains("secret"));
+        assert!(!clean.contains("abcd"));
+    }
+
+    #[test]
+    fn stage1_settings_json_migrates_with_defaults() {
+        let stage1_json = r#"{
+            "showTechnicalDetails": true,
+            "autoSelect": false,
+            "proxyPort": 10900,
+            "routingPreset": "BYPASS_LAN",
+            "systemProxyEnabled": true,
+            "pingUrl": "https://www.gstatic.com/generate_204",
+            "pingTimeoutMs": 3000
+        }"#;
+        let parsed: DesktopSettings = serde_json::from_str(stage1_json).unwrap();
+        assert_eq!(parsed.proxy_port, 10900);
+        assert_eq!(parsed.network_mode, NetworkMode::SystemProxy);
+        assert!(!parsed.split_tunnel_enabled);
+        assert_eq!(parsed.split_tunnel_mode, SplitTunnelMode::AllExcept);
+        assert!(!parsed.kill_switch_enabled);
+    }
+
+    #[test]
+    fn builds_awg_json_without_leaking_in_server_view() {
+        let mut spec = ProxyOutboundSpec::default();
+        spec.protocol = ProxyProtocol::Wireguard;
+        spec.host = "203.0.113.5".into();
+        spec.port = 51820;
+        spec.uuid_or_password = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".into();
+        spec.wg_public_key = Some("BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=".into());
+        spec.wg_jc = Some(4);
+        spec.wg_jmin = Some(40);
+        spec.wg_jmax = Some(80);
+        let srv = DesktopServer::from_spec("wg-1".into(), None, spec);
+        assert!(srv.is_awg);
+        let view_json = serde_json::to_string(&DesktopServerView::from(&srv)).unwrap();
+        assert!(!view_json.contains("AAAA"));
+        let awg_json = srv.build_awg_json().unwrap();
+        assert!(awg_json.contains("\"jc\":4"));
     }
 }

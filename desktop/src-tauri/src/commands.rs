@@ -1,14 +1,18 @@
 use crate::core_runner::CoreRunner;
 use crate::models::{
-    now_ms, redact_secrets, AppSnapshot, DesktopServer, DesktopServerView, DesktopSettings,
-    DesktopSubscription, DesktopSubscriptionView, PersistedState, VpnSnapshot,
+    now_ms, redact_secrets, AppSnapshot, AwgEditParams, DesktopServer, DesktopServerView,
+    DesktopSettings, DesktopSubscription, DesktopSubscriptionView, PersistedState, ServiceStatus,
+    VpnSnapshot,
 };
 use crate::ping::{ping_batch, ping_one};
+use crate::process_list;
+use crate::service_client;
 use crate::storage::Storage;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, State};
 use vela_core::flags::parse_subscription_headers;
+use vela_core::model::ProxyProtocol;
 use vela_core::parser::parse_subscription_body;
 
 pub struct AppState {
@@ -32,6 +36,7 @@ impl AppState {
             chain_exit_server_id: data.chain_exit_server_id.clone(),
             settings: data.settings.clone(),
             vpn: self.core.snapshot(),
+            stats: self.core.stats_snapshot(),
             logs: self.core.logs_snapshot(),
             app_version: env!("CARGO_PKG_VERSION").to_string(),
             platform: std::env::consts::OS.to_string(),
@@ -98,6 +103,204 @@ async fn fetch_subscription(
 #[tauri::command]
 pub fn get_snapshot(state: State<'_, AppState>) -> AppSnapshot {
     state.build_snapshot()
+}
+
+#[tauri::command]
+pub fn get_service_status() -> ServiceStatus {
+    service_client::get_service_status()
+}
+
+#[tauri::command]
+pub fn install_tun_service(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<ServiceStatus, String> {
+    let status = service_client::install_tun_service()?;
+    state
+        .core
+        .push_log(Some(&app), "info", "service", &status.message);
+    Ok(status)
+}
+
+#[tauri::command]
+pub fn uninstall_tun_service(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<ServiceStatus, String> {
+    let status = service_client::uninstall_tun_service()?;
+    state
+        .core
+        .push_log(Some(&app), "info", "service", "Служба TUN удалена");
+    Ok(status)
+}
+
+#[tauri::command]
+pub fn list_running_processes() -> Vec<String> {
+    process_list::list_running_processes()
+}
+
+#[tauri::command]
+pub async fn reset_network_emergency(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<VpnSnapshot, String> {
+    state.core.stop(Some(&app)).await;
+    let _ = state.core.kill_switch.disable();
+    let _ = state.core.system_proxy.disable();
+    state.core.push_log(
+        Some(&app),
+        "info",
+        "security",
+        "Аварийный сброс выполнен: правила Kill Switch и системный прокси сняты",
+    );
+    Ok(state.core.snapshot())
+}
+
+#[tauri::command]
+pub fn get_server_awg_params(
+    state: State<'_, AppState>,
+    server_id: String,
+) -> Result<AwgEditParams, String> {
+    let data = state.data.lock().unwrap_or_else(|e| e.into_inner());
+    let srv = data
+        .servers
+        .iter()
+        .find(|s| s.id == server_id)
+        .ok_or_else(|| "Сервер не найден".to_string())?;
+    if srv.protocol != ProxyProtocol::Wireguard {
+        return Err(
+            "Редактирование параметров доступно только для WireGuard / AmneziaWG".to_string(),
+        );
+    }
+    Ok(AwgEditParams {
+        endpoint: format!("{}:{}", srv.host, srv.port),
+        mtu: srv.spec.wg_mtu,
+        keepalive: srv.spec.wg_keep_alive,
+        dns: srv.spec.wg_dns.join(", "),
+        jc: srv.spec.wg_jc,
+        jmin: srv.spec.wg_jmin,
+        jmax: srv.spec.wg_jmax,
+        s1: srv.spec.wg_s1,
+        s2: srv.spec.wg_s2,
+        h1: srv.spec.wg_h1,
+        h2: srv.spec.wg_h2,
+        h3: srv.spec.wg_h3,
+        h4: srv.spec.wg_h4,
+        has_private_key: !srv.spec.uuid_or_password.trim().is_empty(),
+        has_preshared_key: srv
+            .spec
+            .wg_pre_shared_key
+            .as_deref()
+            .map(|v| !v.trim().is_empty())
+            .unwrap_or(false),
+        private_key: None,
+        preshared_key: None,
+    })
+}
+
+#[tauri::command]
+pub fn reveal_server_awg_keys(
+    state: State<'_, AppState>,
+    server_id: String,
+) -> Result<(String, Option<String>), String> {
+    let data = state.data.lock().unwrap_or_else(|e| e.into_inner());
+    let srv = data
+        .servers
+        .iter()
+        .find(|s| s.id == server_id)
+        .ok_or_else(|| "Сервер не найден".to_string())?;
+    if srv.protocol != ProxyProtocol::Wireguard {
+        return Err("Неподдерживаемый протокол".to_string());
+    }
+    Ok((
+        srv.spec.uuid_or_password.clone(),
+        srv.spec.wg_pre_shared_key.clone(),
+    ))
+}
+
+#[tauri::command]
+pub fn update_server_awg_params(
+    state: State<'_, AppState>,
+    server_id: String,
+    params: AwgEditParams,
+) -> Result<AppSnapshot, String> {
+    let (host, port_str) = params
+        .endpoint
+        .trim()
+        .rsplit_once(':')
+        .ok_or_else(|| "Endpoint должен быть в формате host:port".to_string())?;
+    let port: i32 = port_str
+        .parse()
+        .map_err(|_| "Порт endpoint должен быть числом 1–65535".to_string())?;
+    if host.trim().is_empty() || !(1..=65535).contains(&port) {
+        return Err("Некорректный endpoint host:port".to_string());
+    }
+    if let Some(mtu) = params.mtu {
+        if !(576..=9000).contains(&mtu) {
+            return Err("MTU должен быть в диапазоне 576–9000".to_string());
+        }
+    }
+
+    {
+        let mut data = state.data.lock().unwrap_or_else(|e| e.into_inner());
+        let srv = data
+            .servers
+            .iter_mut()
+            .find(|s| s.id == server_id)
+            .ok_or_else(|| "Сервер не найден".to_string())?;
+        if srv.protocol != ProxyProtocol::Wireguard {
+            return Err(
+                "Редактирование параметров доступно только для WireGuard / AmneziaWG".to_string(),
+            );
+        }
+        srv.host = host.trim().to_string();
+        srv.port = port;
+        srv.spec.host = srv.host.clone();
+        srv.spec.port = port;
+        srv.spec.wg_mtu = params.mtu;
+        srv.spec.wg_keep_alive = params.keepalive;
+        srv.spec.wg_dns = params
+            .dns
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        srv.spec.wg_jc = params.jc;
+        srv.spec.wg_jmin = params.jmin;
+        srv.spec.wg_jmax = params.jmax;
+        srv.spec.wg_s1 = params.s1;
+        srv.spec.wg_s2 = params.s2;
+        srv.spec.wg_h1 = params.h1;
+        srv.spec.wg_h2 = params.h2;
+        srv.spec.wg_h3 = params.h3;
+        srv.spec.wg_h4 = params.h4;
+        if let Some(pk) = params.private_key {
+            if !pk.trim().is_empty() {
+                srv.spec.uuid_or_password = pk.trim().to_string();
+            }
+        }
+        if let Some(psk) = params.preshared_key {
+            let trimmed = psk.trim().to_string();
+            srv.spec.wg_pre_shared_key = if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed)
+            };
+        }
+        srv.is_awg = srv.spec.wg_jc.is_some()
+            || srv.spec.wg_jmin.is_some()
+            || srv.spec.wg_jmax.is_some()
+            || srv.spec.wg_s1.is_some()
+            || srv.spec.wg_s2.is_some()
+            || srv.spec.wg_h1.is_some();
+        srv.display_protocol = if srv.is_awg {
+            "AWG".into()
+        } else {
+            "WG".into()
+        };
+    }
+    state.save_current()?;
+    Ok(state.build_snapshot())
 }
 
 #[tauri::command]

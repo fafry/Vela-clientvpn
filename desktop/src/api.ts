@@ -2,8 +2,11 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AppSnapshot,
+  AwgEditParams,
   DesktopSettings,
   LogEntry,
+  ServiceStatus,
+  TrafficStats,
   VpnSnapshot,
 } from "./types";
 
@@ -23,16 +26,33 @@ const fallbackSnapshot: AppSnapshot = {
     systemProxyEnabled: true,
     pingUrl: "https://www.gstatic.com/generate_204",
     pingTimeoutMs: 4500,
+    networkMode: "system_proxy",
+    splitTunnelEnabled: false,
+    splitTunnelMode: "all_except",
+    splitTunnelApps: [],
+    killSwitchEnabled: false,
+    dnsPreset: "CLOUDFLARE",
   },
   vpn: {
     state: "disconnected",
     connectedSinceMs: null,
     activeServerId: null,
+    activeModeLabel: null,
+    activeNetworkMode: null,
     activeSocksPort: null,
     activeHttpPort: null,
     systemProxyApplied: false,
+    killSwitchApplied: false,
+    usingServiceIpc: false,
     coreVersion: null,
     lastError: null,
+  },
+  stats: {
+    rxBytes: 0,
+    txBytes: 0,
+    rxBps: 0,
+    txBps: 0,
+    historyRxBps: [],
   },
   logs: [
     {
@@ -47,11 +67,38 @@ const fallbackSnapshot: AppSnapshot = {
   platform: "web",
 };
 
+const fallbackServiceStatus: ServiceStatus = {
+  installed: false,
+  running: false,
+  ipcReachable: false,
+  wintunPresent: false,
+  version: null,
+  message: "Предпросмотр в браузере",
+};
+
 export const api = {
   getSnapshot: () =>
     isTauriEnv()
       ? invoke<AppSnapshot>("get_snapshot")
       : Promise.resolve(fallbackSnapshot),
+  getServiceStatus: () =>
+    isTauriEnv()
+      ? invoke<ServiceStatus>("get_service_status")
+      : Promise.resolve(fallbackServiceStatus),
+  installTunService: () => invoke<ServiceStatus>("install_tun_service"),
+  uninstallTunService: () => invoke<ServiceStatus>("uninstall_tun_service"),
+  listRunningProcesses: () =>
+    isTauriEnv()
+      ? invoke<string[]>("list_running_processes")
+      : Promise.resolve(["chrome.exe", "discord.exe", "steam.exe"]),
+  resetNetworkEmergency: () =>
+    invoke<VpnSnapshot>("reset_network_emergency"),
+  getServerAwgParams: (serverId: string) =>
+    invoke<AwgEditParams>("get_server_awg_params", { serverId }),
+  revealServerAwgKeys: (serverId: string) =>
+    invoke<[string, string | null]>("reveal_server_awg_keys", { serverId }),
+  updateServerAwgParams: (serverId: string, params: AwgEditParams) =>
+    invoke<AppSnapshot>("update_server_awg_params", { serverId, params }),
   importSubscriptionUrl: (url: string, customName?: string) =>
     invoke<AppSnapshot>("import_subscription_url", { url, customName }),
   refreshSubscription: (subscriptionId: string) =>
@@ -90,6 +137,10 @@ export const api = {
     if (!isTauriEnv()) return () => {};
     return listen<VpnSnapshot>("vela://status", (ev) => cb(ev.payload));
   },
+  onStats: async (cb: (stats: TrafficStats) => void): Promise<UnlistenFn> => {
+    if (!isTauriEnv()) return () => {};
+    return listen<TrafficStats>("vela://stats", (ev) => cb(ev.payload));
+  },
 };
 
 export function formatDuration(ms: number): string {
@@ -110,6 +161,12 @@ export function formatBytes(bytes: number): string {
     i += 1;
   }
   return `${val.toFixed(i >= 3 ? 1 : 0)} ${units[i]}`;
+}
+
+export function formatSpeed(bps: number): string {
+  if (bps < 1024) return `${bps} Б/с`;
+  if (bps < 1024 * 1024) return `${(bps / 1024).toFixed(0)} КБ/с`;
+  return `${(bps / (1024 * 1024)).toFixed(1)} МБ/с`;
 }
 
 export function formatLogTime(ts: number): string {
