@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 	"unsafe"
@@ -16,6 +17,31 @@ import (
 
 // Restrict pipe access to LocalSystem (SY), Administrators (BA), and Interactive Users (IU).
 const windowsPipeSDDL = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)"
+
+// configureWindowsServiceDllDir ensures wintun.dll is resolved strictly from
+// the daemon executable directory (e.g. C:\ProgramData\VelaVPN\service\).
+func configureWindowsServiceDllDir(emitter *jsonEmitter) {
+	exePath, err := os.Executable()
+	if err != nil {
+		if emitter != nil {
+			emitter.log("warning", "cannot resolve executable path: "+err.Error())
+		}
+		return
+	}
+	exeDir := filepath.Dir(exePath)
+	if setErr := windows.SetDllDirectory(exeDir); setErr != nil && emitter != nil {
+		emitter.log("warning", "SetDllDirectory failed: "+setErr.Error())
+	}
+	_ = os.Chdir(exeDir)
+	if emitter != nil {
+		wintunPath := filepath.Join(exeDir, "wintun.dll")
+		if _, statErr := os.Stat(wintunPath); statErr == nil {
+			emitter.log("info", "wintun.dll found in service directory")
+		} else {
+			emitter.log("warning", "wintun.dll not found next to service executable")
+		}
+	}
+}
 
 type pipeConn struct {
 	h windows.Handle
@@ -104,7 +130,7 @@ type velaWindowsService struct {
 
 func (s *velaWindowsService) Execute(args []string, r <-chan svc.ChangeRequest, status chan<- svc.Status) (bool, uint32) {
 	const accepted = svc.AcceptStop | svc.AcceptShutdown
-	status <- svc.Status{State: svc.StartPending}
+	status <- svc.Status{State: svc.StartPending, CheckPoint: 1, WaitHint: 5000}
 
 	stopCh := make(chan struct{})
 	go serveWindowsPipeLoop(stopCh, s.ctrl, s.emitter)
@@ -127,6 +153,7 @@ func (s *velaWindowsService) Execute(args []string, r <-chan svc.ChangeRequest, 
 }
 
 func runServiceMode(assetDir string, memLimitMB int, emitter *jsonEmitter) error {
+	configureWindowsServiceDllDir(emitter)
 	ctrl := newServiceController(assetDir, memLimitMB, emitter)
 
 	isSvc, err := svc.IsWindowsService()

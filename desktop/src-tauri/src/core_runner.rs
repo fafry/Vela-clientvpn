@@ -371,43 +371,77 @@ impl CoreRunner {
         }
     }
 
-    pub fn resolve_daemon_binary() -> Option<PathBuf> {
-        let exe = std::env::current_exe().ok();
+    pub fn daemon_binary_names() -> &'static [&'static str] {
+        #[cfg(windows)]
+        {
+            &[
+                "vela-desktop-daemon.exe",
+                "vela-desktop-daemon-x86_64-pc-windows-msvc.exe",
+                "vela-desktop-daemon-x86_64-pc-windows-gnu.exe",
+            ]
+        }
+        #[cfg(not(windows))]
+        {
+            &[
+                "vela-desktop-daemon",
+                "vela-desktop-daemon-x86_64-unknown-linux-gnu",
+                "vela-desktop-daemon-aarch64-unknown-linux-gnu",
+            ]
+        }
+    }
+
+    pub fn build_daemon_candidates(
+        exe_path: Option<&Path>,
+        resource_dir: Option<&Path>,
+        names: &[&str],
+    ) -> Vec<PathBuf> {
         let mut candidates: Vec<PathBuf> = Vec::new();
 
-        #[cfg(windows)]
-        let names = [
-            "vela-desktop-daemon.exe",
-            "vela-desktop-daemon-x86_64-pc-windows-msvc.exe",
-            "vela-desktop-daemon-x86_64-pc-windows-gnu.exe",
-        ];
-        #[cfg(not(windows))]
-        let names = [
-            "vela-desktop-daemon",
-            "vela-desktop-daemon-x86_64-unknown-linux-gnu",
-            "vela-desktop-daemon-aarch64-unknown-linux-gnu",
-        ];
-
-        if let Some(ref exe_path) = exe {
-            if let Some(parent) = exe_path.parent() {
-                for name in &names {
+        if let Some(exe) = exe_path {
+            if let Some(parent) = exe.parent() {
+                for name in names {
                     candidates.push(parent.join(name));
                     candidates.push(parent.join("binaries").join(name));
-                }
-                if let Some(p2) = parent.parent().and_then(|p| p.parent()) {
-                    for name in &names {
-                        candidates.push(p2.join("binaries").join(name));
-                    }
                 }
             }
         }
 
-        for name in &names {
+        if let Some(res_dir) = resource_dir {
+            for name in names {
+                candidates.push(res_dir.join(name));
+                candidates.push(res_dir.join("binaries").join(name));
+            }
+        }
+
+        if let Some(exe) = exe_path {
+            if let Some(p2) = exe
+                .parent()
+                .and_then(|p| p.parent())
+                .and_then(|p| p.parent())
+            {
+                for name in names {
+                    candidates.push(p2.join("binaries").join(name));
+                }
+            }
+        }
+
+        for name in names {
             candidates.push(Path::new("binaries").join(name));
             candidates.push(Path::new("src-tauri").join("binaries").join(name));
         }
 
+        candidates
+    }
+
+    pub fn resolve_daemon_binary_with_resources(resource_dir: Option<&Path>) -> Option<PathBuf> {
+        let exe = std::env::current_exe().ok();
+        let candidates =
+            Self::build_daemon_candidates(exe.as_deref(), resource_dir, Self::daemon_binary_names());
         candidates.into_iter().find(|p| p.is_file())
+    }
+
+    pub fn resolve_daemon_binary() -> Option<PathBuf> {
+        Self::resolve_daemon_binary_with_resources(None)
     }
 
     pub async fn start(

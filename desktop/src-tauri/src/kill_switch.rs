@@ -43,7 +43,10 @@ impl Drop for KillSwitchManager {
 #[cfg(windows)]
 mod platform {
     use std::net::IpAddr;
+    use std::os::windows::process::CommandExt;
     use std::process::Command;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
     const RULES: &[&str] = &[
         "VelaKillSwitch_AllowLoopback",
@@ -57,6 +60,7 @@ mod platform {
     fn run_netsh(args: &[&str]) -> Result<(), String> {
         let out = Command::new("netsh")
             .args(args)
+            .creation_flags(CREATE_NO_WINDOW)
             .output()
             .map_err(|e| format!("netsh failed: {e}"))?;
         if !out.status.success() {
@@ -138,6 +142,7 @@ mod platform {
             let arg = format!("name={name}");
             let _ = Command::new("netsh")
                 .args(["advfirewall", "firewall", "delete", "rule", &arg])
+                .creation_flags(CREATE_NO_WINDOW)
                 .output();
         }
         Ok(())

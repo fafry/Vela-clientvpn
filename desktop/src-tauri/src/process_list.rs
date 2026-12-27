@@ -7,9 +7,12 @@ pub fn list_running_processes() -> Vec<String> {
 
     #[cfg(windows)]
     {
+        use std::os::windows::process::CommandExt;
         use std::process::Command;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         if let Ok(out) = Command::new("tasklist")
             .args(["/FO", "CSV", "/NH"])
+            .creation_flags(CREATE_NO_WINDOW)
             .output()
         {
             let text = String::from_utf8_lossy(&out.stdout);

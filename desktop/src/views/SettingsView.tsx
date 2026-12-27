@@ -14,6 +14,8 @@ import {
   Upload,
   Stethoscope,
   RefreshCw,
+  Loader2,
+  AlertTriangle,
 } from "lucide-react";
 import type {
   AppSnapshot,
@@ -97,8 +99,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [savedHint, setSavedHint] = useState(false);
   const [svc, setSvc] = useState<ServiceStatus | null>(null);
   const [svcBusy, setSvcBusy] = useState(false);
+  const [svcError, setSvcError] = useState<string | null>(null);
   const [appInput, setAppInput] = useState("");
   const [procPicker, setProcPicker] = useState<string[] | null>(null);
+  const [procLoading, setProcLoading] = useState(false);
 
   // Routing state
   const [importPreview, setImportPreview] = useState<{
@@ -148,12 +152,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const handleInstallService = async () => {
     setSvcBusy(true);
+    setSvcError(null);
     try {
       const next = await api.installTunService();
       setSvc(next);
       onNotify(next.message);
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      setSvcError(msg);
+      onNotify(msg);
+      api.getServiceStatus().then(setSvc).catch(() => {});
     } finally {
       setSvcBusy(false);
     }
@@ -161,12 +169,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const handleUninstallService = async () => {
     setSvcBusy(true);
+    setSvcError(null);
     try {
       const next = await api.uninstallTunService();
       setSvc(next);
       onNotify("Служба TUN удалена");
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      setSvcError(msg);
+      onNotify(msg);
     } finally {
       setSvcBusy(false);
     }
@@ -189,8 +200,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   const openProcessPicker = async () => {
-    const list = await api.listRunningProcesses();
-    setProcPicker(list);
+    setProcLoading(true);
+    try {
+      const list = await api.listRunningProcesses();
+      setProcPicker(list);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err));
+    } finally {
+      setProcLoading(false);
+    }
   };
 
   const handleSelectRoutingProfile = async (id: string) => {
@@ -435,33 +453,60 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
 
         {settings.networkMode === "tun" && (
-          <div className="rounded-xl bg-surfaceElevated/70 border border-borderSubtle p-3 flex items-center justify-between gap-3">
-            <div className="min-w-0">
-              <p className="text-xs font-medium text-textPrimary">
-                Служба TUN (без UAC при каждом запуске)
-              </p>
-              <p className="text-[11px] text-textSecondary mt-0.5">
-                {svc ? svc.message : "Проверка состояния службы..."}
-              </p>
+          <div className="rounded-xl bg-surfaceElevated/70 border border-borderSubtle p-3 space-y-2.5">
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-xs font-medium text-textPrimary">
+                  Служба TUN (без UAC при каждом запуске)
+                </p>
+                <p className="text-[11px] text-textSecondary mt-0.5">
+                  {svcBusy
+                    ? "Выполнение операции со службой (подтвердите запрос UAC)..."
+                    : svc
+                    ? svc.message
+                    : "Проверка состояния службы..."}
+                </p>
+              </div>
+              {svc?.ipcReachable ? (
+                <button
+                  type="button"
+                  disabled={svcBusy}
+                  onClick={handleUninstallService}
+                  className="shrink-0 flex items-center gap-1.5 rounded-full bg-surfaceCard border border-borderSubtle hover:border-dangerCoral/50 px-3 py-1.5 text-xs text-textSecondary hover:text-dangerCoral disabled:opacity-60"
+                >
+                  {svcBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>{svcBusy ? "Удаление..." : "Удалить"}</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={svcBusy}
+                  onClick={handleInstallService}
+                  className="shrink-0 flex items-center gap-1.5 rounded-full bg-accentEmeraldContainer border border-accentEmeraldRing/60 hover:border-accentEmerald px-3.5 py-1.5 text-xs font-medium text-accentEmerald disabled:opacity-60"
+                >
+                  {svcBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>{svcBusy ? "Установка..." : "Установить службу TUN"}</span>
+                </button>
+              )}
             </div>
-            {svc?.ipcReachable ? (
-              <button
-                type="button"
-                disabled={svcBusy}
-                onClick={handleUninstallService}
-                className="shrink-0 rounded-full bg-surfaceCard border border-borderSubtle hover:border-dangerCoral/50 px-3 py-1.5 text-xs text-textSecondary hover:text-dangerCoral"
-              >
-                Удалить
-              </button>
-            ) : (
-              <button
-                type="button"
-                disabled={svcBusy}
-                onClick={handleInstallService}
-                className="shrink-0 rounded-full bg-accentEmeraldContainer border border-accentEmeraldRing/60 hover:border-accentEmerald px-3.5 py-1.5 text-xs font-medium text-accentEmerald"
-              >
-                {svcBusy ? "Установка..." : "Установить службу TUN"}
-              </button>
+
+            {svcError && (
+              <div className="rounded-lg bg-dangerCoral/10 border border-dangerCoral/30 px-3 py-2 flex items-start justify-between gap-2">
+                <div className="flex items-start gap-2 min-w-0">
+                  <AlertTriangle className="w-3.5 h-3.5 text-dangerCoral shrink-0 mt-0.5" />
+                  <p className="text-[11px] text-dangerCoral break-words select-text">
+                    {svcError}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSvcError(null)}
+                  className="text-dangerCoral/70 hover:text-dangerCoral shrink-0"
+                  aria-label="Скрыть ошибку"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
             )}
           </div>
         )}
@@ -834,10 +879,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </button>
           <button
             type="button"
+            disabled={procLoading}
             onClick={openProcessPicker}
-            className="rounded-full bg-accentEmeraldContainer border border-accentEmeraldRing/60 px-3 py-1 text-[11px] text-accentEmerald"
+            className="flex items-center gap-1.5 rounded-full bg-accentEmeraldContainer border border-accentEmeraldRing/60 px-3 py-1 text-[11px] text-accentEmerald disabled:opacity-60"
           >
-            Выбрать из запущенных
+            {procLoading && <Loader2 className="w-3 h-3 animate-spin" />}
+            <span>
+              {procLoading ? "Загрузка..." : "Выбрать из запущенных"}
+            </span>
           </button>
         </div>
 
@@ -1002,7 +1051,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       </section>
 
       {procPicker && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
           <div className="w-full max-w-md max-h-[75vh] flex flex-col rounded-2xl bg-surfaceCard border border-borderSubtle p-4 shadow-2xl">
             <div className="flex items-center justify-between mb-3">
               <h3 className="text-sm font-semibold text-textPrimary">

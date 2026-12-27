@@ -1,9 +1,10 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import type {
   AppSnapshot,
   AwgEditParams,
   DesktopSettings,
+  LogEntry,
   NavTab,
 } from "./types";
 import { NavBar } from "./components/NavBar";
@@ -16,33 +17,47 @@ import { SettingsView } from "./views/SettingsView";
 export const App: React.FC = () => {
   const [tab, setTab] = useState<NavTab>("home");
   const [snapshot, setSnapshot] = useState<AppSnapshot | null>(null);
+  const [logs, setLogs] = useState<LogEntry[]>([]);
   const [busy, setBusy] = useState(false);
   const [pinging, setPinging] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [importMode, setImportMode] = useState<ImportMode | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
-  const showToast = (msg: string) => {
+  const pendingLogsRef = useRef<LogEntry[]>([]);
+  const flushTimerRef = useRef<number | null>(null);
+
+  const flushLogs = useCallback(() => {
+    flushTimerRef.current = null;
+    if (pendingLogsRef.current.length === 0) return;
+    const batch = pendingLogsRef.current;
+    pendingLogsRef.current = [];
+    setLogs((prev) => {
+      const next = prev.concat(batch);
+      return next.length > 1000 ? next.slice(next.length - 1000) : next;
+    });
+  }, []);
+
+  const showToast = useCallback((msg: string) => {
     setToast(msg);
     window.setTimeout(() => setToast(null), 3200);
-  };
+  }, []);
 
   useEffect(() => {
     let mounted = true;
     api.getSnapshot().then((snap) => {
-      if (mounted) setSnapshot(snap);
+      if (!mounted) return;
+      setSnapshot(snap);
+      setLogs(snap.logs);
     });
 
     const cleanups: (() => void)[] = [];
     api
       .onLog((entry) => {
-        setSnapshot((prev) => {
-          if (!prev) return prev;
-          const nextLogs = [...prev.logs, entry];
-          if (nextLogs.length > 1000)
-            nextLogs.splice(0, nextLogs.length - 1000);
-          return { ...prev, logs: nextLogs };
-        });
+        pendingLogsRef.current.push(entry);
+        if (flushTimerRef.current === null) {
+          flushTimerRef.current = window.setTimeout(flushLogs, 150);
+        }
       })
       .then((fn) => cleanups.push(fn));
 
@@ -60,9 +75,14 @@ export const App: React.FC = () => {
 
     return () => {
       mounted = false;
+      if (flushTimerRef.current !== null) {
+        window.clearTimeout(flushTimerRef.current);
+        flushTimerRef.current = null;
+      }
+      pendingLogsRef.current = [];
       cleanups.forEach((fn) => fn());
     };
-  }, []);
+  }, [flushLogs]);
 
   if (!snapshot) {
     return (
@@ -168,10 +188,17 @@ export const App: React.FC = () => {
     showToast("Параметры WireGuard / AmneziaWG сохранены");
   };
 
-  const handleClearLogs = async () => {
+  const handleClearLogs = useCallback(async () => {
+    pendingLogsRef.current = [];
+    if (flushTimerRef.current !== null) {
+      window.clearTimeout(flushTimerRef.current);
+      flushTimerRef.current = null;
+    }
     await api.clearLogs();
-    setSnapshot((prev) => (prev ? { ...prev, logs: [] } : prev));
-  };
+    setLogs([]);
+  }, []);
+
+  const handleExportLogs = useCallback(() => api.exportLogsText(), []);
 
   return (
     <div className="relative h-full w-full bg-bgOled text-textPrimary overflow-hidden">
@@ -217,9 +244,9 @@ export const App: React.FC = () => {
         )}
         {tab === "logs" && (
           <LogsView
-            logs={snapshot.logs}
+            logs={logs}
             onClear={handleClearLogs}
-            onExport={() => api.exportLogsText()}
+            onExport={handleExportLogs}
           />
         )}
         {tab === "settings" && (

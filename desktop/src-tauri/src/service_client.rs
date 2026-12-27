@@ -2,11 +2,21 @@ use crate::core_runner::CoreRunner;
 use crate::models::ServiceStatus;
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
 
 #[cfg(windows)]
 pub const WINDOWS_PIPE_PATH: &str = r"\\.\pipe\vela-vpn-service";
 #[cfg(not(windows))]
 pub const LINUX_SOCKET_PATH: &str = "/run/vela-vpn/service.sock";
+
+pub const WINDOWS_SERVICE_NAME: &str = "VelaVpnService";
+pub const WINDOWS_SERVICE_DISPLAY_NAME: &str = "Vela VPN TUN Service";
+pub const WINDOWS_SERVICE_DIR: &str = r"C:\ProgramData\VelaVPN\service";
+pub const WINDOWS_SERVICE_EXE_NAME: &str = "vela-desktop-daemon.exe";
+pub const WINDOWS_WINTUN_NAME: &str = "wintun.dll";
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Serialize)]
 pub struct IpcRequest<'a> {
@@ -36,29 +46,400 @@ pub struct IpcResponse {
     pub tx_bps: Option<u64>,
 }
 
-pub fn check_wintun_present() -> bool {
+/// Escapes a value for use inside a PowerShell single-quoted string literal (`'...'`).
+pub fn ps_escape_single_quoted(value: &str) -> String {
+    value.replace('\'', "''")
+}
+
+/// Builds the exact quoted `binPath` passed to `sc.exe create`.
+pub fn build_windows_service_bin_path(service_dir: &str) -> String {
+    let dir = service_dir.trim_end_matches(['\\', '/']);
+    format!("\"{dir}\\{WINDOWS_SERVICE_EXE_NAME}\" --service")
+}
+
+/// Collects candidate paths where `wintun.dll` may live across installed NSIS and dev layouts.
+pub fn build_wintun_candidates(
+    daemon_path: Option<&Path>,
+    exe_path: Option<&Path>,
+    resource_dir: Option<&Path>,
+    include_service_dir: bool,
+) -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    let mut push_unique = |p: PathBuf| {
+        if !candidates.contains(&p) {
+            candidates.push(p);
+        }
+    };
+
+    if let Some(daemon) = daemon_path {
+        if let Some(dir) = daemon.parent() {
+            push_unique(dir.join(WINDOWS_WINTUN_NAME));
+            push_unique(dir.join("binaries").join(WINDOWS_WINTUN_NAME));
+        }
+    }
+
+    if let Some(exe) = exe_path {
+        if let Some(dir) = exe.parent() {
+            push_unique(dir.join(WINDOWS_WINTUN_NAME));
+            push_unique(dir.join("binaries").join(WINDOWS_WINTUN_NAME));
+        }
+    }
+
+    if let Some(res) = resource_dir {
+        push_unique(res.join(WINDOWS_WINTUN_NAME));
+        push_unique(res.join("binaries").join(WINDOWS_WINTUN_NAME));
+    }
+
+    if let Some(exe) = exe_path {
+        if let Some(p2) = exe
+            .parent()
+            .and_then(|p| p.parent())
+            .and_then(|p| p.parent())
+        {
+            push_unique(p2.join("binaries").join(WINDOWS_WINTUN_NAME));
+        }
+    }
+
+    push_unique(PathBuf::from("binaries").join(WINDOWS_WINTUN_NAME));
+    push_unique(
+        PathBuf::from("src-tauri")
+            .join("binaries")
+            .join(WINDOWS_WINTUN_NAME),
+    );
+
+    if include_service_dir {
+        push_unique(PathBuf::from(WINDOWS_SERVICE_DIR).join(WINDOWS_WINTUN_NAME));
+    }
+
+    candidates
+}
+
+pub fn resolve_wintun_dll_with_resources(
+    resource_dir: Option<&Path>,
+    daemon_path: Option<&Path>,
+    include_service_dir: bool,
+) -> Result<PathBuf, Vec<PathBuf>> {
+    let exe = std::env::current_exe().ok();
+    let candidates = build_wintun_candidates(
+        daemon_path,
+        exe.as_deref(),
+        resource_dir,
+        include_service_dir,
+    );
+    if let Some(found) = candidates.iter().find(|p| p.is_file()) {
+        Ok(found.clone())
+    } else {
+        Err(candidates)
+    }
+}
+
+pub fn check_wintun_present_with_resources(resource_dir: Option<&Path>) -> bool {
     #[cfg(windows)]
     {
-        if let Some(daemon) = CoreRunner::resolve_daemon_binary() {
-            if let Some(dir) = daemon.parent() {
-                if dir.join("wintun.dll").is_file() {
-                    return true;
-                }
-            }
-        }
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(dir) = exe.parent() {
-                if dir.join("wintun.dll").is_file() {
-                    return true;
-                }
-            }
-        }
-        std::path::Path::new("binaries/wintun.dll").is_file()
-            || std::path::Path::new("src-tauri/binaries/wintun.dll").is_file()
+        let daemon = CoreRunner::resolve_daemon_binary_with_resources(resource_dir);
+        resolve_wintun_dll_with_resources(resource_dir, daemon.as_deref(), true).is_ok()
     }
     #[cfg(not(windows))]
     {
-        std::path::Path::new("/dev/net/tun").exists()
+        let _ = resource_dir;
+        Path::new("/dev/net/tun").exists()
+    }
+}
+
+pub fn check_wintun_present() -> bool {
+    check_wintun_present_with_resources(None)
+}
+
+/// Generates the elevated PowerShell installer script executed under UAC.
+/// Writes detailed stdout/stderr and exit codes to `log_path` and removes `self_script_path` on exit.
+pub fn build_windows_install_script(
+    daemon_src: &str,
+    wintun_src: &str,
+    service_dir: &str,
+    log_path: &str,
+    self_script_path: &str,
+) -> String {
+    let daemon_esc = ps_escape_single_quoted(daemon_src);
+    let wintun_esc = ps_escape_single_quoted(wintun_src);
+    let dir_esc = ps_escape_single_quoted(service_dir.trim_end_matches(['\\', '/']));
+    let log_esc = ps_escape_single_quoted(log_path);
+    let self_esc = ps_escape_single_quoted(self_script_path);
+    let bin_path = build_windows_service_bin_path(service_dir);
+    // Double-quote escape for sc.exe raw command-line passed via ProcessStartInfo.Arguments
+    let sc_bin_arg = bin_path.replace('"', "\\\"");
+
+    format!(
+        r#"$ErrorActionPreference = 'Stop'
+$ServiceName = '{WINDOWS_SERVICE_NAME}'
+$DisplayName = '{WINDOWS_SERVICE_DISPLAY_NAME}'
+$ServiceDir = '{dir_esc}'
+$DaemonSrc = '{daemon_esc}'
+$WintunSrc = '{wintun_esc}'
+$DaemonDst = Join-Path $ServiceDir '{WINDOWS_SERVICE_EXE_NAME}'
+$WintunDst = Join-Path $ServiceDir '{WINDOWS_WINTUN_NAME}'
+$LogPath = '{log_esc}'
+$SelfScript = '{self_esc}'
+$ScCreateArgs = 'create {WINDOWS_SERVICE_NAME} binPath= "{sc_bin_arg}" start= auto DisplayName= "{WINDOWS_SERVICE_DISPLAY_NAME}"'
+
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+[System.IO.File]::WriteAllText($LogPath, '', $utf8NoBom)
+
+function Write-Log([string]$Msg) {{
+  $line = ('[{{0:yyyy-MM-dd HH:mm:ss}}] {{1}}' -f (Get-Date), $Msg)
+  [System.IO.File]::AppendAllText($LogPath, $line + [Environment]::NewLine, $utf8NoBom)
+}}
+
+function Invoke-Native([string]$FileName, [string]$Arguments) {{
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $psi.FileName = $FileName
+  $psi.Arguments = $Arguments
+  $psi.UseShellExecute = $false
+  $psi.RedirectStandardOutput = $true
+  $psi.RedirectStandardError = $true
+  $psi.CreateNoWindow = $true
+  $p = [System.Diagnostics.Process]::Start($psi)
+  $stdout = $p.StandardOutput.ReadToEnd()
+  $stderr = $p.StandardError.ReadToEnd()
+  $p.WaitForExit()
+  $outClean = ($stdout -replace '\r?\n', ' ').Trim()
+  $errClean = ($stderr -replace '\r?\n', ' ').Trim()
+  Write-Log ("CMD: $FileName $Arguments -> exit=$($p.ExitCode)")
+  if ($outClean) {{ Write-Log ("STDOUT: $outClean") }}
+  if ($errClean) {{ Write-Log ("STDERR: $errClean") }}
+  return @{{ Code = $p.ExitCode; Stdout = $outClean; Stderr = $errClean }}
+}}
+
+$exitCode = 0
+try {{
+  Write-Log "Start VelaVpnService installation"
+  Write-Log "DaemonSrc=$DaemonSrc"
+  Write-Log "WintunSrc=$WintunSrc"
+  Write-Log "ServiceDir=$ServiceDir"
+
+  if (-not (Test-Path -LiteralPath $DaemonSrc -PathType Leaf)) {{
+    throw "Не найден бинарник демона: $DaemonSrc"
+  }}
+  if (-not (Test-Path -LiteralPath $WintunSrc -PathType Leaf)) {{
+    throw "Не найден wintun.dll: $WintunSrc"
+  }}
+
+  $q = Invoke-Native 'sc.exe' "query $ServiceName"
+  if ($q.Code -eq 0) {{
+    Write-Log "Stopping existing service..."
+    $null = Invoke-Native 'sc.exe' "stop $ServiceName"
+    for ($i = 0; $i -lt 10; $i++) {{
+      Start-Sleep -Milliseconds 300
+      $qs = Invoke-Native 'sc.exe' "query $ServiceName"
+      if ($qs.Stdout -match 'STOPPED') {{ break }}
+    }}
+    Write-Log "Deleting existing service..."
+    $del = Invoke-Native 'sc.exe' "delete $ServiceName"
+    if ($del.Code -ne 0 -and $del.Code -ne 1060) {{
+      Write-Log "Warning: sc delete returned $($del.Code)"
+    }}
+    Start-Sleep -Milliseconds 500
+  }}
+
+  Get-CimInstance Win32_Process -Filter "Name='{WINDOWS_SERVICE_EXE_NAME}'" -ErrorAction SilentlyContinue |
+    Where-Object {{ $_.ExecutablePath -and $_.ExecutablePath.StartsWith($ServiceDir, [System.StringComparison]::OrdinalIgnoreCase) }} |
+    ForEach-Object {{
+      Write-Log "Terminating stale service process PID=$($_.ProcessId)"
+      Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
+    }}
+  Start-Sleep -Milliseconds 300
+
+  if (-not (Test-Path -LiteralPath $ServiceDir -PathType Container)) {{
+    New-Item -ItemType Directory -Path $ServiceDir -Force | Out-Null
+  }}
+
+  Copy-Item -LiteralPath $DaemonSrc -Destination $DaemonDst -Force
+  Copy-Item -LiteralPath $WintunSrc -Destination $WintunDst -Force
+  Write-Log "Copied daemon and wintun.dll to $ServiceDir"
+
+  # Well-known SIDs work on any Windows UI language: SYSTEM (S-1-5-18), Administrators (S-1-5-32-544), Users (S-1-5-32-545)
+  $acl = Invoke-Native 'icacls.exe' "`"$ServiceDir`" /inheritance:r /grant:r `"*S-1-5-18:(OI)(CI)F`" `"*S-1-5-32-544:(OI)(CI)F`" `"*S-1-5-32-545:(OI)(CI)RX`""
+  if ($acl.Code -ne 0) {{
+    throw "icacls завершился с ошибкой $($acl.Code): $($acl.Stderr) $($acl.Stdout)"
+  }}
+
+  $create = Invoke-Native 'sc.exe' $ScCreateArgs
+  if ($create.Code -ne 0) {{
+    throw "sc create завершился с ошибкой $($create.Code): $($create.Stdout) $($create.Stderr)"
+  }}
+
+  $null = Invoke-Native 'sc.exe' "description $ServiceName `"Vela VPN privileged TUN background service`""
+  $null = Invoke-Native 'sc.exe' "failure $ServiceName reset= 86400 actions= restart/3000/restart/5000/none"
+
+  $start = Invoke-Native 'sc.exe' "start $ServiceName"
+  if ($start.Code -ne 0) {{
+    throw "sc start вернул ошибку $($start.Code): $($start.Stdout) $($start.Stderr)"
+  }}
+
+  $isRunning = $false
+  for ($i = 0; $i -lt 20; $i++) {{
+    Start-Sleep -Milliseconds 500
+    $chk = Invoke-Native 'sc.exe' "query $ServiceName"
+    if ($chk.Stdout -match 'RUNNING') {{
+      $isRunning = $true
+      break
+    }}
+    if ($chk.Stdout -match 'STOPPED') {{
+      Write-Log "Service transitioned to STOPPED before reaching RUNNING"
+      break
+    }}
+  }}
+
+  if (-not $isRunning) {{
+    throw "Служба не перешла в состояние RUNNING за 10 секунд"
+  }}
+
+  Write-Log "SUCCESS: VelaVpnService is RUNNING"
+  $exitCode = 0
+}} catch {{
+  Write-Log ("ERROR: " + $_.Exception.Message)
+  $exitCode = 1
+}} finally {{
+  Write-Log "EXIT_CODE=$exitCode"
+  Remove-Item -LiteralPath $SelfScript -Force -ErrorAction SilentlyContinue
+}}
+exit $exitCode
+"#
+    )
+}
+
+/// Generates the elevated PowerShell uninstaller script executed under UAC.
+pub fn build_windows_uninstall_script(
+    service_dir: &str,
+    log_path: &str,
+    self_script_path: &str,
+) -> String {
+    let dir_esc = ps_escape_single_quoted(service_dir.trim_end_matches(['\\', '/']));
+    let log_esc = ps_escape_single_quoted(log_path);
+    let self_esc = ps_escape_single_quoted(self_script_path);
+
+    format!(
+        r#"$ErrorActionPreference = 'Continue'
+$ServiceName = '{WINDOWS_SERVICE_NAME}'
+$ServiceDir = '{dir_esc}'
+$LogPath = '{log_esc}'
+$SelfScript = '{self_esc}'
+
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+[System.IO.File]::WriteAllText($LogPath, '', $utf8NoBom)
+
+function Write-Log([string]$Msg) {{
+  $line = ('[{{0:yyyy-MM-dd HH:mm:ss}}] {{1}}' -f (Get-Date), $Msg)
+  [System.IO.File]::AppendAllText($LogPath, $line + [Environment]::NewLine, $utf8NoBom)
+}}
+
+function Invoke-Native([string]$FileName, [string]$Arguments) {{
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $psi.FileName = $FileName
+  $psi.Arguments = $Arguments
+  $psi.UseShellExecute = $false
+  $psi.RedirectStandardOutput = $true
+  $psi.RedirectStandardError = $true
+  $psi.CreateNoWindow = $true
+  $p = [System.Diagnostics.Process]::Start($psi)
+  $stdout = $p.StandardOutput.ReadToEnd()
+  $stderr = $p.StandardError.ReadToEnd()
+  $p.WaitForExit()
+  $outClean = ($stdout -replace '\r?\n', ' ').Trim()
+  $errClean = ($stderr -replace '\r?\n', ' ').Trim()
+  Write-Log ("CMD: $FileName $Arguments -> exit=$($p.ExitCode)")
+  if ($outClean) {{ Write-Log ("STDOUT: $outClean") }}
+  if ($errClean) {{ Write-Log ("STDERR: $errClean") }}
+  return @{{ Code = $p.ExitCode; Stdout = $outClean; Stderr = $errClean }}
+}}
+
+$exitCode = 0
+try {{
+  Write-Log "Start VelaVpnService removal"
+  $null = Invoke-Native 'sc.exe' "stop $ServiceName"
+  for ($i = 0; $i -lt 10; $i++) {{
+    Start-Sleep -Milliseconds 300
+    $q = Invoke-Native 'sc.exe' "query $ServiceName"
+    if ($q.Code -ne 0 -or $q.Stdout -match 'STOPPED') {{ break }}
+  }}
+  $del = Invoke-Native 'sc.exe' "delete $ServiceName"
+  if ($del.Code -ne 0 -and $del.Code -ne 1060) {{
+    throw "sc delete вернул ошибку $($del.Code): $($del.Stdout) $($del.Stderr)"
+  }}
+  Get-CimInstance Win32_Process -Filter "Name='{WINDOWS_SERVICE_EXE_NAME}'" -ErrorAction SilentlyContinue |
+    Where-Object {{ $_.ExecutablePath -and $_.ExecutablePath.StartsWith($ServiceDir, [System.StringComparison]::OrdinalIgnoreCase) }} |
+    ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}
+  for ($i = 0; $i -lt 6; $i++) {{
+    if (-not (Test-Path -LiteralPath $ServiceDir)) {{ break }}
+    Remove-Item -LiteralPath $ServiceDir -Recurse -Force -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $ServiceDir) {{ Start-Sleep -Milliseconds 300 }}
+  }}
+  Write-Log "SUCCESS: VelaVpnService removed"
+}} catch {{
+  Write-Log ("ERROR: " + $_.Exception.Message)
+  $exitCode = 1
+}} finally {{
+  Write-Log "EXIT_CODE=$exitCode"
+  Remove-Item -LiteralPath $SelfScript -Force -ErrorAction SilentlyContinue
+}}
+exit $exitCode
+"#
+    )
+}
+
+/// Extracts a concise, user-facing failure reason from the installer log / launcher output.
+pub fn parse_install_error(log_text: &str, launcher_err: Option<&str>, exit_code: Option<i32>) -> String {
+    let launcher_lower = launcher_err.unwrap_or("").to_lowercase();
+    if exit_code == Some(1223)
+        || launcher_lower.contains("uac_cancelled")
+        || launcher_lower.contains("canceled by the user")
+        || launcher_lower.contains("cancelled by the user")
+        || launcher_lower.contains("отменена пользователем")
+    {
+        return "Отменено в запросе прав администратора (UAC)".to_string();
+    }
+
+    let mut error_lines = Vec::new();
+    let mut last_lines = Vec::new();
+    for line in log_text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        // Strip leading timestamp `[YYYY-MM-DD HH:MM:SS] `
+        let content = if trimmed.starts_with('[') {
+            trimmed
+                .split_once("] ")
+                .map(|(_, rest)| rest)
+                .unwrap_or(trimmed)
+        } else {
+            trimmed
+        };
+        if let Some(msg) = content.strip_prefix("ERROR: ") {
+            error_lines.push(msg.trim().to_string());
+        } else if !content.starts_with("EXIT_CODE=") {
+            last_lines.push(content.to_string());
+        }
+    }
+
+    if !error_lines.is_empty() {
+        return error_lines.join(" · ");
+    }
+
+    if !last_lines.is_empty() {
+        let start = last_lines.len().saturating_sub(2);
+        return last_lines[start..].join(" | ");
+    }
+
+    if let Some(err) = launcher_err {
+        let trimmed = err.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+
+    match exit_code {
+        Some(code) => format!("Установка службы завершилась с кодом {code}"),
+        None => "Установка службы завершилась с неизвестной ошибкой".to_string(),
     }
 }
 
@@ -104,8 +485,8 @@ pub fn send_ipc(req: &IpcRequest<'_>) -> Result<IpcResponse, String> {
     }
 }
 
-pub fn get_service_status() -> ServiceStatus {
-    let wintun_present = check_wintun_present();
+pub fn get_service_status_with_resources(resource_dir: Option<&Path>) -> ServiceStatus {
+    let wintun_present = check_wintun_present_with_resources(resource_dir);
 
     let (installed, running) = platform_service_state();
     let (ipc_reachable, version) = match send_ipc(&IpcRequest {
@@ -121,12 +502,22 @@ pub fn get_service_status() -> ServiceStatus {
 
     let message = if ipc_reachable {
         "Установлена и работает (UAC не требуется)".to_string()
+    } else if installed && running {
+        #[cfg(windows)]
+        {
+            format!("Служба запущена, но IPC-канал {WINDOWS_PIPE_PATH} недоступен")
+        }
+        #[cfg(not(windows))]
+        {
+            format!("Служба запущена, но IPC-сокет {LINUX_SOCKET_PATH} недоступен")
+        }
     } else if installed && !running {
         "Служба установлена, но остановлена".to_string()
     } else if !wintun_present {
         #[cfg(windows)]
         {
-            "Не установлена · требуется wintun.dll (запустите scripts/fetch_wintun.ps1)".to_string()
+            "Не установлена · не найден wintun.dll (рядом с exe, в binaries/ или resource_dir)"
+                .to_string()
         }
         #[cfg(not(windows))]
         {
@@ -146,11 +537,17 @@ pub fn get_service_status() -> ServiceStatus {
     }
 }
 
+pub fn get_service_status() -> ServiceStatus {
+    get_service_status_with_resources(None)
+}
+
 #[cfg(windows)]
 fn platform_service_state() -> (bool, bool) {
+    use std::os::windows::process::CommandExt;
     use std::process::Command;
-    let Ok(out) = Command::new("sc")
-        .args(["query", "VelaVpnService"])
+    let Ok(out) = Command::new("sc.exe")
+        .args(["query", WINDOWS_SERVICE_NAME])
+        .creation_flags(CREATE_NO_WINDOW)
         .output()
     else {
         return (false, false);
@@ -166,7 +563,7 @@ fn platform_service_state() -> (bool, bool) {
 #[cfg(not(windows))]
 fn platform_service_state() -> (bool, bool) {
     use std::process::Command;
-    let installed = std::path::Path::new("/etc/systemd/system/vela-vpn.service").exists();
+    let installed = Path::new("/etc/systemd/system/vela-vpn.service").exists();
     let running = Command::new("systemctl")
         .args(["is-active", "--quiet", "vela-vpn.service"])
         .status()
@@ -175,25 +572,111 @@ fn platform_service_state() -> (bool, bool) {
     (installed, running)
 }
 
-pub fn install_tun_service() -> Result<ServiceStatus, String> {
-    let daemon = CoreRunner::resolve_daemon_binary()
-        .ok_or_else(|| "Не найден бинарник vela-desktop-daemon".to_string())?;
+#[cfg(windows)]
+fn run_elevated_powershell_script(script_path: &Path, script_body: &str) -> (Option<i32>, String) {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+
+    // Write UTF-8 with BOM so Windows PowerShell 5.1 reads Cyrillic paths and messages properly.
+    let mut bytes = vec![0xEF, 0xBB, 0xBF];
+    bytes.extend_from_slice(script_body.as_bytes());
+    if let Err(e) = std::fs::write(script_path, bytes) {
+        return (
+            Some(1),
+            format!("Не удалось создать временный скрипт установки: {e}"),
+        );
+    }
+
+    let script_esc = ps_escape_single_quoted(&script_path.to_string_lossy());
+    let launcher = format!(
+        "try {{ $p = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-File','{script_esc}') -Verb RunAs -Wait -PassThru -ErrorAction Stop; exit $p.ExitCode }} catch [System.ComponentModel.Win32Exception] {{ if ($_.Exception.NativeErrorCode -eq 1223) {{ [Console]::Error.WriteLine('UAC_CANCELLED'); exit 1223 }}; [Console]::Error.WriteLine($_.Exception.Message); exit 1 }} catch {{ [Console]::Error.WriteLine($_.Exception.Message); exit 1 }}"
+    );
+
+    let output = Command::new("powershell.exe")
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &launcher])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+
+    // Ensure the temporary script is deleted even if UAC was cancelled before execution.
+    let _ = std::fs::remove_file(script_path);
+
+    match output {
+        Ok(out) => {
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            let msg = if !stderr.is_empty() { stderr } else { stdout };
+            (out.status.code(), msg)
+        }
+        Err(e) => (
+            Some(1),
+            format!("Не удалось запустить PowerShell для запроса прав администратора: {e}"),
+        ),
+    }
+}
+
+pub fn install_tun_service_with_resources(
+    resource_dir: Option<&Path>,
+) -> Result<ServiceStatus, String> {
+    let daemon = CoreRunner::resolve_daemon_binary_with_resources(resource_dir).ok_or_else(|| {
+        "Не найден бинарник vela-desktop-daemon (проверены директория exe, binaries/ и resource_dir)"
+            .to_string()
+    })?;
 
     #[cfg(windows)]
     {
-        use std::process::Command;
-        let bin_path = format!("\"{}\" --service", daemon.display());
-        let ps_script = format!(
-            "Start-Process -Verb RunAs -Wait -FilePath 'powershell' -ArgumentList '-NoProfile -Command \"sc.exe create VelaVpnService binPath= \\'{bin_path}\\' start= auto DisplayName= \\'Vela VPN TUN Service\\' ; sc.exe start VelaVpnService\"'"
+        let wintun = resolve_wintun_dll_with_resources(resource_dir, Some(&daemon), false)
+            .map_err(|paths| {
+                let checked = paths
+                    .iter()
+                    .map(|p| p.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                format!("Не найден wintun.dll по путям: {checked}")
+            })?;
+
+        let temp_dir = std::env::temp_dir();
+        let script_path = temp_dir.join("vela-install-service.ps1");
+        let log_path = temp_dir.join("vela-service-install.log");
+        let _ = std::fs::remove_file(&log_path);
+
+        let script_body = build_windows_install_script(
+            &daemon.to_string_lossy(),
+            &wintun.to_string_lossy(),
+            WINDOWS_SERVICE_DIR,
+            &log_path.to_string_lossy(),
+            &script_path.to_string_lossy(),
         );
-        let status = Command::new("powershell")
-            .args(["-NoProfile", "-Command", &ps_script])
-            .status()
-            .map_err(|e| format!("Не удалось запросить права администратора: {e}"))?;
-        if !status.success() {
-            return Err("Установка службы отменена или завершилась с ошибкой".to_string());
+
+        let (exit_code, launcher_err) = run_elevated_powershell_script(&script_path, &script_body);
+        let log_text = std::fs::read_to_string(&log_path).unwrap_or_default();
+
+        if exit_code != Some(0) {
+            return Err(parse_install_error(
+                &log_text,
+                Some(&launcher_err),
+                exit_code,
+            ));
         }
-        Ok(get_service_status())
+
+        // Give the freshly started service a brief window to open its Named Pipe.
+        let mut status = get_service_status_with_resources(resource_dir);
+        for _ in 0..6 {
+            if status.ipc_reachable {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            status = get_service_status_with_resources(resource_dir);
+        }
+
+        if !status.ipc_reachable {
+            let reason = parse_install_error(&log_text, Some(&launcher_err), exit_code);
+            return Err(format!(
+                "Служба завершила установку, но канал IPC ({WINDOWS_PIPE_PATH}) недоступен. Статус: {}. Подробности: {reason}",
+                status.message
+            ));
+        }
+
+        Ok(status)
     }
 
     #[cfg(not(windows))]
@@ -214,31 +697,162 @@ pub fn install_tun_service() -> Result<ServiceStatus, String> {
         if !status.success() {
             return Err("Установка systemd-службы отменена или завершилась с ошибкой".to_string());
         }
-        Ok(get_service_status())
+        Ok(get_service_status_with_resources(resource_dir))
     }
 }
 
-pub fn uninstall_tun_service() -> Result<ServiceStatus, String> {
+pub fn install_tun_service() -> Result<ServiceStatus, String> {
+    install_tun_service_with_resources(None)
+}
+
+pub fn uninstall_tun_service_with_resources(
+    resource_dir: Option<&Path>,
+) -> Result<ServiceStatus, String> {
     #[cfg(windows)]
     {
-        use std::process::Command;
-        let ps_script = "Start-Process -Verb RunAs -Wait -FilePath 'powershell' -ArgumentList '-NoProfile -Command \"sc.exe stop VelaVpnService ; sc.exe delete VelaVpnService\"'";
-        let _ = Command::new("powershell")
-            .args(["-NoProfile", "-Command", ps_script])
-            .status();
-        Ok(get_service_status())
+        let temp_dir = std::env::temp_dir();
+        let script_path = temp_dir.join("vela-uninstall-service.ps1");
+        let log_path = temp_dir.join("vela-service-uninstall.log");
+        let _ = std::fs::remove_file(&log_path);
+
+        let script_body = build_windows_uninstall_script(
+            WINDOWS_SERVICE_DIR,
+            &log_path.to_string_lossy(),
+            &script_path.to_string_lossy(),
+        );
+
+        let (exit_code, launcher_err) = run_elevated_powershell_script(&script_path, &script_body);
+        if exit_code != Some(0) {
+            let log_text = std::fs::read_to_string(&log_path).unwrap_or_default();
+            return Err(parse_install_error(
+                &log_text,
+                Some(&launcher_err),
+                exit_code,
+            ));
+        }
+
+        Ok(get_service_status_with_resources(resource_dir))
     }
 
     #[cfg(not(windows))]
     {
         use std::process::Command;
-        let _ = Command::new("pkexec")
+        let status = Command::new("pkexec")
             .args([
                 "sh",
                 "-c",
                 "systemctl disable --now vela-vpn.service ; rm -f /etc/systemd/system/vela-vpn.service ; systemctl daemon-reload",
             ])
-            .status();
-        Ok(get_service_status())
+            .status()
+            .map_err(|e| format!("pkexec недоступен: {e}"))?;
+        if !status.success() {
+            return Err("Удаление systemd-службы отменено или завершилось с ошибкой".to_string());
+        }
+        Ok(get_service_status_with_resources(resource_dir))
+    }
+}
+
+pub fn uninstall_tun_service() -> Result<ServiceStatus, String> {
+    uninstall_tun_service_with_resources(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn builds_quoted_windows_bin_path() {
+        let bin = build_windows_service_bin_path(r"C:\ProgramData\VelaVPN\service\");
+        assert_eq!(
+            bin,
+            r#""C:\ProgramData\VelaVPN\service\vela-desktop-daemon.exe" --service"#
+        );
+    }
+
+    #[test]
+    fn install_script_contains_service_dir_acls_escaping_and_logging() {
+        let script = build_windows_install_script(
+            r"C:\Users\Олег O'Connor\AppData\Local\Vela\vela-desktop-daemon.exe",
+            r"C:\Users\Олег O'Connor\AppData\Local\Vela\binaries\wintun.dll",
+            WINDOWS_SERVICE_DIR,
+            r"C:\Temp\vela-service-install.log",
+            r"C:\Temp\vela-install-service.ps1",
+        );
+
+        assert!(script.contains(r"$ServiceDir = 'C:\ProgramData\VelaVPN\service'"));
+        assert!(script.contains("O''Connor"));
+        assert!(script.contains(
+            r#"create VelaVpnService binPath= "\"C:\ProgramData\VelaVPN\service\vela-desktop-daemon.exe\" --service" start= auto DisplayName= "Vela VPN TUN Service""#
+        ));
+        assert!(script.contains("icacls.exe"));
+        assert!(script.contains("*S-1-5-18:(OI)(CI)F"));
+        assert!(script.contains("*S-1-5-32-544:(OI)(CI)F"));
+        assert!(script.contains("*S-1-5-32-545:(OI)(CI)RX"));
+        assert!(script.contains("sc.exe"));
+        assert!(script.contains("start $ServiceName"));
+        assert!(script.contains("vela-service-install.log"));
+        assert!(script.contains("Remove-Item -LiteralPath $SelfScript"));
+    }
+
+    #[test]
+    fn resolves_daemon_and_wintun_from_installed_and_dev_layouts() {
+        let dir = tempdir().unwrap();
+        let exe_dir = dir.path().join("installed");
+        let res_dir = dir.path().join("resources");
+        let res_bin = res_dir.join("binaries");
+        std::fs::create_dir_all(&exe_dir).unwrap();
+        std::fs::create_dir_all(&res_bin).unwrap();
+
+        let fake_exe = exe_dir.join("Vela.exe");
+        std::fs::write(&fake_exe, b"exe").unwrap();
+
+        let daemon_names = [
+            "vela-desktop-daemon.exe",
+            "vela-desktop-daemon-x86_64-pc-windows-msvc.exe",
+        ];
+
+        // Dev target-triple sidecar next to exe
+        let msvc_daemon = exe_dir.join("vela-desktop-daemon-x86_64-pc-windows-msvc.exe");
+        std::fs::write(&msvc_daemon, b"daemon").unwrap();
+        let cands = CoreRunner::build_daemon_candidates(
+            Some(&fake_exe),
+            Some(&res_dir),
+            &daemon_names,
+        );
+        assert_eq!(cands.into_iter().find(|p| p.is_file()), Some(msvc_daemon));
+
+        // Installed plain name wins when present
+        let plain_daemon = exe_dir.join("vela-desktop-daemon.exe");
+        std::fs::write(&plain_daemon, b"daemon").unwrap();
+        let cands2 = CoreRunner::build_daemon_candidates(
+            Some(&fake_exe),
+            Some(&res_dir),
+            &daemon_names,
+        );
+        assert_eq!(
+            cands2.into_iter().find(|p| p.is_file()),
+            Some(plain_daemon.clone())
+        );
+
+        // wintun.dll inside resource_dir/binaries/
+        let wintun = res_bin.join("wintun.dll");
+        std::fs::write(&wintun, b"dll").unwrap();
+        let wintun_cands =
+            build_wintun_candidates(Some(&plain_daemon), Some(&fake_exe), Some(&res_dir), false);
+        assert_eq!(wintun_cands.into_iter().find(|p| p.is_file()), Some(wintun));
+    }
+
+    #[test]
+    fn parses_uac_cancel_and_sc_errors() {
+        assert_eq!(
+            parse_install_error("", Some("UAC_CANCELLED"), Some(1223)),
+            "Отменено в запросе прав администратора (UAC)"
+        );
+        let log = "[2026-12-27 22:00:00] CMD: sc.exe start VelaVpnService -> exit=1053\n[2026-12-27 22:00:00] ERROR: sc start вернул ошибку 1053: The service did not respond in time\n[2026-12-27 22:00:00] EXIT_CODE=1\n";
+        assert_eq!(
+            parse_install_error(log, None, Some(1)),
+            "sc start вернул ошибку 1053: The service did not respond in time"
+        );
     }
 }

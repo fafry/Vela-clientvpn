@@ -14,7 +14,7 @@ use crate::storage::Storage;
 use crate::updater;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 use vela_core::flags::parse_subscription_headers;
 use vela_core::model::ProxyProtocol;
 use vela_core::parser::parse_subscription_body;
@@ -116,37 +116,82 @@ pub fn get_snapshot(state: State<'_, AppState>) -> AppSnapshot {
 }
 
 #[tauri::command]
-pub fn get_service_status() -> ServiceStatus {
-    service_client::get_service_status()
+pub async fn get_service_status(app: AppHandle) -> Result<ServiceStatus, String> {
+    let resource_dir = app.path().resource_dir().ok();
+    tokio::task::spawn_blocking(move || {
+        service_client::get_service_status_with_resources(resource_dir.as_deref())
+    })
+    .await
+    .map_err(|e| format!("Ошибка проверки статуса службы: {e}"))
 }
 
 #[tauri::command]
-pub fn install_tun_service(
+pub async fn install_tun_service(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<ServiceStatus, String> {
-    let status = service_client::install_tun_service()?;
-    state
-        .core
-        .push_log(Some(&app), "info", "service", &status.message);
-    Ok(status)
+    let resource_dir = app.path().resource_dir().ok();
+    let result = tokio::task::spawn_blocking(move || {
+        service_client::install_tun_service_with_resources(resource_dir.as_deref())
+    })
+    .await
+    .map_err(|e| format!("Ошибка выполнения установки службы: {e}"))?;
+
+    match result {
+        Ok(status) => {
+            state
+                .core
+                .push_log(Some(&app), "info", "service", &status.message);
+            Ok(status)
+        }
+        Err(err) => {
+            state.core.push_log(
+                Some(&app),
+                "error",
+                "service",
+                &format!("Ошибка установки службы TUN: {err}"),
+            );
+            Err(err)
+        }
+    }
 }
 
 #[tauri::command]
-pub fn uninstall_tun_service(
+pub async fn uninstall_tun_service(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<ServiceStatus, String> {
-    let status = service_client::uninstall_tun_service()?;
-    state
-        .core
-        .push_log(Some(&app), "info", "service", "Служба TUN удалена");
-    Ok(status)
+    let resource_dir = app.path().resource_dir().ok();
+    let result = tokio::task::spawn_blocking(move || {
+        service_client::uninstall_tun_service_with_resources(resource_dir.as_deref())
+    })
+    .await
+    .map_err(|e| format!("Ошибка выполнения удаления службы: {e}"))?;
+
+    match result {
+        Ok(status) => {
+            state
+                .core
+                .push_log(Some(&app), "info", "service", "Служба TUN удалена");
+            Ok(status)
+        }
+        Err(err) => {
+            state.core.push_log(
+                Some(&app),
+                "error",
+                "service",
+                &format!("Ошибка удаления службы TUN: {err}"),
+            );
+            Err(err)
+        }
+    }
 }
 
 #[tauri::command]
-pub fn list_running_processes() -> Vec<String> {
-    process_list::list_running_processes()
+pub async fn list_running_processes() -> Result<Vec<String>, String> {
+    tokio::task::spawn_blocking(process_list::list_running_processes)
+        .await
+        .map_err(|e| format!("Не удалось получить список процессов: {e}"))
 }
 
 #[tauri::command]
@@ -155,8 +200,13 @@ pub async fn reset_network_emergency(
     state: State<'_, AppState>,
 ) -> Result<VpnSnapshot, String> {
     state.core.stop(Some(&app)).await;
-    let _ = state.core.kill_switch.disable();
-    let _ = state.core.system_proxy.disable();
+    let ks = Arc::clone(&state.core.kill_switch);
+    let proxy = Arc::clone(&state.core.system_proxy);
+    let _ = tokio::task::spawn_blocking(move || {
+        let _ = ks.disable();
+        let _ = proxy.disable();
+    })
+    .await;
     state.core.push_log(
         Some(&app),
         "info",
@@ -794,10 +844,16 @@ pub fn is_backup_encrypted(raw_json: String) -> bool {
 
 #[tauri::command]
 pub async fn run_network_diagnostics(
+    app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<diagnostics::DiagnosticsSnapshot, String> {
     let vpn = state.core.snapshot();
-    let svc = service_client::get_service_status();
+    let resource_dir = app.path().resource_dir().ok();
+    let svc = tokio::task::spawn_blocking(move || {
+        service_client::get_service_status_with_resources(resource_dir.as_deref())
+    })
+    .await
+    .map_err(|e| format!("Ошибка проверки статуса службы: {e}"))?;
     let logs = state.core.logs_snapshot();
     let profile_name = {
         let data = state.data.lock().unwrap_or_else(|e| e.into_inner());

@@ -17,7 +17,7 @@ const ITEMS: { id: NavTab; label: string; icon: React.ComponentType<{ className?
 
 export const NavBar: React.FC<NavBarProps> = ({ active, onChange, connected }) => {
   return (
-    <nav className="fixed bottom-4 left-1/2 -translate-x-1/2 z-30 flex items-center gap-1.5 rounded-full bg-surfaceCard/95 backdrop-blur-md border border-borderSubtle px-2.5 py-2 shadow-[0_14px_40px_rgba(0,0,0,0.65)]">
+    <nav className="fixed bottom-4 left-1/2 -translate-x-1/2 z-30 flex items-center gap-1.5 rounded-full bg-surfaceCard border border-borderSubtle px-2.5 py-2">
       {ITEMS.map((item) => {
         const Icon = item.icon;
         const isActive = active === item.id;
