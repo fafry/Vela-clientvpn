@@ -106,7 +106,7 @@ jobs:
           GOOS=linux GOARCH=amd64 go build -trimpath -o "${RUNNER_TEMP}/vela-desktop-daemon-linux-check" ./cmd/vela-desktop-daemon
 
       - name: Download Wintun driver (Windows)
-        if: matrix.os == 'windows-latest' && inputs.build_installers == true
+        if: matrix.os == 'windows-latest'
         shell: pwsh
         run: ./scripts/fetch_wintun.ps1 -Arch amd64
 
