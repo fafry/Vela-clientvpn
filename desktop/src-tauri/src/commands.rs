@@ -1,0 +1,614 @@
+use crate::core_runner::CoreRunner;
+use crate::models::{
+    now_ms, redact_secrets, AppSnapshot, DesktopServer, DesktopServerView, DesktopSettings,
+    DesktopSubscription, DesktopSubscriptionView, PersistedState, VpnSnapshot,
+};
+use crate::ping::{ping_batch, ping_one};
+use crate::storage::Storage;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use tauri::{AppHandle, State};
+use vela_core::flags::parse_subscription_headers;
+use vela_core::parser::parse_subscription_body;
+
+pub struct AppState {
+    pub storage: Storage,
+    pub data: Mutex<PersistedState>,
+    pub core: Arc<CoreRunner>,
+    pub http: reqwest::Client,
+}
+
+impl AppState {
+    pub fn build_snapshot(&self) -> AppSnapshot {
+        let data = self.data.lock().unwrap_or_else(|e| e.into_inner());
+        AppSnapshot {
+            subscriptions: data
+                .subscriptions
+                .iter()
+                .map(DesktopSubscriptionView::from)
+                .collect(),
+            servers: data.servers.iter().map(DesktopServerView::from).collect(),
+            selected_server_id: data.selected_server_id.clone(),
+            chain_exit_server_id: data.chain_exit_server_id.clone(),
+            settings: data.settings.clone(),
+            vpn: self.core.snapshot(),
+            logs: self.core.logs_snapshot(),
+            app_version: env!("CARGO_PKG_VERSION").to_string(),
+            platform: std::env::consts::OS.to_string(),
+        }
+    }
+
+    pub fn save_current(&self) -> Result<(), String> {
+        let snapshot = self.data.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        self.storage.save(&snapshot)
+    }
+}
+
+fn validate_sub_url(raw: &str) -> Result<String, String> {
+    let url = raw.trim();
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err("URL подписки должен начинаться с https:// или http://".to_string());
+    }
+    Ok(url.to_string())
+}
+
+async fn fetch_subscription(
+    client: &reqwest::Client,
+    url: &str,
+) -> Result<(String, HashMap<String, String>), String> {
+    let resp = client
+        .get(url)
+        .header(
+            "User-Agent",
+            format!("VelaDesktop/{}", env!("CARGO_PKG_VERSION")),
+        )
+        .send()
+        .await
+        .map_err(|e| {
+            format!(
+                "Ошибка загрузки подписки: {}",
+                redact_secrets(&e.to_string())
+            )
+        })?;
+
+    if !resp.status().is_success() {
+        return Err(format!(
+            "Сервер подписки вернул HTTP {}",
+            resp.status().as_u16()
+        ));
+    }
+
+    let mut headers_map = HashMap::new();
+    for (k, v) in resp.headers().iter() {
+        if let Ok(val) = v.to_str() {
+            headers_map.insert(k.as_str().to_lowercase(), val.to_string());
+        }
+    }
+
+    let body = resp
+        .text()
+        .await
+        .map_err(|e| format!("Ошибка чтения ответа подписки: {e}"))?;
+    if body.len() > 8 * 1024 * 1024 {
+        return Err("Ответ подписки превышает лимит 8 МБ".to_string());
+    }
+    Ok((body, headers_map))
+}
+
+#[tauri::command]
+pub fn get_snapshot(state: State<'_, AppState>) -> AppSnapshot {
+    state.build_snapshot()
+}
+
+#[tauri::command]
+pub async fn import_subscription_url(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    url: String,
+    custom_name: Option<String>,
+) -> Result<AppSnapshot, String> {
+    let safe_url = validate_sub_url(&url)?;
+    let (body, headers) = fetch_subscription(&state.http, &safe_url).await?;
+    let parsed = parse_subscription_body(&body);
+    if parsed.nodes.is_empty() {
+        return Err("В подписке не найдено ни одного поддерживаемого сервера".to_string());
+    }
+
+    let headers_json = serde_json::to_string(&headers).unwrap_or_else(|_| "{}".to_string());
+    let meta = parse_subscription_headers(&headers_json, custom_name.as_deref());
+    let sub_id = uuid::Uuid::new_v4().to_string();
+    let sub_name = custom_name
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or(meta.title)
+        .unwrap_or_else(|| "Подписка Vela".to_string());
+
+    let new_servers: Vec<DesktopServer> = parsed
+        .nodes
+        .into_iter()
+        .map(|spec| {
+            DesktopServer::from_spec(uuid::Uuid::new_v4().to_string(), Some(sub_id.clone()), spec)
+        })
+        .collect();
+    let count = new_servers.len();
+
+    {
+        let mut data = state.data.lock().unwrap_or_else(|e| e.into_inner());
+        data.subscriptions.push(DesktopSubscription {
+            id: sub_id.clone(),
+            name: sub_name.clone(),
+            url: Some(safe_url),
+            upload_bytes: meta.upload_bytes,
+            download_bytes: meta.download_bytes,
+            total_bytes: meta.total_bytes,
+            expire_epoch_sec: meta.expire_epoch_sec,
+            updated_at_ms: now_ms(),
+            server_count: count,
+        });
+        let first_id = new_servers.first().map(|s| s.id.clone());
+        data.servers.extend(new_servers);
+        if data.selected_server_id.is_none() {
+            data.selected_server_id = first_id;
+        }
+    }
+    state.save_current()?;
+    state.core.push_log(
+        Some(&app),
+        "info",
+        "sub",
+        &format!("Импортирована подписка «{sub_name}» ({count} серв.)"),
+    );
+    Ok(state.build_snapshot())
+}
+
+#[tauri::command]
+pub async fn refresh_subscription(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    subscription_id: String,
+) -> Result<AppSnapshot, String> {
+    let (url, existing_name) = {
+        let data = state.data.lock().unwrap_or_else(|e| e.into_inner());
+        let sub = data
+            .subscriptions
+            .iter()
+            .find(|s| s.id == subscription_id)
+            .ok_or_else(|| "Подписка не найдена".to_string())?;
+        let url = sub
+            .url
+            .clone()
+            .ok_or_else(|| "Эта подписка была добавлена локально и не имеет URL".to_string())?;
+        (url, sub.name.clone())
+    };
+
+    let (body, headers) = fetch_subscription(&state.http, &url).await?;
+    let parsed = parse_subscription_body(&body);
+    if parsed.nodes.is_empty() {
+        return Err("После обновления в подписке нет доступных серверов".to_string());
+    }
+
+    let headers_json = serde_json::to_string(&headers).unwrap_or_else(|_| "{}".to_string());
+    let meta = parse_subscription_headers(&headers_json, Some(&existing_name));
+
+    let new_servers: Vec<DesktopServer> = parsed
+        .nodes
+        .into_iter()
+        .map(|spec| {
+            DesktopServer::from_spec(
+                uuid::Uuid::new_v4().to_string(),
+                Some(subscription_id.clone()),
+                spec,
+            )
+        })
+        .collect();
+    let count = new_servers.len();
+
+    {
+        let mut data = state.data.lock().unwrap_or_else(|e| e.into_inner());
+        let prev_fav_keys: Vec<(String, i32)> = data
+            .servers
+            .iter()
+            .filter(|s| {
+                s.subscription_id.as_deref() == Some(subscription_id.as_str()) && s.is_favorite
+            })
+            .map(|s| (s.host.clone(), s.port))
+            .collect();
+
+        data.servers
+            .retain(|s| s.subscription_id.as_deref() != Some(subscription_id.as_str()));
+        for mut srv in new_servers {
+            if prev_fav_keys.contains(&(srv.host.clone(), srv.port)) {
+                srv.is_favorite = true;
+            }
+            data.servers.push(srv);
+        }
+
+        if let Some(sub) = data
+            .subscriptions
+            .iter_mut()
+            .find(|s| s.id == subscription_id)
+        {
+            sub.name = meta.title.unwrap_or_else(|| existing_name.clone());
+            sub.upload_bytes = meta.upload_bytes;
+            sub.download_bytes = meta.download_bytes;
+            sub.total_bytes = meta.total_bytes;
+            sub.expire_epoch_sec = meta.expire_epoch_sec;
+            sub.updated_at_ms = now_ms();
+            sub.server_count = count;
+        }
+
+        let selected_valid = data
+            .selected_server_id
+            .as_ref()
+            .map(|id| data.servers.iter().any(|s| &s.id == id))
+            .unwrap_or(false);
+        if !selected_valid {
+            data.selected_server_id = data.servers.first().map(|s| s.id.clone());
+        }
+    }
+
+    state.save_current()?;
+    state.core.push_log(
+        Some(&app),
+        "info",
+        "sub",
+        &format!("Подписка «{existing_name}» обновлена ({count} серв.)"),
+    );
+    Ok(state.build_snapshot())
+}
+
+#[tauri::command]
+pub fn import_raw_text(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    raw_text: String,
+    source_label: Option<String>,
+) -> Result<AppSnapshot, String> {
+    let trimmed = raw_text.trim();
+    if trimmed.is_empty() {
+        return Err("Вставленный текст пуст".to_string());
+    }
+    let parsed = parse_subscription_body(trimmed);
+    if parsed.nodes.is_empty() {
+        return Err("Не удалось распознать URI / JSON / WireGuard .conf".to_string());
+    }
+
+    let label = source_label
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "Локальный импорт".to_string());
+
+    let added = parsed.nodes.len();
+    {
+        let mut data = state.data.lock().unwrap_or_else(|e| e.into_inner());
+        let sub_id = if added > 1 {
+            let id = uuid::Uuid::new_v4().to_string();
+            data.subscriptions.push(DesktopSubscription {
+                id: id.clone(),
+                name: label.clone(),
+                url: None,
+                upload_bytes: 0,
+                download_bytes: 0,
+                total_bytes: 0,
+                expire_epoch_sec: 0,
+                updated_at_ms: now_ms(),
+                server_count: added,
+            });
+            Some(id)
+        } else {
+            None
+        };
+
+        let mut first_id = None;
+        for spec in parsed.nodes {
+            let id = uuid::Uuid::new_v4().to_string();
+            if first_id.is_none() {
+                first_id = Some(id.clone());
+            }
+            data.servers
+                .push(DesktopServer::from_spec(id, sub_id.clone(), spec));
+        }
+        if data.selected_server_id.is_none() {
+            data.selected_server_id = first_id;
+        }
+    }
+
+    state.save_current()?;
+    state.core.push_log(
+        Some(&app),
+        "info",
+        "import",
+        &format!(
+            "Добавлено серверов из «{label}»: {added} (формат: {})",
+            parsed.detected_format
+        ),
+    );
+    Ok(state.build_snapshot())
+}
+
+#[tauri::command]
+pub fn select_server(state: State<'_, AppState>, server_id: String) -> Result<AppSnapshot, String> {
+    {
+        let mut data = state.data.lock().unwrap_or_else(|e| e.into_inner());
+        if !data.servers.iter().any(|s| s.id == server_id) {
+            return Err("Сервер не найден".to_string());
+        }
+        data.selected_server_id = Some(server_id);
+    }
+    state.save_current()?;
+    Ok(state.build_snapshot())
+}
+
+#[tauri::command]
+pub fn set_chain_server(
+    state: State<'_, AppState>,
+    server_id: Option<String>,
+) -> Result<AppSnapshot, String> {
+    {
+        let mut data = state.data.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(ref id) = server_id {
+            if !data.servers.iter().any(|s| &s.id == id) {
+                return Err("Сервер выхода не найден".to_string());
+            }
+        }
+        data.chain_exit_server_id = server_id;
+    }
+    state.save_current()?;
+    Ok(state.build_snapshot())
+}
+
+#[tauri::command]
+pub fn toggle_favorite(
+    state: State<'_, AppState>,
+    server_id: String,
+) -> Result<AppSnapshot, String> {
+    {
+        let mut data = state.data.lock().unwrap_or_else(|e| e.into_inner());
+        let srv = data
+            .servers
+            .iter_mut()
+            .find(|s| s.id == server_id)
+            .ok_or_else(|| "Сервер не найден".to_string())?;
+        srv.is_favorite = !srv.is_favorite;
+    }
+    state.save_current()?;
+    Ok(state.build_snapshot())
+}
+
+#[tauri::command]
+pub fn update_server_name(
+    state: State<'_, AppState>,
+    server_id: String,
+    name: String,
+) -> Result<AppSnapshot, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err("Имя сервера не может быть пустым".to_string());
+    }
+    {
+        let mut data = state.data.lock().unwrap_or_else(|e| e.into_inner());
+        let srv = data
+            .servers
+            .iter_mut()
+            .find(|s| s.id == server_id)
+            .ok_or_else(|| "Сервер не найден".to_string())?;
+        srv.name = trimmed.to_string();
+    }
+    state.save_current()?;
+    Ok(state.build_snapshot())
+}
+
+#[tauri::command]
+pub fn delete_server(state: State<'_, AppState>, server_id: String) -> Result<AppSnapshot, String> {
+    {
+        let mut data = state.data.lock().unwrap_or_else(|e| e.into_inner());
+        data.servers.retain(|s| s.id != server_id);
+        if data.selected_server_id.as_deref() == Some(server_id.as_str()) {
+            data.selected_server_id = data.servers.first().map(|s| s.id.clone());
+        }
+        if data.chain_exit_server_id.as_deref() == Some(server_id.as_str()) {
+            data.chain_exit_server_id = None;
+        }
+    }
+    state.save_current()?;
+    Ok(state.build_snapshot())
+}
+
+#[tauri::command]
+pub fn delete_subscription(
+    state: State<'_, AppState>,
+    subscription_id: String,
+) -> Result<AppSnapshot, String> {
+    {
+        let mut data = state.data.lock().unwrap_or_else(|e| e.into_inner());
+        data.subscriptions.retain(|s| s.id != subscription_id);
+        data.servers
+            .retain(|s| s.subscription_id.as_deref() != Some(subscription_id.as_str()));
+        let selected_ok = data
+            .selected_server_id
+            .as_ref()
+            .map(|id| data.servers.iter().any(|s| &s.id == id))
+            .unwrap_or(false);
+        if !selected_ok {
+            data.selected_server_id = data.servers.first().map(|s| s.id.clone());
+        }
+    }
+    state.save_current()?;
+    Ok(state.build_snapshot())
+}
+
+#[tauri::command]
+pub async fn connect_vpn(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<VpnSnapshot, String> {
+    let (server, chain_exit, settings) = {
+        let data = state.data.lock().unwrap_or_else(|e| e.into_inner());
+        let selected_id = data
+            .selected_server_id
+            .clone()
+            .ok_or_else(|| "Сначала выберите сервер".to_string())?;
+        let srv = data
+            .servers
+            .iter()
+            .find(|s| s.id == selected_id)
+            .cloned()
+            .ok_or_else(|| "Выбранный сервер не найден".to_string())?;
+        let exit = data
+            .chain_exit_server_id
+            .as_ref()
+            .and_then(|id| data.servers.iter().find(|s| &s.id == id).cloned());
+        (srv, exit, data.settings.clone())
+    };
+    state
+        .core
+        .start(Some(&app), &server, chain_exit.as_ref(), &settings)
+        .await
+}
+
+#[tauri::command]
+pub async fn disconnect_vpn(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<VpnSnapshot, String> {
+    state.core.stop(Some(&app)).await;
+    Ok(state.core.snapshot())
+}
+
+#[tauri::command]
+pub async fn toggle_pause(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<VpnSnapshot, String> {
+    state.core.toggle_pause(Some(&app)).await
+}
+
+#[tauri::command]
+pub async fn ping_server(
+    state: State<'_, AppState>,
+    server_id: String,
+) -> Result<AppSnapshot, String> {
+    let (server, url, timeout) = {
+        let data = state.data.lock().unwrap_or_else(|e| e.into_inner());
+        let srv = data
+            .servers
+            .iter()
+            .find(|s| s.id == server_id)
+            .cloned()
+            .ok_or_else(|| "Сервер не найден".to_string())?;
+        (
+            srv,
+            data.settings.ping_url.clone(),
+            data.settings.ping_timeout_ms,
+        )
+    };
+    let (rtt, ts) = ping_one(&state.storage, &server, &url, timeout).await;
+    {
+        let mut data = state.data.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(s) = data.servers.iter_mut().find(|s| s.id == server_id) {
+            s.latency_ms = rtt;
+            s.last_ping_at_ms = Some(ts);
+        }
+    }
+    state.save_current()?;
+    Ok(state.build_snapshot())
+}
+
+#[tauri::command]
+pub async fn ping_servers(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    subscription_id: Option<String>,
+) -> Result<AppSnapshot, String> {
+    let (targets, url, timeout) = {
+        let data = state.data.lock().unwrap_or_else(|e| e.into_inner());
+        let list: Vec<DesktopServer> = data
+            .servers
+            .iter()
+            .filter(|s| {
+                subscription_id
+                    .as_deref()
+                    .map(|id| s.subscription_id.as_deref() == Some(id))
+                    .unwrap_or(true)
+            })
+            .cloned()
+            .collect();
+        (
+            list,
+            data.settings.ping_url.clone(),
+            data.settings.ping_timeout_ms,
+        )
+    };
+
+    if targets.is_empty() {
+        return Ok(state.build_snapshot());
+    }
+    let count = targets.len();
+    state.core.push_log(
+        Some(&app),
+        "info",
+        "ping",
+        &format!("Запуск пинга ({count} серв., до 4 потоков)"),
+    );
+
+    let results = ping_batch(state.storage.clone(), targets, url, timeout).await;
+    {
+        let mut data = state.data.lock().unwrap_or_else(|e| e.into_inner());
+        for s in data.servers.iter_mut() {
+            if let Some(&(rtt, ts)) = results.get(&s.id) {
+                s.latency_ms = rtt;
+                s.last_ping_at_ms = Some(ts);
+            }
+        }
+    }
+    state.save_current()?;
+    state
+        .core
+        .push_log(Some(&app), "info", "ping", "Проверка задержки завершена");
+    Ok(state.build_snapshot())
+}
+
+#[tauri::command]
+pub fn get_logs(state: State<'_, AppState>) -> Vec<crate::models::LogEntry> {
+    state.core.logs_snapshot()
+}
+
+#[tauri::command]
+pub fn clear_logs(state: State<'_, AppState>) {
+    state.core.clear_logs();
+}
+
+#[tauri::command]
+pub fn export_logs_text(state: State<'_, AppState>) -> String {
+    state
+        .core
+        .logs_snapshot()
+        .into_iter()
+        .map(|l| {
+            format!(
+                "[{}] [{}] [{}] {}",
+                l.ts,
+                l.level.to_uppercase(),
+                l.source,
+                l.message
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[tauri::command]
+pub fn update_settings(
+    state: State<'_, AppState>,
+    settings: DesktopSettings,
+) -> Result<AppSnapshot, String> {
+    if settings.proxy_port < 1024 || settings.proxy_port >= 65535 {
+        return Err("Порт локального прокси должен быть в диапазоне 1024–65534".to_string());
+    }
+    {
+        let mut data = state.data.lock().unwrap_or_else(|e| e.into_inner());
+        data.settings = settings;
+    }
+    state.save_current()?;
+    Ok(state.build_snapshot())
+}

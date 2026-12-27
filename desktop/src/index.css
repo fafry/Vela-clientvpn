@@ -1,0 +1,73 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+  --bg-oled: #060807;
+  --surface-card: #0e1210;
+  --surface-elevated: #171d1a;
+  --border-subtle: #1b231e;
+  --divider-hairline: #171e1a;
+  --accent-emerald: #2ee676;
+  --accent-emerald-container: #13261b;
+  --accent-emerald-ring: #237a47;
+  --warning-amber: #e5a93b;
+  --danger-coral: #f06458;
+  --text-primary: #f3f6f4;
+  --text-secondary: #849089;
+  --text-on-accent: #06110a;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-oled);
+  color: var(--text-primary);
+  overflow: hidden;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom slim scrollbars matching Emerald OLED */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #1b231e;
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #237a47;
+}
+
+/* Decorative top-right emerald aura matching Android OLED screens */
+.oled-corner-glow {
+  position: fixed;
+  top: -170px;
+  right: -130px;
+  width: 440px;
+  height: 440px;
+  border-radius: 9999px;
+  background: radial-gradient(
+    circle,
+    rgba(46, 230, 118, 0.14) 0%,
+    rgba(35, 122, 71, 0.08) 42%,
+    rgba(6, 8, 7, 0) 72%
+  );
+  pointer-events: none;
+  z-index: 0;
+}

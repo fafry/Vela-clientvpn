@@ -1,0 +1,114 @@
+name: Desktop CI
+
+on:
+  push:
+    branches:
+      - main
+      - "feat/*"
+    paths:
+      - "desktop/**"
+      - "rust-core/**"
+      - "vela-tun-core/**"
+      - ".github/workflows/desktop-ci.yml"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "desktop/**"
+      - "rust-core/**"
+      - "vela-tun-core/**"
+      - ".github/workflows/desktop-ci.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rust-core-no-jni:
+    name: rust-core (--no-default-features)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: rust-core
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust-core
+
+      - name: Clippy without JNI
+        run: cargo clippy --no-default-features --all-targets -- -D warnings
+
+      - name: Tests without JNI
+        run: cargo test --no-default-features --all-targets
+
+  desktop:
+    name: Vela Desktop (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            sidecar_name: vela-desktop-daemon-x86_64-pc-windows-msvc.exe
+          - os: ubuntu-latest
+            sidecar_name: vela-desktop-daemon-x86_64-unknown-linux-gnu
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux Tauri system dependencies
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: vela-tun-core/go.mod
+          cache-dependency-path: vela-tun-core/go.sum
+
+      - name: Build vela-desktop-daemon sidecar
+        working-directory: vela-tun-core
+        shell: bash
+        run: |
+          mkdir -p ../desktop/src-tauri/binaries
+          go test -v -count=1 ./cmd/vela-desktop-daemon
+          go build -trimpath -o "../desktop/src-tauri/binaries/${{ matrix.sidecar_name }}" ./cmd/vela-desktop-daemon
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Build frontend
+        working-directory: desktop
+        run: |
+          npm ci
+          npm run build
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri
+
+      - name: Check & test Tauri Rust backend
+        working-directory: desktop/src-tauri
+        run: |
+          cargo check --all-targets
+          cargo test --all-targets
