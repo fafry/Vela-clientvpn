@@ -47,6 +47,7 @@ pub fn run() {
 
             let persisted = storage.load();
             let core = Arc::new(CoreRunner::new(storage.clone(), Arc::clone(&system_proxy)));
+            let _ = core.kill_switch.recover_stale_state();
             core.push_log(
                 None,
                 "info",

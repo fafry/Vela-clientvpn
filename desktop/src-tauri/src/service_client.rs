@@ -633,6 +633,16 @@ fn run_elevated_powershell_script(script_path: &Path, script_body: &str) -> (Opt
     }
 }
 
+pub fn build_linux_install_command(daemon_path: &str) -> String {
+    let unit = format!(
+        "[Unit]\nDescription=Vela VPN TUN Service\nAfter=network-online.target\n\n[Service]\nExecStart={daemon_path} --service\nGroup=velavpn\nRestart=on-failure\nRuntimeDirectory=vela-vpn\nRuntimeDirectoryMode=0750\n\n[Install]\nWantedBy=multi-user.target\n"
+    );
+    let unit_esc = unit.replace('\'', "'\\''");
+    format!(
+        "set -e; (getent group velavpn >/dev/null || groupadd --system velavpn); if [ -n \"$PKEXEC_UID\" ]; then u=$(id -un \"$PKEXEC_UID\" 2>/dev/null || true); [ -n \"$u\" ] && usermod -aG velavpn \"$u\" || true; fi; printf %s '{unit_esc}' > /etc/systemd/system/vela-vpn.service && systemctl daemon-reload && systemctl enable --now vela-vpn.service"
+    )
+}
+
 pub fn install_tun_service_with_resources(
     resource_dir: Option<&Path>,
 ) -> Result<ServiceStatus, String> {
@@ -703,14 +713,7 @@ pub fn install_tun_service_with_resources(
     #[cfg(not(windows))]
     {
         use std::process::Command;
-        let unit = format!(
-            "[Unit]\nDescription=Vela VPN TUN Service\nAfter=network-online.target\n\n[Service]\nExecStart={} --service\nRestart=on-failure\nRuntimeDirectory=vela-vpn\nRuntimeDirectoryMode=0750\n\n[Install]\nWantedBy=multi-user.target\n",
-            daemon.display()
-        );
-        let cmd = format!(
-            "printf %s '{}' > /etc/systemd/system/vela-vpn.service && systemctl daemon-reload && systemctl enable --now vela-vpn.service",
-            unit.replace('\'', "'\\''")
-        );
+        let cmd = build_linux_install_command(&daemon.display().to_string());
         let status = Command::new("pkexec")
             .args(["sh", "-c", &cmd])
             .status()
@@ -864,6 +867,15 @@ mod tests {
         let wintun_cands =
             build_wintun_candidates(Some(&plain_daemon), Some(&fake_exe), Some(&res_dir), false);
         assert_eq!(wintun_cands.into_iter().find(|p| p.is_file()), Some(wintun));
+    }
+
+    #[test]
+    fn builds_linux_unit_with_velavpn_group_and_runtime_dir() {
+        let cmd = build_linux_install_command("/usr/local/bin/vela-desktop-daemon");
+        assert!(cmd.contains("groupadd --system velavpn"));
+        assert!(cmd.contains("usermod -aG velavpn"));
+        assert!(cmd.contains("Group=velavpn"));
+        assert!(cmd.contains("RuntimeDirectoryMode=0750"));
     }
 
     #[test]

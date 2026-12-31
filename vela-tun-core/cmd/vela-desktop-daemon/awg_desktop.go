@@ -228,10 +228,23 @@ type desktopAwgSession struct {
 	mu           sync.Mutex
 	dev          *awgdevice.Device
 	ifName       string
-	endpointIP   netip.Addr
-	addedBypass  bool
+	bypassRoutes []netip.Addr
 	defaultRoute bool
+	enableIPv6   bool
 	stopped      bool
+}
+
+func hasIPv6DefaultRoute(allowedIPs []string) bool {
+	if len(allowedIPs) == 0 {
+		return true
+	}
+	for _, raw := range allowedIPs {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "::/0" {
+			return true
+		}
+	}
+	return false
 }
 
 func startDesktopAwg(rawJSON string, emitter *jsonEmitter) (activeSession, error) {
@@ -246,14 +259,12 @@ func startDesktopAwg(rawJSON string, emitter *jsonEmitter) (activeSession, error
 
 	host, portStr, _ := net.SplitHostPort(strings.TrimSpace(cfg.Endpoint))
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	addrs := resolveIPv4Addrs(ctx, []string{host})
+	addrs := resolveAllIPAddrs(ctx, []string{host})
 	cancel()
 
-	var endpointIP netip.Addr
 	resolvedEndpoint := strings.TrimSpace(cfg.Endpoint)
 	if len(addrs) > 0 {
-		endpointIP = addrs[0]
-		resolvedEndpoint = net.JoinHostPort(endpointIP.String(), portStr)
+		resolvedEndpoint = net.JoinHostPort(addrs[0].String(), portStr)
 	}
 
 	uapi, err := buildDesktopAwgUapi(cfg, resolvedEndpoint)
@@ -285,33 +296,49 @@ func startDesktopAwg(rawJSON string, emitter *jsonEmitter) (activeSession, error
 		return nil, fmt.Errorf("awg: bring device up: %w", err)
 	}
 
-	sess := &desktopAwgSession{
-		dev:        dev,
-		ifName:     ifName,
-		endpointIP: endpointIP,
-	}
-
-	// Add explicit bypass route to the AmneziaWG endpoint IP before installing default route.
-	if endpointIP.IsValid() {
-		if gw, gwErr := getDefaultGatewayV4(); gwErr == nil && gw.IsValid() {
-			if addHostBypassRoute(endpointIP, gw) == nil {
-				sess.addedBypass = true
-			}
-		}
-	}
-
-	// Configure TUN addresses, DNS and default route with guaranteed rollback on error.
 	addresses := cfg.Addresses
 	if len(addresses) == 0 {
 		addresses = []string{"10.8.0.2/32"}
 	}
-	if err := configureAwgInterface(ifName, addresses, cfg.DNS, mtu); err != nil {
+	hasV6Addr := false
+	for _, rawAddr := range addresses {
+		if p, pErr := netip.ParsePrefix(strings.TrimSpace(rawAddr)); pErr == nil && p.Addr().Is6() {
+			hasV6Addr = true
+			break
+		}
+	}
+	enableIPv6 := hasV6Addr && hasIPv6DefaultRoute(cfg.AllowedIPs)
+
+	sess := &desktopAwgSession{
+		dev:        dev,
+		ifName:     ifName,
+		enableIPv6: enableIPv6,
+	}
+
+	// Add explicit bypass routes for ALL resolved IPv4 and IPv6 endpoint addresses
+	// before installing split default routes.
+	gw4, gw4Err := getDefaultGatewayV4()
+	gw6, gw6Err := getDefaultGatewayV6()
+	for _, ep := range addrs {
+		if ep.Is4() && gw4Err == nil && gw4.IsValid() {
+			if addHostBypassRoute(ep, gw4) == nil {
+				sess.bypassRoutes = append(sess.bypassRoutes, ep)
+			}
+		} else if ep.Is6() && gw6Err == nil && gw6.IsValid() {
+			if addHostBypassRoute(ep, gw6) == nil {
+				sess.bypassRoutes = append(sess.bypassRoutes, ep)
+			}
+		}
+	}
+
+	// Configure TUN addresses, DNS and default route(s) with guaranteed rollback on error.
+	if err := configureAwgInterface(ifName, addresses, cfg.DNS, mtu, enableIPv6); err != nil {
 		_ = sess.Stop()
 		return nil, fmt.Errorf("awg: configure interface %s: %w", ifName, err)
 	}
 	sess.defaultRoute = true
 
-	emitter.log("info", fmt.Sprintf("AmneziaWG Direct L3 active on %s (mtu=%d)", ifName, mtu))
+	emitter.log("info", fmt.Sprintf("AmneziaWG Direct L3 active on %s (mtu=%d, ipv6=%v, bypass=%d)", ifName, mtu, enableIPv6, len(sess.bypassRoutes)))
 	return sess, nil
 }
 
@@ -338,16 +365,17 @@ func (s *desktopAwgSession) Stop() error {
 	s.stopped = true
 	dev := s.dev
 	ifName := s.ifName
-	ep := s.endpointIP
-	hasBypass := s.addedBypass
+	bypass := s.bypassRoutes
 	hasRoute := s.defaultRoute
+	enableIPv6 := s.enableIPv6
 	s.dev = nil
+	s.bypassRoutes = nil
 	s.mu.Unlock()
 
 	if hasRoute {
-		_ = teardownAwgInterface(ifName)
+		_ = teardownAwgInterface(ifName, enableIPv6)
 	}
-	if hasBypass && ep.IsValid() {
+	for _, ep := range bypass {
 		_ = removeHostBypassRoute(ep)
 	}
 	if dev != nil {

@@ -2064,8 +2064,14 @@ class MainViewModel @Inject constructor(
             prefsStore.tlsFragmentLength = ts.tlsFragmentLength
             prefsStore.tlsFragmentInterval = ts.tlsFragmentInterval
             prefsStore.muxEnabled = ts.muxEnabled
-            prefsStore.customDnsEnabled = ts.customDnsEnabled
-            prefsStore.customDnsUrl = ts.customDnsUrl
+            val validatedCustomDns = if (ts.customDnsUrl.isBlank()) {
+                ""
+            } else {
+                val res = com.velavpn.client.core.vpn.DnsConfigValidator.validate(ts.customDnsUrl)
+                if (res.isValid) res.normalized else ""
+            }
+            prefsStore.customDnsEnabled = ts.customDnsEnabled && validatedCustomDns.isNotBlank()
+            prefsStore.customDnsUrl = validatedCustomDns
             runCatching { DnsPreset.valueOf(ts.dnsPreset) }.getOrNull()?.let { prefsStore.dnsPreset = it }
             prefsStore.fakeIpEnabled = ts.fakeIpEnabled
             prefsStore.autoFailoverEnabled = ts.autoFailoverEnabled

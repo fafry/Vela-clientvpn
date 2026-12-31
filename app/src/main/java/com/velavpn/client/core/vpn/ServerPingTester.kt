@@ -627,7 +627,8 @@ class ServerPingTester internal constructor(
                 (packet[4].toInt() and 0xFF)
             val dcidLen = packet[5].toInt() and 0xFF
             if (dcidLen > 20 || 6 + dcidLen + 1 > length) return false
-            if (expectedDcid != null && expectedDcid.isNotEmpty() && dcidLen == expectedDcid.size) {
+            if (expectedDcid != null && expectedDcid.isNotEmpty()) {
+                if (dcidLen != expectedDcid.size) return false
                 for (idx in expectedDcid.indices) {
                     if (packet[6 + idx] != expectedDcid[idx]) return false
                 }

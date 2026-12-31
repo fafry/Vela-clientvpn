@@ -7,17 +7,50 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"os/user"
 	"path/filepath"
+	"strconv"
 	"syscall"
 )
 
+const linuxServiceGroupName = "velavpn"
+
+func lookupServiceGroupGid() int {
+	grp, err := user.LookupGroup(linuxServiceGroupName)
+	if err != nil || grp == nil {
+		return -1
+	}
+	gid, err := strconv.Atoi(grp.Gid)
+	if err != nil || gid < 0 {
+		return -1
+	}
+	return gid
+}
+
 func runServiceMode(assetDir string, memLimitMB int, emitter *jsonEmitter) error {
 	ctrl := newServiceController(assetDir, memLimitMB, emitter)
+	allowedGid := lookupServiceGroupGid()
 
 	dir := filepath.Dir(linuxSocketPath)
-	if err := os.MkdirAll(dir, 0o750); err != nil {
+	dirMode := os.FileMode(0o700)
+	sockMode := os.FileMode(0o600)
+	if allowedGid >= 0 {
+		dirMode = 0o750
+		sockMode = 0o660
+	}
+
+	if err := os.MkdirAll(dir, dirMode); err != nil {
 		return fmt.Errorf("mkdir %s: %w", dir, err)
 	}
+	if allowedGid >= 0 {
+		if err := os.Chown(dir, 0, allowedGid); err != nil {
+			emitter.log("warning", fmt.Sprintf("chown %s to group %s failed: %v", dir, linuxServiceGroupName, err))
+			allowedGid = -1
+			dirMode = 0o700
+			sockMode = 0o600
+		}
+	}
+	_ = os.Chmod(dir, dirMode)
 	_ = os.Remove(linuxSocketPath)
 
 	ln, err := net.Listen("unix", linuxSocketPath)
@@ -30,11 +63,16 @@ func runServiceMode(assetDir string, memLimitMB int, emitter *jsonEmitter) error
 		ctrl.stopActive()
 	}()
 
-	if err := os.Chmod(linuxSocketPath, 0o660); err != nil {
+	if allowedGid >= 0 {
+		if err := os.Chown(linuxSocketPath, 0, allowedGid); err != nil {
+			return fmt.Errorf("chown %s: %w", linuxSocketPath, err)
+		}
+	}
+	if err := os.Chmod(linuxSocketPath, sockMode); err != nil {
 		return fmt.Errorf("chmod %s: %w", linuxSocketPath, err)
 	}
 
-	emitter.log("info", "Linux IPC socket listening on "+linuxSocketPath)
+	emitter.log("info", fmt.Sprintf("Linux IPC socket listening on %s (group=%s, gid=%d)", linuxSocketPath, linuxServiceGroupName, allowedGid))
 
 	sigCh := make(chan os.Signal, 2)
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
@@ -53,17 +91,18 @@ func runServiceMode(assetDir string, memLimitMB int, emitter *jsonEmitter) error
 		go func(c net.Conn) {
 			defer c.Close()
 			if uc, ok := c.(*net.UnixConn); ok {
+				var allowed bool
 				if raw, rErr := uc.SyscallConn(); rErr == nil {
-					var allowed bool
 					_ = raw.Control(func(fd uintptr) {
 						cred, cErr := syscall.GetsockoptUcred(int(fd), syscall.SOL_SOCKET, syscall.SO_PEERCRED)
 						if cErr == nil && cred != nil {
-							allowed = true
+							allowed = isPeerAuthorized(cred.Uid, cred.Gid, allowedGid)
 						}
 					})
-					if !allowed {
-						return
-					}
+				}
+				if !allowed {
+					emitter.log("warning", "rejected unauthorized IPC peer connection")
+					return
 				}
 			}
 			serveIPCConnection(c, ctrl)

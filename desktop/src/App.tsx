@@ -163,6 +163,9 @@ export const App: React.FC = () => {
       const next = await api.importSubscriptionUrl(url, name);
       setSnapshot(next);
       showToast("Подписка импортирована");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err));
+      throw err;
     } finally {
       setBusy(false);
     }
@@ -174,6 +177,9 @@ export const App: React.FC = () => {
       const next = await api.importRawText(text, label);
       setSnapshot(next);
       showToast("Импорт выполнен");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err));
+      throw err;
     } finally {
       setBusy(false);
     }
@@ -252,13 +258,35 @@ export const App: React.FC = () => {
           <ServersView
             snapshot={snapshot}
             pinging={pinging}
-            onSelect={async (id) => setSnapshot(await api.selectServer(id))}
-            onToggleFavorite={async (id) =>
-              setSnapshot(await api.toggleFavorite(id))
-            }
-            onDelete={async (id) => setSnapshot(await api.deleteServer(id))}
+            onSelect={async (id) => {
+              try {
+                setSnapshot(await api.selectServer(id));
+              } catch (err) {
+                showToast(err instanceof Error ? err.message : String(err));
+              }
+            }}
+            onToggleFavorite={async (id) => {
+              try {
+                setSnapshot(await api.toggleFavorite(id));
+              } catch (err) {
+                showToast(err instanceof Error ? err.message : String(err));
+              }
+            }}
+            onDelete={async (id) => {
+              try {
+                setSnapshot(await api.deleteServer(id));
+              } catch (err) {
+                showToast(err instanceof Error ? err.message : String(err));
+              }
+            }}
             onPingAll={() => handlePingAll()}
-            onSetChain={async (id) => setSnapshot(await api.setChainServer(id))}
+            onSetChain={async (id) => {
+              try {
+                setSnapshot(await api.setChainServer(id));
+              } catch (err) {
+                showToast(err instanceof Error ? err.message : String(err));
+              }
+            }}
             onToggleTechDetails={(val) =>
               handleSaveSettings({
                 ...snapshot.settings,

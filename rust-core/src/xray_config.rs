@@ -1094,6 +1094,19 @@ pub fn build_xray_config(
     spec: &ProxyOutboundSpec,
     options: &XrayBuildOptionsDto,
 ) -> Result<String, String> {
+    if non_blank(&options.socks_username).is_some() != non_blank(&options.socks_password).is_some()
+    {
+        return Err(
+            "Invalid SOCKS proxy credentials: both username and password must be provided together"
+                .to_string(),
+        );
+    }
+    if non_blank(&options.http_username).is_some() != non_blank(&options.http_password).is_some() {
+        return Err(
+            "Invalid HTTP proxy credentials: both username and password must be provided together"
+                .to_string(),
+        );
+    }
     if spec.protocol == ProxyProtocol::RawXray {
         if let Some(raw) = spec.raw_full_config_json.as_deref() {
             if !raw.trim().is_empty() {

@@ -28,17 +28,24 @@ object DnsConfigValidator {
         if (value.any { it.isWhitespace() }) {
             return ValidationResult(false, errorMessage = "Адрес DNS не должен содержать пробелы")
         }
-        if (value.equals("localhost", ignoreCase = true)) {
+        if (value.equals("localhost", ignoreCase = true) || value.endsWith(".localhost", ignoreCase = true)) {
             return ValidationResult(false, errorMessage = "localhost запрещён во избежание утечки DNS")
         }
         if (value.contains("+local", ignoreCase = true)) {
             return ValidationResult(false, errorMessage = "Схемы +local запрещены (утечка DNS мимо VPN)")
         }
         if (IPV4_RE.matches(value)) {
+            if (isDisallowedIpLiteral(value)) {
+                return ValidationResult(false, errorMessage = "Loopback и unspecified IP запрещены для DNS")
+            }
             return ValidationResult(true, normalized = value)
         }
         if (isValidIpv6Literal(value)) {
-            return ValidationResult(true, normalized = value.removeSurrounding("[", "]"))
+            val normalizedV6 = value.removeSurrounding("[", "]")
+            if (isDisallowedIpLiteral(normalizedV6)) {
+                return ValidationResult(false, errorMessage = "Loopback и unspecified IP запрещены для DNS")
+            }
+            return ValidationResult(true, normalized = normalizedV6)
         }
         val uri = runCatching { URI(value) }.getOrNull()
             ?: return ValidationResult(false, errorMessage = "Некорректный формат URL DNS")
@@ -49,8 +56,13 @@ object DnsConfigValidator {
         if (scheme !in ALLOWED_SCHEMES) {
             return ValidationResult(false, errorMessage = "Поддерживаются https://, quic://, tls:// или IPv4/IPv6")
         }
-        val host = uri.host?.trim().orEmpty()
-        if (host.isEmpty() || host.equals("localhost", ignoreCase = true)) {
+        val host = uri.host?.trim()?.removeSurrounding("[", "]").orEmpty()
+        if (
+            host.isEmpty() ||
+            host.equals("localhost", ignoreCase = true) ||
+            host.endsWith(".localhost", ignoreCase = true) ||
+            isDisallowedIpLiteral(host)
+        ) {
             return ValidationResult(false, errorMessage = "Некорректный хост DNS-сервера")
         }
         if (uri.port != -1 && uri.port !in 1..65535) {
@@ -60,6 +72,13 @@ object DnsConfigValidator {
     }
 
     fun isValid(rawInput: String): Boolean = validate(rawInput).isValid
+
+    private fun isDisallowedIpLiteral(raw: String): Boolean {
+        val clean = raw.trim().removeSurrounding("[", "]")
+        if (clean.startsWith("127.") || clean == "0.0.0.0") return true
+        if (clean == "::1" || clean == "0:0:0:0:0:0:0:1" || clean == "::" || clean == "0:0:0:0:0:0:0:0") return true
+        return false
+    }
 
     private fun isValidIpv6Literal(raw: String): Boolean {
         val clean = raw.removeSurrounding("[", "]")

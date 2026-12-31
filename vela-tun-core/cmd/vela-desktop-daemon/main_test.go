@@ -270,3 +270,24 @@ func TestDesktopTunSessionGetInstanceSafeAfterStop(t *testing.T) {
 		t.Fatal("expected nil instance after Stop()")
 	}
 }
+
+func TestIsPeerAuthorizedAndIPv6DefaultRoute(t *testing.T) {
+	if !isPeerAuthorized(0, 0, -1) {
+		t.Fatal("root must always be authorized")
+	}
+	if isPeerAuthorized(1000, 1000, -1) {
+		t.Fatal("non-root must be rejected when group is unavailable")
+	}
+	if isPeerAuthorized(1000, 1000, 998) {
+		t.Fatal("wrong gid must be rejected")
+	}
+	if !isPeerAuthorized(1000, 998, 998) {
+		t.Fatal("matching velavpn gid must be allowed")
+	}
+	if !hasIPv6DefaultRoute([]string{"0.0.0.0/0", "::/0"}) {
+		t.Fatal("expected ::/0 to enable IPv6 default route")
+	}
+	if hasIPv6DefaultRoute([]string{"0.0.0.0/0"}) {
+		t.Fatal("IPv4-only allowedIPs should not enable IPv6 default route")
+	}
+}

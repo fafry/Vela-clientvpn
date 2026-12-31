@@ -599,6 +599,7 @@ func (e *VelaEngine) StartAmneziaWG(
 	e.uplink.Store(0)
 	e.downlink.Store(0)
 	e.awgStatsAtNano.Store(0)
+	e.awgStatsGen.Add(1)
 	e.running = true
 	e.mu.Unlock()
 
@@ -617,6 +618,7 @@ func (e *VelaEngine) refreshAwgStatsLockedOrCached() {
 	e.mu.Lock()
 	dev := e.awgDevice
 	isAwg := e.awgMode && e.running
+	gen := e.awgStatsGen.Load()
 	e.mu.Unlock()
 	if !isAwg || dev == nil {
 		return
@@ -629,6 +631,9 @@ func (e *VelaEngine) refreshAwgStatsLockedOrCached() {
 		return
 	}
 	tx, rx, _ := parseAwgIpcStats(ipcText)
+	if e.awgStatsGen.Load() != gen {
+		return
+	}
 	e.uplink.Store(tx)
 	e.downlink.Store(rx)
 }

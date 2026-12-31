@@ -56,6 +56,7 @@ type VelaEngine struct {
 	awgBind        awgconn.Bind
 	awgMode        bool
 	awgStatsAtNano atomic.Int64
+	awgStatsGen    atomic.Uint64
 	cancel         context.CancelFunc
 	running        bool
 

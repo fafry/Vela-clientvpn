@@ -915,6 +915,22 @@ pub fn build_singbox_config(
     spec: &ProxyOutboundSpec,
     options: &SingBoxBuildOptionsDto,
 ) -> Result<String, String> {
+    let has_user = options
+        .local_proxy_username
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty());
+    let has_pass = options
+        .local_proxy_password
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty());
+    if has_user != has_pass {
+        return Err(
+            "Invalid local proxy credentials: both username and password must be provided together"
+                .to_string(),
+        );
+    }
     if spec.protocol == ProxyProtocol::RawSingbox {
         if let Some(raw) = &spec.raw_full_config_json {
             if !raw.trim().is_empty() {

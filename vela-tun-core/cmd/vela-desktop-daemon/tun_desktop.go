@@ -119,6 +119,43 @@ func extractXrayServerHosts(configJSON string) []string {
 	return out
 }
 
+func resolveAllIPAddrs(ctx context.Context, hosts []string) []netip.Addr {
+	seen := make(map[netip.Addr]struct{})
+	var addrs []netip.Addr
+	for _, h := range hosts {
+		if ip, err := netip.ParseAddr(h); err == nil {
+			ip = ip.Unmap()
+			if !ip.IsLoopback() && !ip.IsUnspecified() {
+				if _, ok := seen[ip]; !ok {
+					seen[ip] = struct{}{}
+					addrs = append(addrs, ip)
+				}
+			}
+			continue
+		}
+		rCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		ips, err := net.DefaultResolver.LookupIPAddr(rCtx, h)
+		cancel()
+		if err != nil {
+			continue
+		}
+		for _, ip := range ips {
+			addr, ok := netip.AddrFromSlice(ip.IP)
+			if !ok {
+				continue
+			}
+			addr = addr.Unmap()
+			if !addr.IsLoopback() && !addr.IsUnspecified() {
+				if _, exists := seen[addr]; !exists {
+					seen[addr] = struct{}{}
+					addrs = append(addrs, addr)
+				}
+			}
+		}
+	}
+	return addrs
+}
+
 func resolveIPv4Addrs(ctx context.Context, hosts []string) []netip.Addr {
 	seen := make(map[netip.Addr]struct{})
 	var addrs []netip.Addr
@@ -203,7 +240,7 @@ func startXrayTun(configJSON string, meta desktopMetadata, emitter *jsonEmitter)
 	}
 
 	if meta.SplitTunnelEnabled && len(meta.SplitTunnelApps) > 0 {
-		emitter.log("info", fmt.Sprintf("split tunneling configured (%s, %d apps)", meta.SplitTunnelMode, len(meta.SplitTunnelApps)))
+		emitter.log("warning", fmt.Sprintf("split tunneling per-app filtering is not yet enforced in Desktop TUN mode (configured: %s, %d apps; use domain/IP routing profiles)", meta.SplitTunnelMode, len(meta.SplitTunnelApps)))
 	}
 
 	inst, err := core.StartInstance("json", []byte(configJSON))

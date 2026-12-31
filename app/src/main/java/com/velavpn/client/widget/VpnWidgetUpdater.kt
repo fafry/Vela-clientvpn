@@ -127,7 +127,7 @@ object VpnWidgetUpdater {
                 )
                 setOnClickPendingIntent(R.id.widget_left_area, openAppPending)
 
-                val toggleIntent = Intent(appCtx, VpnWidgetProvider::class.java).apply {
+                val toggleIntent = Intent(appCtx, VpnWidgetActionReceiver::class.java).apply {
                     action = VpnWidgetProvider.ACTION_TOGGLE_VPN
                 }
                 val togglePending = PendingIntent.getBroadcast(

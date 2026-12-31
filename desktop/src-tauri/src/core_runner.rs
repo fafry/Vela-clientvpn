@@ -202,10 +202,11 @@ pub struct CoreRunner {
 
 impl CoreRunner {
     pub fn new(storage: Storage, system_proxy: Arc<SystemProxyManager>) -> Self {
+        let ks = Arc::new(KillSwitchManager::new(storage.app_data_dir().to_path_buf()));
         Self {
             storage,
             system_proxy,
-            kill_switch: Arc::new(KillSwitchManager::default()),
+            kill_switch: ks,
             process: tokio::sync::Mutex::new(None),
             snapshot: Arc::new(Mutex::new(VpnSnapshot::default())),
             stats: Arc::new(Mutex::new(StatsState::default())),

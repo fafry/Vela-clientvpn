@@ -145,6 +145,10 @@
             android:exported="false" />
 
         <receiver
+            android:name=".widget.VpnWidgetActionReceiver"
+            android:exported="false" />
+
+        <receiver
             android:name=".widget.VpnWidgetProvider"
             android:exported="true">
             <intent-filter>

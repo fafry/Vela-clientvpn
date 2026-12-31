@@ -201,6 +201,16 @@ func (c *serviceController) stopActiveUnlocked() {
 	}
 }
 
+func isPeerAuthorized(uid, gid uint32, allowedGid int) bool {
+	if uid == 0 {
+		return true
+	}
+	if allowedGid >= 0 && gid == uint32(allowedGid) {
+		return true
+	}
+	return false
+}
+
 func serveIPCConnection(rw io.ReadWriter, ctrl *serviceController) {
 	reader := bufio.NewReaderSize(io.LimitReader(rw, maxIPCConfigSize+4096), 64*1024)
 	line, err := reader.ReadBytes('\n')

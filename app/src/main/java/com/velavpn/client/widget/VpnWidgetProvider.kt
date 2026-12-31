@@ -55,29 +55,10 @@ class VpnWidgetProvider : AppWidgetProvider() {
         VpnWidgetUpdater.updateAllAsync(context)
     }
 
-    override fun onReceive(context: Context, intent: Intent) {
-        super.onReceive(context, intent)
-        if (intent.action == ACTION_TOGGLE_VPN) {
-            val pendingResult = goAsync()
-            val appCtx = context.applicationContext
-            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-                try {
-                    handleToggleVpn(appCtx)
-                } catch (t: Throwable) {
-                    VpnRuntimeState.appendLog(
-                        "Widget toggle error: ${t::class.java.simpleName}: ${t.message}",
-                        LogSource.APP,
-                    )
-                    runCatching { launchTrampoline(appCtx) }
-                } finally {
-                    VpnWidgetUpdater.updateAll(appCtx)
-                    pendingResult.finish()
-                }
-            }
-        }
-    }
+    companion object {
+        const val ACTION_TOGGLE_VPN = "com.velavpn.client.widget.ACTION_TOGGLE_VPN"
 
-    private suspend fun handleToggleVpn(context: Context) {
+        internal suspend fun handleToggleVpn(context: Context) {
         if (VpnRuntimeState.status.value == VpnStatus.DISCONNECTED) {
             VpnIpcBridge.hydrateFromPersistedState(context)
             VpnIpcBridge.requestStateSync(context)
@@ -170,14 +151,11 @@ class VpnWidgetProvider : AppWidgetProvider() {
         }
     }
 
-    private fun launchTrampoline(context: Context) {
-        val intent = Intent(context, WidgetVpnTrampolineActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION
+        internal fun launchTrampoline(context: Context) {
+            val intent = Intent(context, WidgetVpnTrampolineActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION
+            }
+            runCatching { context.startActivity(intent) }
         }
-        runCatching { context.startActivity(intent) }
-    }
-
-    companion object {
-        const val ACTION_TOGGLE_VPN = "com.velavpn.client.widget.ACTION_TOGGLE_VPN"
     }
 }
