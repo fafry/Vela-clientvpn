@@ -155,6 +155,12 @@ class AppPrefsStore @Inject constructor(
     @Volatile
     private var prefs: SharedPreferences = createPrefsSafely(appContext)
 
+    // Isolate high-frequency monthly traffic writes from :vpn into a dedicated file
+    // so they never clobber EncryptedSharedPreferences edited by the UI process.
+    private val trafficPrefs: SharedPreferences by lazy {
+        appContext.getSharedPreferences(TRAFFIC_PREFS_FILE_NAME, Context.MODE_PRIVATE)
+    }
+
     private fun createEncryptedPrefs(context: Context): SharedPreferences {
         val masterKey = MasterKey.Builder(context)
             .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
@@ -470,16 +476,26 @@ class AppPrefsStore @Inject constructor(
         set(value) = prefs.edit().putBoolean(KEY_STALL_DETECTION_ENABLED, value).apply()
 
     var monthlyTrafficMonth: String
-        get() = prefs.getString(KEY_MONTHLY_TRAFFIC_MONTH, "") ?: ""
-        set(value) = prefs.edit().putString(KEY_MONTHLY_TRAFFIC_MONTH, value).apply()
+        get() = trafficPrefs.getString(KEY_MONTHLY_TRAFFIC_MONTH, null)
+            ?: prefs.getString(KEY_MONTHLY_TRAFFIC_MONTH, "")
+            ?: ""
+        set(value) = trafficPrefs.edit().putString(KEY_MONTHLY_TRAFFIC_MONTH, value).apply()
 
     var monthlyUplinkBytes: Long
-        get() = prefs.getLong(KEY_MONTHLY_UPLINK_BYTES, 0L).coerceAtLeast(0L)
-        set(value) = prefs.edit().putLong(KEY_MONTHLY_UPLINK_BYTES, value.coerceAtLeast(0L)).apply()
+        get() = (if (trafficPrefs.contains(KEY_MONTHLY_UPLINK_BYTES)) {
+            trafficPrefs.getLong(KEY_MONTHLY_UPLINK_BYTES, 0L)
+        } else {
+            prefs.getLong(KEY_MONTHLY_UPLINK_BYTES, 0L)
+        }).coerceAtLeast(0L)
+        set(value) = trafficPrefs.edit().putLong(KEY_MONTHLY_UPLINK_BYTES, value.coerceAtLeast(0L)).apply()
 
     var monthlyDownlinkBytes: Long
-        get() = prefs.getLong(KEY_MONTHLY_DOWNLINK_BYTES, 0L).coerceAtLeast(0L)
-        set(value) = prefs.edit().putLong(KEY_MONTHLY_DOWNLINK_BYTES, value.coerceAtLeast(0L)).apply()
+        get() = (if (trafficPrefs.contains(KEY_MONTHLY_DOWNLINK_BYTES)) {
+            trafficPrefs.getLong(KEY_MONTHLY_DOWNLINK_BYTES, 0L)
+        } else {
+            prefs.getLong(KEY_MONTHLY_DOWNLINK_BYTES, 0L)
+        }).coerceAtLeast(0L)
+        set(value) = trafficPrefs.edit().putLong(KEY_MONTHLY_DOWNLINK_BYTES, value.coerceAtLeast(0L)).apply()
 
     @Synchronized
     fun recordMonthlyTraffic(
@@ -494,7 +510,7 @@ class AppPrefsStore @Inject constructor(
         val baseDown = if (storedMonth == currentMonth) monthlyDownlinkBytes else 0L
         val nextUp = baseUp + safeUp
         val nextDown = baseDown + safeDown
-        prefs.edit()
+        trafficPrefs.edit()
             .putString(KEY_MONTHLY_TRAFFIC_MONTH, currentMonth)
             .putLong(KEY_MONTHLY_UPLINK_BYTES, nextUp)
             .putLong(KEY_MONTHLY_DOWNLINK_BYTES, nextDown)
@@ -512,7 +528,7 @@ class AppPrefsStore @Inject constructor(
 
     @Synchronized
     fun resetMonthlyTraffic(currentMonth: String = currentYearMonth()) {
-        prefs.edit()
+        trafficPrefs.edit()
             .putString(KEY_MONTHLY_TRAFFIC_MONTH, currentMonth)
             .putLong(KEY_MONTHLY_UPLINK_BYTES, 0L)
             .putLong(KEY_MONTHLY_DOWNLINK_BYTES, 0L)
@@ -659,6 +675,7 @@ class AppPrefsStore @Inject constructor(
 
     companion object {
         private const val PREFS_FILE_NAME = "vela_vpn_secure_prefs"
+        private const val TRAFFIC_PREFS_FILE_NAME = "vela_vpn_traffic_stats"
         const val KEY_HWID = "device_hwid_sha256"
         const val KEY_USER_AGENT = "sub_user_agent"
         const val DEFAULT_USER_AGENT = "Vela/1.0 (Android)"

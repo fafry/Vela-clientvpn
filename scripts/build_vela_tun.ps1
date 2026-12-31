@@ -160,8 +160,16 @@ try {
     }
 
     $jniOutRoot = Join-Path $buildWork "jni"
+    $prevCgoCflags = $env:CGO_CFLAGS
     Push-Location $srcRoot
     try {
+        # Strip host absolute paths from generated CGO C shims (complementing go build -trimpath)
+        $bwPosix = $buildWork.Replace('\', '/')
+        $gmPosix = $GoModDir.Replace('\', '/')
+        if (-not $bwPosix.Contains(' ') -and -not $gmPosix.Contains(' ')) {
+            $prefixFlags = "-ffile-prefix-map=$bwPosix=. -ffile-prefix-map=$gmPosix=."
+            $env:CGO_CFLAGS = if ([string]::IsNullOrEmpty($prevCgoCflags)) { $prefixFlags } else { "$prevCgoCflags $prefixFlags" }
+        }
         foreach ($t in $targets) {
             if (-not (Test-Path $t.Cc)) {
                 throw "NDK C compiler not found: $($t.Cc)"
@@ -183,6 +191,11 @@ try {
         }
     } finally {
         Pop-Location
+        if ($null -eq $prevCgoCflags) {
+            Remove-Item Env:\CGO_CFLAGS -ErrorAction SilentlyContinue
+        } else {
+            $env:CGO_CFLAGS = $prevCgoCflags
+        }
         Remove-Item Env:\GOOS -ErrorAction SilentlyContinue
         Remove-Item Env:\GOARCH -ErrorAction SilentlyContinue
         Remove-Item Env:\CGO_ENABLED -ErrorAction SilentlyContinue

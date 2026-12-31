@@ -1,6 +1,6 @@
 [package]
 name = "vela-desktop"
-version = "1.5.2"
+version = "1.5.3"
 description = "Vela Desktop VPN client (Tauri v2, Emerald OLED)"
 authors = ["fafry"]
 edition = "2021"

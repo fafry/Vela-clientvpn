@@ -300,6 +300,7 @@ pub struct XrayBuildOptionsDto {
     pub custom_dns_url: String,
     pub block_quic_enabled: bool,
     pub apply_routing_to_raw_json: bool,
+    pub clash_api_secret: Option<String>,
 }
 
 impl Default for XrayBuildOptionsDto {
@@ -332,6 +333,7 @@ impl Default for XrayBuildOptionsDto {
             custom_dns_url: String::new(),
             block_quic_enabled: false,
             apply_routing_to_raw_json: false,
+            clash_api_secret: None,
         }
     }
 }
@@ -363,6 +365,7 @@ pub struct SingBoxBuildOptionsDto {
     pub custom_dns_url: String,
     pub block_quic_enabled: bool,
     pub apply_routing_to_raw_json: bool,
+    pub clash_api_secret: Option<String>,
 }
 
 impl Default for SingBoxBuildOptionsDto {
@@ -391,6 +394,7 @@ impl Default for SingBoxBuildOptionsDto {
             custom_dns_url: String::new(),
             block_quic_enabled: false,
             apply_routing_to_raw_json: false,
+            clash_api_secret: None,
         }
     }
 }

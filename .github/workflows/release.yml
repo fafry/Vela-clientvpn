@@ -156,6 +156,12 @@ jobs:
           export CC_armv7_linux_androideabi="$ARMV7_CLANG"
           export AR_armv7_linux_androideabi="$LLVM_AR"
 
+          # Strip host absolute paths from libvela_core.so for reproducible builds
+          REPO_ROOT="$(cd .. && pwd)"
+          CARGO_HOME_DIR="${CARGO_HOME:-$HOME/.cargo}"
+          RUSTUP_HOME_DIR="${RUSTUP_HOME:-$HOME/.rustup}"
+          export RUSTFLAGS="${RUSTFLAGS:+${RUSTFLAGS} }--remap-path-prefix=${REPO_ROOT}=. --remap-path-prefix=${CARGO_HOME_DIR}=/cargo --remap-path-prefix=${RUSTUP_HOME_DIR}=/rustup"
+
           cargo build --release --locked --target aarch64-linux-android
           cargo build --release --locked --target armv7-linux-androideabi
 
@@ -364,6 +370,8 @@ jobs:
           mkdir -p "$JNI_OUT/arm64-v8a" "$JNI_OUT/armeabi-v7a"
           (
             cd "$BUILD_WORK/src"
+            # Strip host absolute paths from both Go code (-trimpath) and generated CGO C shims
+            export CGO_CFLAGS="${CGO_CFLAGS:+${CGO_CFLAGS} }-ffile-prefix-map=${BUILD_WORK}=. -ffile-prefix-map=${GOMOD_DIR}=."
             GOOS=android GOARCH=arm64 CGO_ENABLED=1 CC="$LLVM_BIN/aarch64-linux-android24-clang" \
               go build -tags with_gvisor -trimpath "-ldflags=-s -w -buildid= -checklinkname=0" \
               -buildmode=c-shared -o "$JNI_OUT/arm64-v8a/libvelatunjni.so" ./gobind

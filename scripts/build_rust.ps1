@@ -78,18 +78,39 @@ if (-not (Test-Path $jniLibsDir)) {
 }
 
 Push-Location $rustDir
+$prevEncodedRustflags = $env:CARGO_ENCODED_RUSTFLAGS
 try {
+    # Strip host absolute paths from libvela_core.so for reproducible builds
+    $cargoHomeDir = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+    $rustupHomeDir = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
+    $remapFlags = @(
+        "--remap-path-prefix=$repoRoot=.",
+        "--remap-path-prefix=$cargoHomeDir=/cargo",
+        "--remap-path-prefix=$rustupHomeDir=/rustup"
+    )
+    $sep = [char]0x1f
+    $env:CARGO_ENCODED_RUSTFLAGS = if ([string]::IsNullOrEmpty($prevEncodedRustflags)) {
+        $remapFlags -join $sep
+    } else {
+        "$prevEncodedRustflags$sep$($remapFlags -join $sep)"
+    }
+
     $ndkArgs = @()
     foreach ($abi in $Abis) {
         $ndkArgs += "-t"
         $ndkArgs += $abi
     }
     Write-Host "[build_rust] Building release libvela_core.so for: $($Abis -join ', ')..." -ForegroundColor Cyan
-    & cargo ndk @ndkArgs -P 26 -o $jniLibsDir build --release
+    & cargo ndk @ndkArgs -P 26 -o $jniLibsDir build --release --locked
     if ($LASTEXITCODE -ne 0) {
         throw "cargo ndk build failed with exit code $LASTEXITCODE"
     }
 } finally {
+    if ($null -eq $prevEncodedRustflags) {
+        Remove-Item Env:\CARGO_ENCODED_RUSTFLAGS -ErrorAction SilentlyContinue
+    } else {
+        $env:CARGO_ENCODED_RUSTFLAGS = $prevEncodedRustflags
+    }
     Pop-Location
 }
 

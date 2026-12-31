@@ -104,7 +104,16 @@ fn dns_strategy(ip_type: &str) -> &'static str {
     }
 }
 
-fn inject_clash_api_into_experimental(root: &mut Map<String, Value>) {
+fn build_clash_api_json(secret: Option<&str>) -> Value {
+    let mut obj = Map::new();
+    obj.insert("external_controller".to_string(), json!("127.0.0.1:9090"));
+    if let Some(s) = secret.map(str::trim).filter(|s| !s.is_empty()) {
+        obj.insert("secret".to_string(), json!(s));
+    }
+    Value::Object(obj)
+}
+
+fn inject_clash_api_into_experimental(root: &mut Map<String, Value>, secret: Option<&str>) {
     let entry = root
         .entry("experimental".to_string())
         .or_insert_with(|| json!({}));
@@ -114,12 +123,7 @@ fn inject_clash_api_into_experimental(root: &mut Map<String, Value>) {
     let exp = entry.as_object_mut().unwrap();
     // Always replace clash_api with a clean loopback-only controller so untrusted
     // subscriptions cannot expose 0.0.0.0 or supply a known secret.
-    exp.insert(
-        "clash_api".to_string(),
-        json!({
-            "external_controller": "127.0.0.1:9090"
-        }),
-    );
+    exp.insert("clash_api".to_string(), build_clash_api_json(secret));
 }
 
 fn build_safe_inbounds(options: &SingBoxBuildOptionsDto) -> Vec<Value> {
@@ -945,7 +949,7 @@ pub fn build_singbox_config(
                     "inbounds".to_string(),
                     Value::Array(build_safe_inbounds(options)),
                 );
-                inject_clash_api_into_experimental(&mut root);
+                inject_clash_api_into_experimental(&mut root, options.clash_api_secret.as_deref());
                 if let Some(dns_obj) = root.get_mut("dns").and_then(Value::as_object_mut) {
                     dns_obj.remove("client_subnet");
                 }
@@ -1217,9 +1221,7 @@ pub fn build_singbox_config(
     root.insert(
         "experimental".to_string(),
         json!({
-            "clash_api": {
-                "external_controller": "127.0.0.1:9090"
-            }
+            "clash_api": build_clash_api_json(options.clash_api_secret.as_deref())
         }),
     );
 

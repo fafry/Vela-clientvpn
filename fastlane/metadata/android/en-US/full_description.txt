@@ -1,0 +1,23 @@
+Vela VPN is an open-source Android VPN client (Android 8.0+) with an Emerald OLED dark interface, a multi-core architecture, and zero trackers or Google Play Services.
+
+Supported protocols and cores:
+• VLESS (Reality, Vision, XHTTP/SplitHTTP, WebSocket, gRPC, HTTPUpgrade, TLS Fragment), VMess, Trojan, Shadowsocks, and raw Xray JSON via Xray-core (Vela TUN).
+• Hysteria 2 (Salamander obfs, bandwidth hints, port hopping, SHA-256 cert pinning) and raw sing-box JSON via sing-box (libbox).
+• WireGuard and native AmneziaWG (Jc/Jmin/Jmax/S1/S2/H1–H4) via amneziawg-go inside vela-tun-core, with .conf and URI/QR import and export.
+• Rust native core (libvela_core.so) for subscription parsing, normalization, and config generation.
+
+Privacy, reliability, and routing:
+• Always-On VPN and Lockdown support, plus a soft blackhole Kill Switch to prevent leaks during reconnects or node switches.
+• Split Tunneling 2.0 with per-app bypass/include modes and ready-made bypass packs.
+• Routing profiles (geoip/geosite and .srs rule-sets), custom domain/IP rules, and proxy chaining (dialerProxy / detour).
+• Built-in diagnostics with automatic key/URI sanitization, latency probing, auto-failover, and real exit IP checks.
+• Encrypted JSON backups (AES-256-GCM + PBKDF2-HMAC-SHA256) and EncryptedSharedPreferences for sensitive keys.
+• Local proxy ports disabled by default; ephemeral loopback credentials per session when enabled internally.
+• Optional HWID privacy toggle (global and per subscription).
+• Quick Settings tile (tap to toggle, long-press to open main screen) and 2x1 home screen widget.
+• Zero telemetry, zero ads, no analytics, no Firebase, no Google Play Services.
+
+Source code and security policy:
+https://github.com/fafry/Vela-clientvpn
+
+Note: Vela VPN is a client application only. It does not provide VPN servers or subscriptions; you bring your own server or subscription URL.

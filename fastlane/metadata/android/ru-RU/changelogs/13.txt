@@ -1,0 +1,4 @@
+• Добавлены метаданные fastlane (en-US/ru-RU), лицензия GPL-3.0 и меры воспроизводимости сборки (dependenciesInfo=false, vcsInfo=false, --remap-path-prefix, -ffile-prefix-map).
+• Вынесена запись помесячного трафика в отдельный SharedPreferences-файл без конфликтов с EncryptedSharedPreferences.
+• Добавлена поддержка clash_api_secret в rust-core (sing-box).
+• Включены все исправления v1.5.1–v1.5.2 для Android, Desktop и нативных ядер.

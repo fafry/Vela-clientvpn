@@ -1,0 +1,23 @@
+Vela VPN — открытый VPN-клиент для Android (8.0+) в тёмной теме «Изумрудная OLED» без трекеров, рекламы и сервисов Google Play (GMS).
+
+Протоколы и ядра:
+• VLESS (Reality, Vision, XHTTP/SplitHTTP, WebSocket, gRPC, HTTPUpgrade, TLS Fragment), VMess, Trojan, Shadowsocks и raw Xray JSON через Xray-core (Vela TUN).
+• Hysteria 2 (Salamander obfs, bandwidth, port hopping, пиннинг SHA-256) и raw sing-box JSON через sing-box (libbox).
+• WireGuard и нативный AmneziaWG (Jc/Jmin/Jmax/S1/S2/H1–H4) через amneziawg-go внутри vela-tun-core с импортом/экспортом .conf, URI и QR.
+• Нативное Rust-ядро (libvela_core.so) для парсинга подписок, нормализации и сборки конфигов.
+
+Приватность, надёжность и маршрутизация:
+• Поддержка Always-On VPN и Lockdown, мягкий Kill Switch (blackhole TUN) для защиты от утечек при обрывах и переключении узлов.
+• Split Tunneling 2.0 с выбором приложений и готовыми наборами обхода.
+• Профили маршрутизации (geoip/geosite и .srs), свои правила по доменам/IP и цепочки прокси (dialerProxy / detour).
+• Встроенная диагностика с автоматическим скрытием ключей и URI, замер задержки, auto-failover и проверка реального IP.
+• Шифрованные резервные копии (AES-256-GCM + PBKDF2-HMAC-SHA256) и EncryptedSharedPreferences для чувствительных ключей.
+• Фиксированные локальные порты отключены по умолчанию; используются одноразовые loopback-учётные данные на сессию.
+• Гибкая настройка отправки HWID (глобально и для каждой подписки).
+• Плитка в шторке (тап — переключение, долгое нажатие — главный экран) и виджет 2x1.
+• Без аналитики, рекламы, Firebase и Google Play Services.
+
+Исходный код и политика безопасности:
+https://github.com/fafry/Vela-clientvpn
+
+Примечание: Vela VPN — это только клиент. Приложение не предоставляет серверы и подписки: используйте собственный сервер или URL подписки.

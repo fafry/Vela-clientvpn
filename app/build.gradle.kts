@@ -19,8 +19,8 @@ android {
         applicationId = "com.velavpn.client"
         minSdk = 26
         targetSdk = 35
-        versionCode = 12
-        versionName = "1.5.2"
+        versionCode = 13
+        versionName = "1.5.3"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -53,6 +53,9 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            vcsInfo {
+                include = false
+            }
             val releaseSigning = signingConfigs.findByName("release")
             val isReleaseBuildRequested = gradle.startParameter.taskNames.any {
                 it.contains("Release", ignoreCase = true)
@@ -98,11 +101,25 @@ android {
         }
     }
 
+    dependenciesInfo {
+        includeInApk = false
+        includeInBundle = false
+    }
+
+    val isUniversalTestBuild = providers.gradleProperty("velaUniversalDebugApk")
+        .map { it.toBoolean() }
+        .orElse(false)
+        .get()
     val enableAbiSplitsProp = providers.gradleProperty("enableAbiSplits").orNull?.toBooleanStrictOrNull()
     val isBundleOrBaselineTask = gradle.startParameter.taskNames.any {
         it.contains("bundle", ignoreCase = true) || it.contains("baselineProfile", ignoreCase = true)
     }
-    if (enableAbiSplitsProp ?: !isBundleOrBaselineTask) {
+    val isReleaseTaskRequested = gradle.startParameter.taskNames.any {
+        it.contains("Release", ignoreCase = true)
+    }
+    val shouldEnableAbiSplits = enableAbiSplitsProp
+        ?: (!isBundleOrBaselineTask && !(isUniversalTestBuild && !isReleaseTaskRequested))
+    if (shouldEnableAbiSplits) {
         splits {
             abi {
                 isEnable = true
@@ -172,6 +189,11 @@ dependencies {
     testImplementation(libs.okhttp.mockwebserver)
 
     androidTestImplementation(libs.androidx.junit)
+    androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(libs.androidx.test.core.ktx)
     androidTestImplementation(libs.androidx.espresso.core)
+    androidTestImplementation(platform(libs.androidx.compose.bom))
+    androidTestImplementation(libs.androidx.ui.test.junit4)
     debugImplementation(libs.androidx.ui.tooling)
+    debugImplementation(libs.androidx.ui.test.manifest)
 }

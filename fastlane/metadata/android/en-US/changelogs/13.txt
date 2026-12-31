@@ -1,0 +1,4 @@
+• Added fastlane metadata (en-US/ru-RU), GPL-3.0 LICENSE, and reproducible build hardening (dependenciesInfo=false, vcsInfo=false, --remap-path-prefix, -ffile-prefix-map).
+• Isolated monthly traffic counters into dedicated prefs to avoid multi-process EncryptedSharedPreferences clobbering.
+• Added optional clash_api_secret support in rust-core sing-box generator.
+• Fixed Kill Switch, Linux IPC group auth, AWG IPv6, widget security, and Desktop UI stability from v1.5.1–v1.5.2.
