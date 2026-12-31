@@ -432,6 +432,12 @@ pub fn decode_profile(raw_input: &str) -> Result<RoutingProfile, String> {
         let data_param = extract_query_param(trimmed, "data")
             .ok_or_else(|| "Отсутствует параметр data в vela://routing".to_string())?;
         let clean_b64 = data_param.trim_end_matches('=');
+        let max_b64_len = (MAX_COMPRESSED_BYTES * 4).div_ceil(3) + 4;
+        if clean_b64.len() > max_b64_len {
+            return Err(format!(
+                "Сжатый профиль превышает лимит ({MAX_COMPRESSED_BYTES} байт)"
+            ));
+        }
         let compressed = URL_SAFE_NO_PAD
             .decode(clean_b64)
             .map_err(|_| "Некорректный Base64URL в ссылке профиля".to_string())?;

@@ -147,9 +147,18 @@ fn build_exit_outbound(
     if let Some(map) = outbound.as_object_mut() {
         map.insert("tag".to_string(), Value::String(EXIT_TAG.to_string()));
     }
-    if exit_spec.protocol != ProxyProtocol::Wireguard {
-        set_dialer_proxy(&mut outbound, ENTRY_TAG);
+    let built_proto = outbound
+        .get("protocol")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if built_proto == "wireguard" || exit_spec.protocol == ProxyProtocol::Wireguard {
+        return Err(
+            "WireGuard cannot be used as an Xray chain exit hop (cannot route through entry-proxy)"
+                .to_string(),
+        );
     }
+    set_dialer_proxy(&mut outbound, ENTRY_TAG);
 
     Ok(outbound)
 }

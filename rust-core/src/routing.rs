@@ -118,10 +118,16 @@ fn is_cidr(raw: &str) -> bool {
         Some(p) => p.trim(),
         None => return false,
     };
-    if addr.parse::<std::net::IpAddr>().is_err() {
+    let Ok(ip) = addr.parse::<std::net::IpAddr>() else {
         return false;
+    };
+    let Ok(bits) = prefix.parse::<u32>() else {
+        return false;
+    };
+    match ip {
+        std::net::IpAddr::V4(_) => bits <= 32,
+        std::net::IpAddr::V6(_) => bits <= 128,
     }
-    prefix.parse::<u32>().is_ok()
 }
 
 fn is_ip(raw: &str) -> bool {

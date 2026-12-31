@@ -526,28 +526,41 @@ impl CoreRunner {
                             }
                         }
 
-                        // Poll IPC stats once per second while active.
+                        // Poll IPC stats once per second while active (off the async runtime workers).
                         let stats_arc = Arc::clone(&self.stats);
+                        let snapshot_arc = Arc::clone(&self.snapshot);
+                        let logs_arc = Arc::clone(&self.logs);
                         let run_gen = Arc::clone(&self.run_generation);
+                        let using_ipc_arc = Arc::clone(&self.using_service_ipc);
+                        let ks_arc = Arc::clone(&self.kill_switch);
                         let app_opt = app.cloned();
                         tokio::spawn(async move {
                             let mut ticker =
                                 tokio::time::interval(std::time::Duration::from_secs(1));
+                            let mut consecutive_failures = 0u8;
                             loop {
                                 ticker.tick().await;
                                 if *run_gen.lock().unwrap_or_else(|e| e.into_inner()) != generation
                                 {
                                     break;
                                 }
-                                let resp = service_client::send_ipc(&IpcRequest {
-                                    id: "stats",
-                                    method: "stats",
-                                    mode: None,
-                                    protocol: None,
-                                    config: None,
-                                });
-                                if let Ok(r) = resp {
-                                    if r.ok {
+                                let resp = tokio::task::spawn_blocking(|| {
+                                    service_client::send_ipc(&IpcRequest {
+                                        id: "stats",
+                                        method: "stats",
+                                        mode: None,
+                                        protocol: None,
+                                        config: None,
+                                    })
+                                })
+                                .await;
+                                if *run_gen.lock().unwrap_or_else(|e| e.into_inner()) != generation
+                                {
+                                    break;
+                                }
+                                match resp {
+                                    Ok(Ok(r)) if r.ok && r.running != Some(false) => {
+                                        consecutive_failures = 0;
                                         let dto = stats_arc
                                             .lock()
                                             .unwrap_or_else(|e| e.into_inner())
@@ -559,6 +572,72 @@ impl CoreRunner {
                                             );
                                         if let Some(ref h) = app_opt {
                                             let _ = h.emit("vela://stats", &dto);
+                                        }
+                                    }
+                                    Ok(Ok(r)) if r.ok && r.running == Some(false) => {
+                                        *using_ipc_arc.lock().unwrap_or_else(|e| e.into_inner()) =
+                                            false;
+                                        let _ = ks_arc.disable();
+                                        let cloned = {
+                                            let mut s = snapshot_arc
+                                                .lock()
+                                                .unwrap_or_else(|e| e.into_inner());
+                                            s.state = VpnState::Disconnected;
+                                            s.connected_since_ms = None;
+                                            s.using_service_ipc = false;
+                                            s.kill_switch_applied = false;
+                                            s.clone()
+                                        };
+                                        let entry = logs_arc
+                                            .lock()
+                                            .unwrap_or_else(|e| e.into_inner())
+                                            .push(
+                                                "warning",
+                                                "service",
+                                                "TUN-сессия в службе была остановлена",
+                                                None,
+                                            );
+                                        if let Some(ref h) = app_opt {
+                                            let _ = h.emit("vela://log", &entry);
+                                            let _ = h.emit("vela://status", &cloned);
+                                        }
+                                        break;
+                                    }
+                                    _ => {
+                                        consecutive_failures = consecutive_failures.saturating_add(1);
+                                        if consecutive_failures >= 3 {
+                                            *using_ipc_arc
+                                                .lock()
+                                                .unwrap_or_else(|e| e.into_inner()) = false;
+                                            let _ = ks_arc.disable();
+                                            let cloned = {
+                                                let mut s = snapshot_arc
+                                                    .lock()
+                                                    .unwrap_or_else(|e| e.into_inner());
+                                                s.state = VpnState::Error;
+                                                s.connected_since_ms = None;
+                                                s.using_service_ipc = false;
+                                                s.kill_switch_applied = false;
+                                                s.last_error = Some(
+                                                    "Потеряна связь со службой VelaVpnService"
+                                                        .to_string(),
+                                                );
+                                                s.clone()
+                                            };
+                                            let entry = logs_arc
+                                                .lock()
+                                                .unwrap_or_else(|e| e.into_inner())
+                                                .push(
+                                                    "error",
+                                                    "service",
+                                                    "Потеряна связь со службой VelaVpnService",
+                                                    None,
+                                                );
+                                            if let Some(ref h) = app_opt {
+                                                let _ = h.emit("vela://log", &entry);
+                                                let _ = h.emit("vela://status", &cloned);
+                                            }
+                                            break;
                                         }
                                     }
                                 }
@@ -731,6 +810,7 @@ impl CoreRunner {
                                         snap.connected_since_ms = None;
                                         snap.system_proxy_applied = false;
                                         snap.kill_switch_applied = false;
+                                        snap.using_service_ipc = false;
                                         let _ = proxy_mgr.disable();
                                         let _ = ks_mgr.disable();
                                     }
@@ -740,6 +820,7 @@ impl CoreRunner {
                                         snap.last_error = msg.error.map(|e| redact_secrets(&e));
                                         snap.system_proxy_applied = false;
                                         snap.kill_switch_applied = false;
+                                        snap.using_service_ipc = false;
                                         let _ = proxy_mgr.disable();
                                         let _ = ks_mgr.disable();
                                     }
@@ -786,21 +867,49 @@ impl CoreRunner {
             });
         }
 
-        tokio::time::sleep(std::time::Duration::from_millis(450)).await;
-        {
-            let mut proc_guard = self.process.lock().await;
-            if let Some(proc) = proc_guard.as_mut() {
-                if let Ok(Some(exit_status)) = proc.child.try_wait() {
-                    let cfg_path = proc.config_path.clone();
-                    *proc_guard = None;
-                    let _ = std::fs::remove_file(cfg_path);
-                    let err_msg = self.snapshot().last_error.unwrap_or_else(|| {
-                        format!("Ядро завершилось сразу после старта ({exit_status})")
-                    });
-                    self.set_error(app, &err_msg);
-                    return Err(err_msg);
-                }
+        // Wait responsively for either daemon "running" state or early exit/error (up to 1.5s).
+        for _ in 0..30 {
+            let state_now = self.snapshot().state;
+            if state_now == VpnState::Connected {
+                break;
             }
+            if state_now == VpnState::Error {
+                let proc_opt = self.process.lock().await.take();
+                if let Some(mut proc) = proc_opt {
+                    let _ = proc.child.kill().await;
+                    let _ = proc.child.wait().await;
+                    let _ = std::fs::remove_file(&proc.config_path);
+                }
+                let err_msg = self
+                    .snapshot()
+                    .last_error
+                    .unwrap_or_else(|| "Ядро сообщило об ошибке при запуске".to_string());
+                self.set_error(app, &err_msg);
+                return Err(err_msg);
+            }
+            let exited = {
+                let mut proc_guard = self.process.lock().await;
+                if let Some(proc) = proc_guard.as_mut() {
+                    if let Ok(Some(exit_status)) = proc.child.try_wait() {
+                        let cfg_path = proc.config_path.clone();
+                        *proc_guard = None;
+                        let _ = std::fs::remove_file(cfg_path);
+                        Some(exit_status)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            };
+            if let Some(exit_status) = exited {
+                let err_msg = self.snapshot().last_error.unwrap_or_else(|| {
+                    format!("Ядро завершилось сразу после старта ({exit_status})")
+                });
+                self.set_error(app, &err_msg);
+                return Err(err_msg);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
 
         let mut proxy_applied = false;

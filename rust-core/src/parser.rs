@@ -1084,24 +1084,34 @@ fn parse_shadowsocks(
             if host.is_empty() {
                 return None;
             }
-            let creds: (String, String) = if user_info.contains(':') {
+            let (creds, from_b64): ((String, String), bool) = if user_info.contains(':') {
                 let mut it = user_info.splitn(2, ':');
                 (
-                    it.next().unwrap().to_string(),
-                    it.next().unwrap_or("").to_string(),
+                    (
+                        it.next().unwrap().to_string(),
+                        it.next().unwrap_or("").to_string(),
+                    ),
+                    false,
                 )
             } else {
                 let decoded = decode_base64_text(user_info)?;
                 let mut it = decoded.splitn(2, ':');
                 (
-                    it.next().unwrap().to_string(),
-                    it.next().unwrap_or("").to_string(),
+                    (
+                        it.next().unwrap().to_string(),
+                        it.next().unwrap_or("").to_string(),
+                    ),
+                    true,
                 )
             };
             if creds.1.is_empty() {
                 return None;
             }
-            let password = url_decode_java(&creds.1);
+            let password = if from_b64 {
+                creds.1
+            } else {
+                url_decode_java(&creds.1)
+            };
             let spec = ProxyOutboundSpec {
                 protocol: ProxyProtocol::Shadowsocks,
                 name: display_name(fragment, &format!("{}:{}", host, port)),

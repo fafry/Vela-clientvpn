@@ -80,6 +80,9 @@ class SubscriptionRepository @Inject constructor(
 
     suspend fun getAllRoutingRulesOnce(): List<RoutingRuleEntity> = routingRuleDao.getAllOnce()
 
+    suspend fun getSubscriptionsWithNodesOnce(): List<SubscriptionWithNodes> =
+        subscriptionDao.getSubscriptionsWithNodesOnce()
+
     fun observeProxyChains(): Flow<List<ProxyChainEntity>> = proxyChainDao.observeAll()
 
     suspend fun getAllProxyChainsOnce(): List<ProxyChainEntity> = proxyChainDao.getAllOnce()

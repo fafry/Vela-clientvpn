@@ -33,9 +33,19 @@ mod android_exports {
         if arg.is_null() {
             return String::new();
         }
-        env.get_string(arg)
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default()
+        if env.exception_check().unwrap_or(false) {
+            let _ = env.exception_clear();
+            return String::new();
+        }
+        match env.get_string(arg) {
+            Ok(s) => s.to_string_lossy().into_owned(),
+            Err(_) => {
+                if env.exception_check().unwrap_or(false) {
+                    let _ = env.exception_clear();
+                }
+                String::new()
+            }
+        }
     }
 
     /// Same as [`read_arg`] but yields `None` for null / blank input.
@@ -49,9 +59,17 @@ mod android_exports {
     }
 
     fn to_jstring(env: &mut JNIEnv, response: String) -> jstring {
+        if env.exception_check().unwrap_or(false) {
+            let _ = env.exception_clear();
+        }
         match env.new_string(response) {
             Ok(value) => value.into_raw(),
-            Err(_) => std::ptr::null_mut(),
+            Err(_) => {
+                if env.exception_check().unwrap_or(false) {
+                    let _ = env.exception_clear();
+                }
+                std::ptr::null_mut()
+            }
         }
     }
 

@@ -71,8 +71,15 @@ func configureAwgInterface(ifName string, addresses, dns []string, mtu int) erro
 	}
 
 	// Split default route (0.0.0.0/1 + 128.0.0.0/1) so original default stays intact for instant rollback.
-	_ = exec.Command("netsh", "interface", "ipv4", "add", "route", "0.0.0.0/1", ifName, "0.0.0.0", "metric=5", "store=active").Run()
-	_ = exec.Command("netsh", "interface", "ipv4", "add", "route", "128.0.0.0/1", ifName, "0.0.0.0", "metric=5", "store=active").Run()
+	if err := exec.Command("netsh", "interface", "ipv4", "add", "route", "0.0.0.0/1", ifName, "0.0.0.0", "metric=5", "store=active").Run(); err != nil {
+		_ = exec.Command("netsh", "interface", "ip", "set", "dns", "name="+ifName, "dhcp").Run()
+		return fmt.Errorf("add route 0.0.0.0/1: %w", err)
+	}
+	if err := exec.Command("netsh", "interface", "ipv4", "add", "route", "128.0.0.0/1", ifName, "0.0.0.0", "metric=5", "store=active").Run(); err != nil {
+		_ = exec.Command("netsh", "interface", "ipv4", "delete", "route", "0.0.0.0/1", ifName).Run()
+		_ = exec.Command("netsh", "interface", "ip", "set", "dns", "name="+ifName, "dhcp").Run()
+		return fmt.Errorf("add route 128.0.0.0/1: %w", err)
+	}
 	return nil
 }
 

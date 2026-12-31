@@ -22,6 +22,7 @@ use vela_core::parser::parse_subscription_body;
 pub struct AppState {
     pub storage: Storage,
     pub data: Mutex<PersistedState>,
+    pub save_lock: Mutex<()>,
     pub core: Arc<CoreRunner>,
     pub http: reqwest::Client,
 }
@@ -54,6 +55,7 @@ impl AppState {
     }
 
     pub fn save_current(&self) -> Result<(), String> {
+        let _save_guard = self.save_lock.lock().unwrap_or_else(|e| e.into_inner());
         let snapshot = self.data.lock().unwrap_or_else(|e| e.into_inner()).clone();
         self.storage.save(&snapshot)
     }
@@ -71,7 +73,7 @@ async fn fetch_subscription(
     client: &reqwest::Client,
     url: &str,
 ) -> Result<(String, HashMap<String, String>), String> {
-    let resp = client
+    let mut resp = client
         .get(url)
         .header(
             "User-Agent",
@@ -100,13 +102,21 @@ async fn fetch_subscription(
         }
     }
 
-    let body = resp
-        .text()
-        .await
-        .map_err(|e| format!("Ошибка чтения ответа подписки: {e}"))?;
-    if body.len() > 8 * 1024 * 1024 {
-        return Err("Ответ подписки превышает лимит 8 МБ".to_string());
+    const MAX_SUB_BYTES: usize = 8 * 1024 * 1024;
+    let mut raw = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|e| {
+        format!(
+            "Ошибка чтения ответа подписки: {}",
+            redact_secrets(&e.to_string())
+        )
+    })? {
+        if raw.len().saturating_add(chunk.len()) > MAX_SUB_BYTES {
+            return Err("Ответ подписки превышает лимит 8 МБ".to_string());
+        }
+        raw.extend_from_slice(&chunk);
     }
+    let body = String::from_utf8(raw)
+        .map_err(|_| "Ответ подписки содержит некорректный UTF-8".to_string())?;
     Ok((body, headers_map))
 }
 
@@ -508,6 +518,14 @@ pub async fn refresh_subscription(
         if !selected_valid {
             data.selected_server_id = data.servers.first().map(|s| s.id.clone());
         }
+        let chain_valid = data
+            .chain_exit_server_id
+            .as_ref()
+            .map(|id| data.servers.iter().any(|s| &s.id == id))
+            .unwrap_or(true);
+        if !chain_valid {
+            data.chain_exit_server_id = None;
+        }
     }
 
     state.save_current()?;
@@ -656,6 +674,7 @@ pub fn update_server_name(
             .find(|s| s.id == server_id)
             .ok_or_else(|| "Сервер не найден".to_string())?;
         srv.name = trimmed.to_string();
+        srv.spec.name = trimmed.to_string();
     }
     state.save_current()?;
     Ok(state.build_snapshot())
@@ -665,7 +684,22 @@ pub fn update_server_name(
 pub fn delete_server(state: State<'_, AppState>, server_id: String) -> Result<AppSnapshot, String> {
     {
         let mut data = state.data.lock().unwrap_or_else(|e| e.into_inner());
+        let removed_sub_id = data
+            .servers
+            .iter()
+            .find(|s| s.id == server_id)
+            .and_then(|s| s.subscription_id.clone());
         data.servers.retain(|s| s.id != server_id);
+        if let Some(sub_id) = removed_sub_id {
+            let new_count = data
+                .servers
+                .iter()
+                .filter(|s| s.subscription_id.as_deref() == Some(sub_id.as_str()))
+                .count();
+            if let Some(sub) = data.subscriptions.iter_mut().find(|s| s.id == sub_id) {
+                sub.server_count = new_count;
+            }
+        }
         if data.selected_server_id.as_deref() == Some(server_id.as_str()) {
             data.selected_server_id = data.servers.first().map(|s| s.id.clone());
         }
@@ -694,6 +728,14 @@ pub fn delete_subscription(
             .unwrap_or(false);
         if !selected_ok {
             data.selected_server_id = data.servers.first().map(|s| s.id.clone());
+        }
+        let chain_ok = data
+            .chain_exit_server_id
+            .as_ref()
+            .map(|id| data.servers.iter().any(|s| &s.id == id))
+            .unwrap_or(true);
+        if !chain_ok {
+            data.chain_exit_server_id = None;
         }
     }
     state.save_current()?;

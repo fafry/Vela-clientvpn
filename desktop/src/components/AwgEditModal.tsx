@@ -15,7 +15,7 @@ const numOrNull = (v: string): number | null => {
   const t = v.trim();
   if (!t) return null;
   const n = Number(t);
-  return Number.isFinite(n) ? n : null;
+  return Number.isInteger(n) ? n : null;
 };
 
 export const AwgEditModal: React.FC<AwgEditModalProps> = ({
@@ -36,6 +36,11 @@ export const AwgEditModal: React.FC<AwgEditModalProps> = ({
 
   useEffect(() => {
     let active = true;
+    setLoading(true);
+    setError(null);
+    setShowKeys(false);
+    setPrivInput("");
+    setPskInput("");
     onLoad(serverId)
       .then((p) => {
         if (active) {

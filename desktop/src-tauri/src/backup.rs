@@ -12,6 +12,7 @@ pub const ENCRYPTED_FORMAT: &str = "vela-encrypted-backup-v1";
 pub const ENCRYPTED_KDF: &str = "PBKDF2WithHmacSHA256";
 pub const DEFAULT_KDF_ITERATIONS: u32 = 150_000;
 pub const MIN_KDF_ITERATIONS: u32 = 100_000;
+pub const MAX_KDF_ITERATIONS: u32 = 2_000_000;
 const SALT_BYTES: usize = 16;
 const IV_BYTES: usize = 12;
 const MIN_SCHEMA_VERSION: u32 = 1;
@@ -211,10 +212,10 @@ pub fn decrypt_backup(raw_json: &str, password: &str) -> Result<String, String> 
     if env.kdf != ENCRYPTED_KDF {
         return Err(format!("Неподдерживаемый алгоритм KDF: {}", env.kdf));
     }
-    if env.iterations < MIN_KDF_ITERATIONS {
+    if !(MIN_KDF_ITERATIONS..=MAX_KDF_ITERATIONS).contains(&env.iterations) {
         return Err(format!(
-            "Небезопасное число итераций KDF: {}",
-            env.iterations
+            "Небезопасное число итераций KDF: {} (допустимо {}..={})",
+            env.iterations, MIN_KDF_ITERATIONS, MAX_KDF_ITERATIONS
         ));
     }
 
@@ -368,11 +369,12 @@ pub fn decode_backup_dto(raw_json: &str, password: Option<&str>) -> Result<VelaB
     if app_name != "Vela" {
         return Err("Некорректный файл: отсутствует appName=\"Vela\"".to_string());
     }
-    let schema_version = obj
+    let schema_version_u64 = obj
         .get("schemaVersion")
         .and_then(|v| v.as_u64())
-        .ok_or_else(|| "Некорректный файл: отсутствует schemaVersion".to_string())?
-        as u32;
+        .ok_or_else(|| "Некорректный файл: отсутствует schemaVersion".to_string())?;
+    let schema_version = u32::try_from(schema_version_u64)
+        .map_err(|_| format!("Неподдерживаемая версия schemaVersion: {schema_version_u64}"))?;
     if !(MIN_SCHEMA_VERSION..=MAX_SCHEMA_VERSION).contains(&schema_version) {
         return Err(format!(
             "Неподдерживаемая версия schemaVersion: {schema_version}"

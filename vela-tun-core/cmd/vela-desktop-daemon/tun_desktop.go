@@ -273,6 +273,15 @@ func startXrayTun(configJSON string, meta desktopMetadata, emitter *jsonEmitter)
 	return sess, nil
 }
 
+func (s *desktopTunSession) getInstance() *core.Instance {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopped {
+		return nil
+	}
+	return s.instance
+}
+
 func (s *desktopTunSession) Stats() (uint64, uint64) {
 	return s.rxBytes.Load(), s.txBytes.Load()
 }
@@ -379,7 +388,7 @@ func (h *desktopTunHandler) NewConnectionEx(ctx context.Context, conn net.Conn, 
 		}
 	}()
 
-	inst := h.sess.instance
+	inst := h.sess.getInstance()
 	if inst == nil {
 		finalErr = errors.New("xray not running")
 		return
@@ -413,7 +422,7 @@ func (h *desktopTunHandler) NewPacketConnectionEx(ctx context.Context, conn N.Pa
 		}
 	}()
 
-	inst := h.sess.instance
+	inst := h.sess.getInstance()
 	if inst == nil {
 		finalErr = errors.New("xray not running")
 		return

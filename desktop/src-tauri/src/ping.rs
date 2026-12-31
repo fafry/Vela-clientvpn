@@ -21,11 +21,24 @@ struct DelayProbeOutput {
     rtt_ms: i32,
 }
 
+struct TempFileGuard(std::path::PathBuf);
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 async fn tcp_fallback_ping(host: &str, port: i32, timeout_ms: u32) -> Option<i32> {
-    if host.trim().is_empty() || port <= 0 || port > 65535 {
+    let trimmed = host.trim().trim_start_matches('[').trim_end_matches(']');
+    if trimmed.is_empty() || port <= 0 || port > 65535 {
         return None;
     }
-    let addr = format!("{host}:{port}");
+    let addr = if trimmed.contains(':') {
+        format!("[{trimmed}]:{port}")
+    } else {
+        format!("{trimmed}:{port}")
+    };
     let start = Instant::now();
     let res = tokio::time::timeout(
         Duration::from_millis(timeout_ms as u64),
@@ -62,6 +75,7 @@ async fn probe_via_daemon(
     let runtime_dir = storage.runtime_dir().ok()?;
     let tmp_cfg = runtime_dir.join(format!("ping-{}.json", uuid::Uuid::new_v4()));
     write_private_file(&tmp_cfg, config_json.as_bytes()).ok()?;
+    let _guard = TempFileGuard(tmp_cfg.clone());
 
     let mut cmd = Command::new(daemon);
     if is_awg {
@@ -95,7 +109,6 @@ async fn probe_via_daemon(
         cmd.output(),
     )
     .await;
-    let _ = std::fs::remove_file(&tmp_cfg);
 
     let out = output.ok()?.ok()?;
     let text = String::from_utf8_lossy(&out.stdout);

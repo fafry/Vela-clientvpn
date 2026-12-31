@@ -37,11 +37,43 @@ impl Storage {
         Ok(dir)
     }
 
+    /// Removes leftover `ping-*.json` temp credential files from unclean exits.
+    pub fn cleanup_stale_ping_files(&self) {
+        let dir = self.app_data_dir.join("runtime");
+        let Ok(entries) = fs::read_dir(&dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_file() {
+                if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                    if name.starts_with("ping-") && name.ends_with(".json") {
+                        let _ = fs::remove_file(&path);
+                    }
+                }
+            }
+        }
+    }
+
     pub fn load(&self) -> PersistedState {
         let Ok(raw) = fs::read_to_string(&self.state_path) else {
             return PersistedState::default();
         };
-        serde_json::from_str(&raw).unwrap_or_default()
+        match serde_json::from_str(&raw) {
+            Ok(state) => state,
+            Err(_) => {
+                // Preserve corrupt state instead of silently losing all user data on next save.
+                let ts = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let backup_path = self
+                    .app_data_dir
+                    .join(format!("{STATE_FILE_NAME}.corrupt-{ts}.bak"));
+                let _ = fs::copy(&self.state_path, backup_path);
+                PersistedState::default()
+            }
+        }
     }
 
     /// Writes `state.json` atomically via temp file + rename so crashes never
@@ -54,23 +86,46 @@ impl Storage {
                 .join(format!("{}.{}.tmp", STATE_FILE_NAME, uuid::Uuid::new_v4()));
 
         {
-            let mut file = fs::File::create(&tmp_path)
-                .map_err(|e| format!("failed to create temp state file: {e}"))?;
+            let mut opts = fs::OpenOptions::new();
+            opts.write(true).create(true).truncate(true);
             #[cfg(unix)]
             {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
             }
+            let mut file = opts
+                .open(&tmp_path)
+                .map_err(|e| format!("failed to create temp state file: {e}"))?;
             file.write_all(&serialized)
                 .map_err(|e| format!("failed to write temp state file: {e}"))?;
             let _ = file.sync_all();
         }
 
         if let Err(err) = fs::rename(&tmp_path, &self.state_path) {
-            // On Windows rename over an existing file can fail in rare cases; replace cleanly.
-            if self.state_path.exists() {
-                let _ = fs::remove_file(&self.state_path);
-                if fs::rename(&tmp_path, &self.state_path).is_ok() {
+            #[cfg(windows)]
+            {
+                // Atomic replace on Windows without unlinking the target first.
+                use std::ffi::OsStr;
+                use std::os::windows::ffi::OsStrExt;
+                use windows_sys::Win32::Storage::FileSystem::{
+                    MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+                };
+                let src: Vec<u16> = OsStr::new(&tmp_path)
+                    .encode_wide()
+                    .chain(Some(0))
+                    .collect();
+                let dst: Vec<u16> = OsStr::new(&self.state_path)
+                    .encode_wide()
+                    .chain(Some(0))
+                    .collect();
+                let ok = unsafe {
+                    MoveFileExW(
+                        src.as_ptr(),
+                        dst.as_ptr(),
+                        MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+                    )
+                };
+                if ok != 0 {
                     return Ok(());
                 }
             }
@@ -83,13 +138,16 @@ impl Storage {
 }
 
 pub fn write_private_file(path: &Path, content: &[u8]) -> Result<(), String> {
-    let mut file =
-        fs::File::create(path).map_err(|e| format!("failed to create private file: {e}"))?;
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
     }
+    let mut file = opts
+        .open(path)
+        .map_err(|e| format!("failed to create private file: {e}"))?;
     file.write_all(content)
         .map_err(|e| format!("failed to write private file: {e}"))?;
     let _ = file.sync_all();

@@ -38,6 +38,7 @@ pub fn run() {
                 .app_data_dir()
                 .map_err(|e| format!("failed to resolve app_data_dir: {e}"))?;
             let storage = Storage::new(app_data_dir.clone())?;
+            storage.cleanup_stale_ping_files();
             let system_proxy = Arc::new(SystemProxyManager::new(app_data_dir));
 
             if let Ok(true) = system_proxy.recover_stale_backup() {
@@ -64,6 +65,7 @@ pub fn run() {
             app.manage(AppState {
                 storage,
                 data: Mutex::new(persisted),
+                save_lock: Mutex::new(()),
                 core,
                 http,
             });

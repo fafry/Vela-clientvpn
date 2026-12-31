@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -180,5 +182,91 @@ func TestEmitterOutputsValidJSONLine(t *testing.T) {
 	}
 	if parsed.Type != "log" || parsed.Level != "info" {
 		t.Fatalf("unexpected log event: %+v", parsed)
+	}
+}
+
+type fakeSession struct {
+	stopped atomic.Bool
+}
+
+func (f *fakeSession) Stats() (uint64, uint64) { return 0, 0 }
+func (f *fakeSession) Stop() error {
+	f.stopped.Store(true)
+	return nil
+}
+
+func TestServiceControllerSerializesConcurrentStarts(t *testing.T) {
+	var buf bytes.Buffer
+	ctrl := newServiceController("", 128, newEmitter(&buf))
+
+	var inFlight atomic.Int32
+	var maxInFlight atomic.Int32
+	var mu sync.Mutex
+	var created []*fakeSession
+
+	ctrl.starter = func(mode, protocol, configJSON, assetDir string, memLimitMB int, emitter *jsonEmitter) (activeSession, string, error) {
+		cur := inFlight.Add(1)
+		for {
+			prev := maxInFlight.Load()
+			if cur <= prev || maxInFlight.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		time.Sleep(25 * time.Millisecond)
+		sess := &fakeSession{}
+		mu.Lock()
+		created = append(created, sess)
+		mu.Unlock()
+		inFlight.Add(-1)
+		return sess, "test-ver", nil
+	}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			resp := ctrl.handleRequest(ipcRequest{ID: "s", Method: "start", Mode: "tun", Protocol: "xray", Config: `{}`})
+			if !resp.OK {
+				t.Errorf("start failed: %+v", resp)
+			}
+		}()
+	}
+	wg.Wait()
+
+	if maxInFlight.Load() != 1 {
+		t.Fatalf("expected serialized start (maxInFlight=1), got %d", maxInFlight.Load())
+	}
+	stoppedCount := 0
+	for _, s := range created {
+		if s.stopped.Load() {
+			stoppedCount++
+		}
+	}
+	if stoppedCount != len(created)-1 {
+		t.Fatalf("expected exactly %d old sessions stopped, got %d", len(created)-1, stoppedCount)
+	}
+	ctrl.stopActive()
+	if !created[len(created)-1].stopped.Load() {
+		t.Fatal("expected final session to be stopped")
+	}
+}
+
+func TestDesktopTunSessionGetInstanceSafeAfterStop(t *testing.T) {
+	sess := &desktopTunSession{}
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 200; j++ {
+				_ = sess.getInstance()
+			}
+		}()
+	}
+	_ = sess.Stop()
+	wg.Wait()
+	if sess.getInstance() != nil {
+		t.Fatal("expected nil instance after Stop()")
 	}
 }

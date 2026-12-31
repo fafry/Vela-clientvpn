@@ -152,7 +152,11 @@ class PlatformInterfaceWrapper(
             }
             ?: throw IllegalStateException("VpnService.Builder.establish() returned null")
 
+        val prevPfd = activeTunPfd
         activeTunPfd = pfd
+        if (prevPfd != null && prevPfd !== pfd) {
+            runCatching { prevPfd.close() }
+        }
         VpnRuntimeState.appendLog(
             "TUN open fd=${pfd.fd}, mode=$splitMode, apps=${spec.splitPackages.size}",
             LogSource.SING_BOX,

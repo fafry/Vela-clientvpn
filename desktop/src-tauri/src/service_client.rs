@@ -373,6 +373,9 @@ try {{
     Remove-Item -LiteralPath $ServiceDir -Recurse -Force -ErrorAction SilentlyContinue
     if (Test-Path -LiteralPath $ServiceDir) {{ Start-Sleep -Milliseconds 300 }}
   }}
+  if (Test-Path -LiteralPath $ServiceDir) {{
+    throw "Не удалось полностью удалить каталог службы: $ServiceDir (возможно, файлы заняты процессом)"
+  }}
   Write-Log "SUCCESS: VelaVpnService removed"
 }} catch {{
   Write-Log ("ERROR: " + $_.Exception.Message)
@@ -451,19 +454,35 @@ pub fn send_ipc(req: &IpcRequest<'_>) -> Result<IpcResponse, String> {
     #[cfg(windows)]
     {
         use std::fs::OpenOptions;
-        let mut pipe = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(WINDOWS_PIPE_PATH)
-            .map_err(|e| format!("IPC pipe unavailable: {e}"))?;
-        pipe.write_all(&payload)
-            .map_err(|e| format!("IPC write failed: {e}"))?;
-        let mut reader = BufReader::new(pipe);
-        let mut line = String::new();
-        reader
-            .read_line(&mut line)
-            .map_err(|e| format!("IPC read failed: {e}"))?;
-        serde_json::from_str::<IpcResponse>(&line).map_err(|e| format!("invalid IPC response: {e}"))
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let timeout = match req.method {
+            "start" | "stop" => Duration::from_secs(15),
+            _ => Duration::from_secs(5),
+        };
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let res = (|| -> Result<IpcResponse, String> {
+                let mut pipe = OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(WINDOWS_PIPE_PATH)
+                    .map_err(|e| format!("IPC pipe unavailable: {e}"))?;
+                pipe.write_all(&payload)
+                    .map_err(|e| format!("IPC write failed: {e}"))?;
+                let mut reader = BufReader::new(pipe);
+                let mut line = String::new();
+                reader
+                    .read_line(&mut line)
+                    .map_err(|e| format!("IPC read failed: {e}"))?;
+                serde_json::from_str::<IpcResponse>(&line)
+                    .map_err(|e| format!("invalid IPC response: {e}"))
+            })();
+            let _ = tx.send(res);
+        });
+        rx.recv_timeout(timeout)
+            .unwrap_or_else(|_| Err(format!("IPC request timed out after {}s", timeout.as_secs())))
     }
 
     #[cfg(not(windows))]
@@ -635,8 +654,9 @@ pub fn install_tun_service_with_resources(
             })?;
 
         let temp_dir = std::env::temp_dir();
-        let script_path = temp_dir.join("vela-install-service.ps1");
-        let log_path = temp_dir.join("vela-service-install.log");
+        let run_id = uuid::Uuid::new_v4();
+        let script_path = temp_dir.join(format!("vela-install-service-{run_id}.ps1"));
+        let log_path = temp_dir.join(format!("vela-service-install-{run_id}.log"));
         let _ = std::fs::remove_file(&log_path);
 
         let script_body = build_windows_install_script(
@@ -649,6 +669,7 @@ pub fn install_tun_service_with_resources(
 
         let (exit_code, launcher_err) = run_elevated_powershell_script(&script_path, &script_body);
         let log_text = std::fs::read_to_string(&log_path).unwrap_or_default();
+        let _ = std::fs::remove_file(&log_path);
 
         if exit_code != Some(0) {
             return Err(parse_install_error(
@@ -711,8 +732,9 @@ pub fn uninstall_tun_service_with_resources(
     #[cfg(windows)]
     {
         let temp_dir = std::env::temp_dir();
-        let script_path = temp_dir.join("vela-uninstall-service.ps1");
-        let log_path = temp_dir.join("vela-service-uninstall.log");
+        let run_id = uuid::Uuid::new_v4();
+        let script_path = temp_dir.join(format!("vela-uninstall-service-{run_id}.ps1"));
+        let log_path = temp_dir.join(format!("vela-service-uninstall-{run_id}.log"));
         let _ = std::fs::remove_file(&log_path);
 
         let script_body = build_windows_uninstall_script(
@@ -722,8 +744,9 @@ pub fn uninstall_tun_service_with_resources(
         );
 
         let (exit_code, launcher_err) = run_elevated_powershell_script(&script_path, &script_body);
+        let log_text = std::fs::read_to_string(&log_path).unwrap_or_default();
+        let _ = std::fs::remove_file(&log_path);
         if exit_code != Some(0) {
-            let log_text = std::fs::read_to_string(&log_path).unwrap_or_default();
             return Err(parse_install_error(
                 &log_text,
                 Some(&launcher_err),

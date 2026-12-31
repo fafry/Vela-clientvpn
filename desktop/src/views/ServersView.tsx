@@ -88,17 +88,24 @@ export const ServersView: React.FC<ServersViewProps> = ({
   }, [servers, filter, query, settings.showTechnicalDetails]);
 
   const grouped = useMemo(() => {
-    const map = new Map<string, DesktopServerView[]>();
+    const map = new Map<
+      string,
+      { key: string; name: string; servers: DesktopServerView[] }
+    >();
     for (const s of filtered) {
+      const key = s.subscriptionId ?? "__local__";
       const subName = s.subscriptionId
         ? subscriptions.find((sub) => sub.id === s.subscriptionId)?.name ??
           "Подписка"
         : "Локальные узлы";
-      const list = map.get(subName) ?? [];
-      list.push(s);
-      map.set(subName, list);
+      const existing = map.get(key);
+      if (existing) {
+        existing.servers.push(s);
+      } else {
+        map.set(key, { key, name: subName, servers: [s] });
+      }
     }
-    return Array.from(map.entries());
+    return Array.from(map.values());
   }, [filtered, subscriptions]);
 
   return (
@@ -184,8 +191,8 @@ export const ServersView: React.FC<ServersViewProps> = ({
         </div>
       ) : (
         <div className="flex flex-col gap-4">
-          {grouped.map(([groupName, list]) => (
-            <section key={groupName} className="flex flex-col gap-2">
+          {grouped.map(({ key, name: groupName, servers: list }) => (
+            <section key={key} className="flex flex-col gap-2">
               <h2 className="text-[11px] uppercase tracking-wider text-textSecondary px-1">
                 {groupName} · {list.length}
               </h2>

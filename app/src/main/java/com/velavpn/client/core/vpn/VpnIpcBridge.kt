@@ -171,7 +171,7 @@ object VpnIpcBridge {
     ) {
         runCatching {
             val target = stateFile(context)
-            val tmp = File(target.parentFile, "$STATE_FILE_NAME.${Process.myPid()}.tmp")
+            val tmp = File(target.parentFile, "$STATE_FILE_NAME.${Process.myPid()}.${Thread.currentThread().id}.${System.nanoTime()}.tmp")
             val now = System.currentTimeMillis()
             val effectiveHeartbeat = if (heartbeatMs > 0L) heartbeatMs else now
             val payload = PersistedRuntimeState(

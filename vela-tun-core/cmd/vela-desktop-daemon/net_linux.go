@@ -55,8 +55,15 @@ func configureAwgInterface(ifName string, addresses, dns []string, mtu int) erro
 	if err := exec.Command("ip", "link", "set", "dev", ifName, "mtu", strconv.Itoa(mtu), "up").Run(); err != nil {
 		return fmt.Errorf("ip link set up: %w", err)
 	}
-	_ = exec.Command("ip", "route", "replace", "0.0.0.0/1", "dev", ifName).Run()
-	_ = exec.Command("ip", "route", "replace", "128.0.0.0/1", "dev", ifName).Run()
+	if err := exec.Command("ip", "route", "replace", "0.0.0.0/1", "dev", ifName).Run(); err != nil {
+		_ = exec.Command("ip", "link", "set", "dev", ifName, "down").Run()
+		return fmt.Errorf("ip route replace 0.0.0.0/1: %w", err)
+	}
+	if err := exec.Command("ip", "route", "replace", "128.0.0.0/1", "dev", ifName).Run(); err != nil {
+		_ = exec.Command("ip", "route", "del", "0.0.0.0/1", "dev", ifName).Run()
+		_ = exec.Command("ip", "link", "set", "dev", ifName, "down").Run()
+		return fmt.Errorf("ip route replace 128.0.0.0/1: %w", err)
+	}
 
 	if len(dns) > 0 {
 		var validDNS []string

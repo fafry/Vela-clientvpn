@@ -141,6 +141,7 @@ object BackupCodec {
     const val ENCRYPTED_KDF = "PBKDF2WithHmacSHA256"
     const val DEFAULT_KDF_ITERATIONS = 150_000
     const val MIN_KDF_ITERATIONS = 100_000
+    const val MAX_KDF_ITERATIONS = 2_000_000
     private const val SALT_BYTES = 16
     private const val IV_BYTES = 12
     private const val GCM_TAG_BITS = 128
@@ -216,8 +217,12 @@ object BackupCodec {
         if (envelope.kdf != ENCRYPTED_KDF) {
             return Result.failure(IllegalArgumentException("Неподдерживаемый алгоритм KDF: ${envelope.kdf}"))
         }
-        if (envelope.iterations < MIN_KDF_ITERATIONS) {
-            return Result.failure(IllegalArgumentException("Небезопасное число итераций KDF: ${envelope.iterations}"))
+        if (envelope.iterations !in MIN_KDF_ITERATIONS..MAX_KDF_ITERATIONS) {
+            return Result.failure(
+                IllegalArgumentException(
+                    "Небезопасное число итераций KDF: ${envelope.iterations} (допустимо $MIN_KDF_ITERATIONS..$MAX_KDF_ITERATIONS)",
+                ),
+            )
         }
         return try {
             val decoder = Base64.getDecoder()

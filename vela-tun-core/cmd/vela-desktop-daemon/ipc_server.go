@@ -44,6 +44,7 @@ type ipcResponse struct {
 }
 
 type serviceController struct {
+	opMu       sync.Mutex // serializes start/stop lifecycle transitions
 	mu         sync.Mutex
 	session    activeSession
 	mode       string
@@ -53,6 +54,7 @@ type serviceController struct {
 	memLimitMB int
 	tracker    statsTracker
 	emitter    *jsonEmitter
+	starter    func(mode, protocol, configJSON, assetDir string, memLimitMB int, emitter *jsonEmitter) (activeSession, string, error)
 }
 
 func newServiceController(assetDir string, memLimitMB int, emitter *jsonEmitter) *serviceController {
@@ -61,6 +63,7 @@ func newServiceController(assetDir string, memLimitMB int, emitter *jsonEmitter)
 		assetDir:   assetDir,
 		memLimitMB: memLimitMB,
 		emitter:    emitter,
+		starter:    startSession,
 	}
 }
 
@@ -138,9 +141,16 @@ func (c *serviceController) handleRequest(req ipcRequest) ipcResponse {
 			proto = "xray"
 		}
 
-		c.stopActive()
+		c.opMu.Lock()
+		defer c.opMu.Unlock()
 
-		sess, version, err := startSession(mode, proto, req.Config, c.assetDir, c.memLimitMB, c.emitter)
+		c.stopActiveUnlocked()
+
+		startFn := c.starter
+		if startFn == nil {
+			startFn = startSession
+		}
+		sess, version, err := startFn(mode, proto, req.Config, c.assetDir, c.memLimitMB, c.emitter)
 		if err != nil {
 			resp.Error = redactSecrets(err.Error())
 			return resp
@@ -174,6 +184,12 @@ func (c *serviceController) handleRequest(req ipcRequest) ipcResponse {
 }
 
 func (c *serviceController) stopActive() {
+	c.opMu.Lock()
+	defer c.opMu.Unlock()
+	c.stopActiveUnlocked()
+}
+
+func (c *serviceController) stopActiveUnlocked() {
 	c.mu.Lock()
 	sess := c.session
 	c.session = nil

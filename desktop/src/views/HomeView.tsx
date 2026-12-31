@@ -95,6 +95,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
     if (!vpn.connectedSinceMs || (!isConnected && !isPaused)) return;
+    setNow(Date.now());
     const id = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(id);
   }, [vpn.connectedSinceMs, isConnected, isPaused]);

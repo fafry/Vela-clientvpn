@@ -540,9 +540,7 @@ func measureDelayWithConfig(configJson string, testUrl string, timeoutMs int32) 
 
 	startInstanceMu.Lock()
 	inst, err := core.StartInstance("json", normalized)
-	if err == nil && inst != nil {
-		commonlog.RegisterHandler(&xrayLogHandler{})
-	}
+	commonlog.RegisterHandler(&xrayLogHandler{})
 	startInstanceMu.Unlock()
 	if err != nil || inst == nil {
 		return -1
@@ -567,7 +565,7 @@ func measureDelayWithConfig(configJson string, testUrl string, timeoutMs int32) 
 				}
 			}
 			port, convErr := strconv.Atoi(portStr)
-			if convErr != nil || port <= 0 {
+			if convErr != nil || port <= 0 || port > 65535 {
 				return nil, fmt.Errorf("invalid port %q", portStr)
 			}
 			dest := xnet.TCPDestination(xnet.ParseAddress(host), xnet.Port(port))

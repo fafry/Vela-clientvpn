@@ -86,9 +86,22 @@ pub fn select_desktop_asset<'a>(
     }
 }
 
+fn is_trusted_github_https_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if !trimmed.starts_with("https://") {
+        return false;
+    }
+    let rest = &trimmed["https://".len()..];
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("").to_ascii_lowercase();
+    matches!(
+        host.as_str(),
+        "github.com" | "objects.githubusercontent.com" | "release-assets.githubusercontent.com"
+    )
+}
+
 pub async fn check_desktop_update(client: &reqwest::Client) -> Result<DesktopUpdateInfo, String> {
     let current = env!("CARGO_PKG_VERSION").to_string();
-    let resp = client
+    let mut resp = client
         .get(LATEST_RELEASE_URL)
         .header("Accept", "application/vnd.github+json")
         .header("User-Agent", format!("VelaDesktop/{current}"))
@@ -99,16 +112,31 @@ pub async fn check_desktop_update(client: &reqwest::Client) -> Result<DesktopUpd
     if !resp.status().is_success() {
         return Err(format!("GitHub API вернул HTTP {}", resp.status().as_u16()));
     }
-    let release: GitHubReleaseDto = resp
-        .json()
+    const MAX_UPDATER_BYTES: usize = 1024 * 1024;
+    let mut buf = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
         .await
+        .map_err(|e| format!("Ошибка чтения ответа GitHub API: {e}"))?
+    {
+        if buf.len().saturating_add(chunk.len()) > MAX_UPDATER_BYTES {
+            return Err("Ответ GitHub API превышает допустимый размер".to_string());
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    let release: GitHubReleaseDto = serde_json::from_slice(&buf)
         .map_err(|e| format!("Ошибка разбора ответа GitHub API: {e}"))?;
+    let safe_release_url = if is_trusted_github_https_url(&release.html_url) {
+        release.html_url
+    } else {
+        "https://github.com/fafry/Vela-clientvpn/releases".to_string()
+    };
     if release.draft || release.prerelease {
         return Ok(DesktopUpdateInfo {
             current_version: current.clone(),
             latest_version: current,
             update_available: false,
-            release_url: release.html_url,
+            release_url: safe_release_url,
             asset_name: None,
             asset_download_url: None,
             asset_size_bytes: None,
@@ -125,14 +153,17 @@ pub async fn check_desktop_update(client: &reqwest::Client) -> Result<DesktopUpd
         _ => false,
     };
     let asset = select_desktop_asset(&release.assets, std::env::consts::OS);
+    let safe_asset_url = asset
+        .map(|a| a.browser_download_url.clone())
+        .filter(|u| is_trusted_github_https_url(u));
 
     Ok(DesktopUpdateInfo {
         current_version: current,
         latest_version: latest_clean,
         update_available,
-        release_url: release.html_url,
+        release_url: safe_release_url,
         asset_name: asset.map(|a| a.name.clone()),
-        asset_download_url: asset.map(|a| a.browser_download_url.clone()),
+        asset_download_url: safe_asset_url,
         asset_size_bytes: asset.map(|a| a.size),
     })
 }

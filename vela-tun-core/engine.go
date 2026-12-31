@@ -336,10 +336,9 @@ func (e *VelaEngine) Start(
 
 	startInstanceMu.Lock()
 	instance, err := core.StartInstance("json", []byte(configJson))
-	if err == nil {
-		// core.StartInstance replaces the global Xray log handler; re-register ours right after.
-		commonlog.RegisterHandler(&xrayLogHandler{})
-	}
+	// core.StartInstance replaces the global Xray log handler even if startup fails later;
+	// always re-register ours so an active tunnel never loses Live Connections/logging.
+	commonlog.RegisterHandler(&xrayLogHandler{})
 	startInstanceMu.Unlock()
 	if err != nil {
 		cancel()
@@ -401,9 +400,7 @@ func (e *VelaEngine) StartProxyOnly(
 
 	startInstanceMu.Lock()
 	instance, err := core.StartInstance("json", []byte(configJson))
-	if err == nil {
-		commonlog.RegisterHandler(&xrayLogHandler{})
-	}
+	commonlog.RegisterHandler(&xrayLogHandler{})
 	startInstanceMu.Unlock()
 	if err != nil {
 		activeEngine.CompareAndSwap(e, nil)
@@ -506,6 +503,9 @@ func (e *VelaEngine) stopLocked() error {
 }
 
 func (e *VelaEngine) getInstance() *core.Instance {
+	if e == nil {
+		return nil
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.instance

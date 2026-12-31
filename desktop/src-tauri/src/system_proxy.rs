@@ -14,12 +14,22 @@ pub struct ProxyBackup {
     #[cfg(not(windows))]
     pub gnome_mode: Option<String>,
     #[cfg(not(windows))]
+    #[serde(default)]
     pub gnome_http_host: Option<String>,
     #[cfg(not(windows))]
+    #[serde(default)]
     pub gnome_http_port: Option<String>,
     #[cfg(not(windows))]
+    #[serde(default)]
+    pub gnome_https_host: Option<String>,
+    #[cfg(not(windows))]
+    #[serde(default)]
+    pub gnome_https_port: Option<String>,
+    #[cfg(not(windows))]
+    #[serde(default)]
     pub gnome_socks_host: Option<String>,
     #[cfg(not(windows))]
+    #[serde(default)]
     pub gnome_socks_port: Option<String>,
 }
 
@@ -337,6 +347,8 @@ mod platform {
             gnome_mode: gsettings_get("org.gnome.system.proxy", "mode"),
             gnome_http_host: gsettings_get("org.gnome.system.proxy.http", "host"),
             gnome_http_port: gsettings_get("org.gnome.system.proxy.http", "port"),
+            gnome_https_host: gsettings_get("org.gnome.system.proxy.https", "host"),
+            gnome_https_port: gsettings_get("org.gnome.system.proxy.https", "port"),
             gnome_socks_host: gsettings_get("org.gnome.system.proxy.socks", "host"),
             gnome_socks_port: gsettings_get("org.gnome.system.proxy.socks", "port"),
         })
@@ -378,6 +390,12 @@ mod platform {
         }
         if let Some(ref port) = backup.gnome_http_port {
             let _ = gsettings_set("org.gnome.system.proxy.http", "port", port);
+        }
+        if let Some(ref host) = backup.gnome_https_host {
+            let _ = gsettings_set("org.gnome.system.proxy.https", "host", host);
+        }
+        if let Some(ref port) = backup.gnome_https_port {
+            let _ = gsettings_set("org.gnome.system.proxy.https", "port", port);
         }
         if let Some(ref host) = backup.gnome_socks_host {
             let _ = gsettings_set("org.gnome.system.proxy.socks", "host", host);

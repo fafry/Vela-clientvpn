@@ -100,9 +100,11 @@ abstract class BaseVpnWorkerService : Service() {
             val myGen = generation.incrementAndGet()
             startJob?.cancel()
             startJob = workerScope.launch {
+                var tookTunOwnership = false
                 try {
                     if (resolvedConfig.isBlank()) {
                         runCatching { tunFdOrNull?.close() }
+                        tookTunOwnership = true
                         if (myGen == generation.get()) {
                             notifyHostError("Empty VPN configuration in worker")
                         }
@@ -112,10 +114,12 @@ abstract class BaseVpnWorkerService : Service() {
                     lifecycleMutex.withLock {
                         if (myGen != generation.get()) {
                             runCatching { tunFdOrNull?.close() }
+                            tookTunOwnership = true
                             return@launch
                         }
                         stopEngineAndCloseTunLocked()
                         workerTunPfd = tunFdOrNull
+                        tookTunOwnership = true
                     }
 
                     val tunFd = workerTunPfd?.fd ?: -1
@@ -130,6 +134,9 @@ abstract class BaseVpnWorkerService : Service() {
                         callbacks = callbacks,
                     )
                 } catch (t: Throwable) {
+                    if (!tookTunOwnership) {
+                        runCatching { tunFdOrNull?.close() }
+                    }
                     if (t is CancellationException) throw t
                     if (myGen == generation.get()) {
                         val msg = t.message ?: t::class.java.simpleName

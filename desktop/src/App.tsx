@@ -26,6 +26,7 @@ export const App: React.FC = () => {
 
   const pendingLogsRef = useRef<LogEntry[]>([]);
   const flushTimerRef = useRef<number | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
 
   const flushLogs = useCallback(() => {
     flushTimerRef.current = null;
@@ -39,17 +40,41 @@ export const App: React.FC = () => {
   }, []);
 
   const showToast = useCallback((msg: string) => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
     setToast(msg);
-    window.setTimeout(() => setToast(null), 3200);
+    toastTimerRef.current = window.setTimeout(() => {
+      toastTimerRef.current = null;
+      setToast(null);
+    }, 3200);
   }, []);
+
+  const handleClearLogs = useCallback(async () => {
+    pendingLogsRef.current = [];
+    if (flushTimerRef.current !== null) {
+      window.clearTimeout(flushTimerRef.current);
+      flushTimerRef.current = null;
+    }
+    await api.clearLogs();
+    setLogs([]);
+  }, []);
+
+  const handleExportLogs = useCallback(() => api.exportLogsText(), []);
 
   useEffect(() => {
     let mounted = true;
-    api.getSnapshot().then((snap) => {
-      if (!mounted) return;
-      setSnapshot(snap);
-      setLogs(snap.logs);
-    });
+    api
+      .getSnapshot()
+      .then((snap) => {
+        if (!mounted) return;
+        setSnapshot(snap);
+        setLogs(snap.logs);
+      })
+      .catch((err) => {
+        if (!mounted) return;
+        showToast(err instanceof Error ? err.message : String(err));
+      });
 
     const cleanups: (() => void)[] = [];
     api
@@ -59,19 +84,31 @@ export const App: React.FC = () => {
           flushTimerRef.current = window.setTimeout(flushLogs, 150);
         }
       })
-      .then((fn) => cleanups.push(fn));
+      .then((fn) => {
+        if (!mounted) fn();
+        else cleanups.push(fn);
+      })
+      .catch(() => {});
 
     api
       .onStatus((vpn) => {
         setSnapshot((prev) => (prev ? { ...prev, vpn } : prev));
       })
-      .then((fn) => cleanups.push(fn));
+      .then((fn) => {
+        if (!mounted) fn();
+        else cleanups.push(fn);
+      })
+      .catch(() => {});
 
     api
       .onStats((stats) => {
         setSnapshot((prev) => (prev ? { ...prev, stats } : prev));
       })
-      .then((fn) => cleanups.push(fn));
+      .then((fn) => {
+        if (!mounted) fn();
+        else cleanups.push(fn);
+      })
+      .catch(() => {});
 
     return () => {
       mounted = false;
@@ -79,10 +116,14 @@ export const App: React.FC = () => {
         window.clearTimeout(flushTimerRef.current);
         flushTimerRef.current = null;
       }
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = null;
+      }
       pendingLogsRef.current = [];
       cleanups.forEach((fn) => fn());
     };
-  }, [flushLogs]);
+  }, [flushLogs, showToast]);
 
   if (!snapshot) {
     return (
@@ -187,18 +228,6 @@ export const App: React.FC = () => {
     setSnapshot(next);
     showToast("Параметры WireGuard / AmneziaWG сохранены");
   };
-
-  const handleClearLogs = useCallback(async () => {
-    pendingLogsRef.current = [];
-    if (flushTimerRef.current !== null) {
-      window.clearTimeout(flushTimerRef.current);
-      flushTimerRef.current = null;
-    }
-    await api.clearLogs();
-    setLogs([]);
-  }, []);
-
-  const handleExportLogs = useCallback(() => api.exportLogsText(), []);
 
   return (
     <div className="relative h-full w-full bg-bgOled text-textPrimary overflow-hidden">

@@ -381,8 +381,8 @@ fn is_valid_xray_dns_address(raw: &str) -> bool {
     if value.eq_ignore_ascii_case("fakedns") {
         return true;
     }
-    if value.parse::<std::net::IpAddr>().is_ok() {
-        return true;
+    if let Ok(ip) = value.parse::<std::net::IpAddr>() {
+        return !ip.is_loopback() && !ip.is_unspecified();
     }
     if let Ok(parsed) = url::Url::parse(value) {
         let scheme = parsed.scheme().to_ascii_lowercase();
@@ -998,10 +998,30 @@ fn has_ipv6_block_rule(rules: &[Value]) -> bool {
 }
 
 fn has_catch_all_proxy_rule(rules: &[Value], proxy_tag: &str) -> bool {
+    const NARROWING_KEYS: &[&str] = &[
+        "domain",
+        "domains",
+        "ip",
+        "source",
+        "user",
+        "protocol",
+        "attrs",
+        "inboundTag",
+    ];
     rules.iter().any(|r| {
         let Some(m) = r.as_object() else { return false };
         let tag = m.get("outboundTag").and_then(Value::as_str).unwrap_or("");
         if tag != proxy_tag {
+            return false;
+        }
+        let has_narrowing = NARROWING_KEYS.iter().any(|k| match m.get(*k) {
+            None | Some(Value::Null) => false,
+            Some(Value::Array(a)) => !a.is_empty(),
+            Some(Value::String(s)) => !s.trim().is_empty(),
+            Some(Value::Object(o)) => !o.is_empty(),
+            Some(_) => true,
+        });
+        if has_narrowing {
             return false;
         }
         let port_ok = m
@@ -1380,7 +1400,10 @@ fn stream_settings(
     let mut sockopt = Map::new();
     sockopt.insert("tcpNoDelay".into(), json!(true));
     sockopt.insert("tcpKeepAliveInterval".into(), json!(15));
-    if options.tls_fragment_enabled && (spec.tls_enabled || sni_set || reality_set) {
+    if options.tls_fragment_enabled
+        && spec.protocol != ProxyProtocol::Hysteria2
+        && (spec.tls_enabled || sni_set || reality_set)
+    {
         sockopt.insert("dialerProxy".into(), json!("fragment"));
     }
     obj.insert("sockopt".into(), Value::Object(sockopt));

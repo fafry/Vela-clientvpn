@@ -236,6 +236,21 @@ func validateAwgConfig(cfg *AmneziaWgConfig) error {
 			return fmt.Errorf("velatun/awg: invalid allowedIP %q", a)
 		}
 	}
+
+	for _, sig := range []struct {
+		name string
+		val  string
+	}{
+		{"i1", cfg.I1},
+		{"i2", cfg.I2},
+		{"i3", cfg.I3},
+		{"i4", cfg.I4},
+		{"i5", cfg.I5},
+	} {
+		if strings.ContainsAny(sig.val, "\r\n\x00") {
+			return fmt.Errorf("velatun/awg: %s must not contain newline or NUL characters", sig.name)
+		}
+	}
 	return nil
 }
 
@@ -558,7 +573,9 @@ func (e *VelaEngine) StartAmneziaWG(
 
 	bind := newProtectingBind(e)
 	dev := awgdevice.NewDevice(tunDev, bind, newAwgLogger(e))
+	awgProbeMu.Lock()
 	if err := dev.IpcSet(uapi); err != nil {
+		awgProbeMu.Unlock()
 		dev.Close()
 		return errors.New("velatun/awg: failed to apply AmneziaWG configuration")
 	}
@@ -566,11 +583,13 @@ func (e *VelaEngine) StartAmneziaWG(
 	activeEngine.Store(e)
 	awgActive.Store(e)
 	if err := dev.Up(); err != nil {
-		dev.Close()
 		awgActive.CompareAndSwap(e, nil)
 		activeEngine.CompareAndSwap(e, nil)
+		awgProbeMu.Unlock()
+		dev.Close()
 		return fmt.Errorf("velatun/awg: failed to bring up device: %w", err)
 	}
+	awgProbeMu.Unlock()
 
 	e.mu.Lock()
 	e.awgDevice = dev

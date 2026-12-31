@@ -163,8 +163,10 @@ fun QrScannerScreen(
     }
 
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
+    val disposed = remember { AtomicBoolean(false) }
     DisposableEffect(Unit) {
         onDispose {
+            disposed.set(true)
             runCatching {
                 if (hasFlashUnit) activeCamera?.cameraControl?.enableTorch(false)
             }
@@ -253,7 +255,12 @@ fun QrScannerScreen(
                             val providerFuture = ProcessCameraProvider.getInstance(ctx)
 
                             providerFuture.addListener({
-                                val provider = providerFuture.get()
+                                if (disposed.get() || analysisExecutor.isShutdown) return@addListener
+                                val provider = runCatching { providerFuture.get() }.getOrElse { err ->
+                                    scanError = "Ошибка камеры: ${err.message ?: err::class.java.simpleName}"
+                                    return@addListener
+                                }
+                                if (disposed.get() || analysisExecutor.isShutdown) return@addListener
                                 val preview = Preview.Builder().build().apply {
                                     surfaceProvider = previewView.surfaceProvider
                                 }

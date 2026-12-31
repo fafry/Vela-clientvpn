@@ -332,16 +332,20 @@ private fun VelaRootScreen(
     ) { uri ->
         if (uri != null) {
             scope.launch {
-                val backupText = viewModel.buildBackupJson(pendingIncludeSubsInBackup, pendingBackupPassword)
+                val includeSubs = pendingIncludeSubsInBackup
+                val password = pendingBackupPassword
                 pendingBackupPassword = null
-                withContext(Dispatchers.IO) {
-                    runCatching {
-                        context.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use {
-                            it.write(backupText)
-                        }
+                runCatching {
+                    val backupText = viewModel.buildBackupJson(includeSubs, password)
+                    withContext(Dispatchers.IO) {
+                        val out = context.contentResolver.openOutputStream(uri)
+                            ?: error("Не удалось открыть файл для записи")
+                        out.bufferedWriter().use { it.write(backupText) }
                     }
                 }.onSuccess {
                     viewModel.dismissStatusMessage()
+                }.onFailure { err ->
+                    viewModel.showStatusMessage("Ошибка экспорта копии: ${err.message ?: err::class.java.simpleName}")
                 }
             }
         } else {

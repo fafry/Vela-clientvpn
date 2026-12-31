@@ -58,7 +58,12 @@ fn parse_custom_dns(raw_url: &str) -> Option<ParsedDnsTarget> {
     let scheme = uri.scheme().to_ascii_lowercase();
     let host = uri
         .host_str()
-        .map(|h| h.trim().to_string())
+        .map(|h| {
+            h.trim()
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .to_string()
+        })
         .filter(|h| !h.is_empty())?;
     match scheme.as_str() {
         "https" => {
@@ -121,10 +126,11 @@ fn build_safe_inbounds(options: &SingBoxBuildOptionsDto) -> Vec<Value> {
     let mut inbounds: Vec<Value> = Vec::new();
     if options.tunnel_mode != MODE_PROXY_ONLY {
         let mut addresses: Vec<Value> = Vec::new();
-        if options.ip_type == IP_TYPE_IPV4 || options.ip_type == IP_TYPE_IPV4_IPV6 {
+        let ip_mode = options.ip_type.trim().to_ascii_uppercase();
+        if ip_mode == IP_TYPE_IPV4 || ip_mode == IP_TYPE_IPV4_IPV6 || ip_mode.is_empty() {
             addresses.push(json!("172.19.0.1/30"));
         }
-        if options.ip_type == IP_TYPE_IPV6 || options.ip_type == IP_TYPE_IPV4_IPV6 {
+        if ip_mode == IP_TYPE_IPV6 || ip_mode == IP_TYPE_IPV4_IPV6 {
             addresses.push(json!("fdfe:dcba:9876::1/126"));
         }
         inbounds.push(json!({
@@ -297,7 +303,7 @@ fn put_tls(obj: &mut Map<String, Value>, spec: &ProxyOutboundSpec) {
     if !is_blank(&spec.sni) {
         tls.insert("server_name".to_string(), json!(spec.sni.as_ref().unwrap()));
     }
-    if spec.insecure {
+    if spec.insecure && !has_reality {
         tls.insert("insecure".to_string(), json!(true));
     }
     if !spec.alpn.is_empty() {
@@ -678,9 +684,8 @@ fn build_proxy_outbound(spec: &ProxyOutboundSpec, options: &SingBoxBuildOptionsD
 }
 
 fn find_raw_singbox_proxy_tag(root: &Map<String, Value>) -> String {
-    root.get("outbounds")
-        .and_then(Value::as_array)
-        .and_then(|arr| {
+    let pick_from = |key: &str| {
+        root.get(key).and_then(Value::as_array).and_then(|arr| {
             arr.iter()
                 .filter_map(Value::as_object)
                 .find(|m| {
@@ -696,6 +701,9 @@ fn find_raw_singbox_proxy_tag(root: &Map<String, Value>) -> String {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
         })
+    };
+    pick_from("outbounds")
+        .or_else(|| pick_from("endpoints"))
         .unwrap_or(PROXY_TAG)
         .to_string()
 }
@@ -922,6 +930,9 @@ pub fn build_singbox_config(
                     Value::Array(build_safe_inbounds(options)),
                 );
                 inject_clash_api_into_experimental(&mut root);
+                if let Some(dns_obj) = root.get_mut("dns").and_then(Value::as_object_mut) {
+                    dns_obj.remove("client_subnet");
+                }
                 if options.apply_routing_to_raw_json {
                     apply_vela_overlay_to_raw_singbox(&mut root, options);
                 }
@@ -1109,7 +1120,7 @@ pub fn build_singbox_config(
     let mut rules: Vec<Value> = Vec::new();
     rules.push(json!({ "action": "sniff" }));
     rules.push(json!({ "protocol": "dns", "action": "hijack-dns" }));
-    if options.ip_type == IP_TYPE_IPV4 {
+    if options.ip_type.trim().eq_ignore_ascii_case(IP_TYPE_IPV4) {
         rules.push(json!({ "ip_cidr": ["::/0"], "action": "reject" }));
     }
     if options.block_quic_enabled && spec.protocol != ProxyProtocol::Hysteria2 {

@@ -132,7 +132,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     routingProfiles[0];
 
   useEffect(() => {
-    api.getServiceStatus().then(setSvc).catch(() => {});
+    let active = true;
+    api
+      .getServiceStatus()
+      .then((s) => {
+        if (active) setSvc(s);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
   }, []);
 
   const patch = async (partial: Partial<DesktopSettings>) => {
@@ -272,7 +281,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, "");
       a.download = `vela-backup-${dateStr}.velabackup`;
       a.click();
-      URL.revokeObjectURL(url);
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
       onNotify("Резервная копия создана");
     } catch (err) {
       onNotify(err instanceof Error ? err.message : String(err));
@@ -287,6 +296,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file) return;
+    if (file.size > 16 * 1024 * 1024) {
+      onNotify("Файл резервной копии превышает лимит 16 МБ");
+      return;
+    }
     setBackupBusy(true);
     try {
       const raw = await file.text();
@@ -324,8 +337,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const handleCopyDiagnostics = async () => {
     if (!diag) return;
-    await navigator.clipboard.writeText(diag.sanitizedReport);
-    onNotify("Очищенный отчёт скопирован");
+    try {
+      await navigator.clipboard.writeText(diag.sanitizedReport);
+      onNotify("Очищенный отчёт скопирован");
+    } catch {
+      onNotify("Не удалось скопировать отчёт");
+    }
   };
 
   const handleSaveDiagnostics = () => {
@@ -338,7 +355,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     a.href = url;
     a.download = "vela-diagnostics.txt";
     a.click();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   const handleCheckUpdates = async () => {

@@ -770,13 +770,21 @@ class VelaVpnService : VpnService() {
                     showSpeedInNotification = showSpeedInNotification,
                 )
 
-                worker.startEngine(
-                    inlineOrFile,
-                    tunDupForWorker,
-                    engineKind,
-                    options,
-                    hostBridge,
-                )
+                var transferred = false
+                try {
+                    worker.startEngine(
+                        inlineOrFile,
+                        tunDupForWorker,
+                        engineKind,
+                        options,
+                        hostBridge,
+                    )
+                    transferred = true
+                } finally {
+                    if (!transferred) {
+                        runCatching { tunDupForWorker?.close() }
+                    }
+                }
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t
                 if (myGen != stateGeneration.get()) return@launch
@@ -1561,6 +1569,8 @@ class VelaVpnService : VpnService() {
             val activeCooldowns = failoverSelector.exportCooldowns()
             val canHotSwapXray = nextCore == CoreType.XRAY &&
                 activeCoreType == CoreType.XRAY &&
+                !AmneziaWgConfigBuilder.isAmneziaWgJson(nextRawConfig) &&
+                !AmneziaWgConfigBuilder.isAmneziaWgJson(lastConfigJson.orEmpty()) &&
                 activeTunPfd != null &&
                 activeTunnelMode != TunnelMode.PROXY_ONLY &&
                 boundWorker != null
@@ -1612,7 +1622,9 @@ class VelaVpnService : VpnService() {
                     worker.startEngine(inlineOrFile, tunDup, engineKind, options, hostBridge)
                 }.onFailure { err ->
                     runCatching { tunDup.close() }
-                    VpnRuntimeState.appendLog("Auto-Failover hot-swap error: ${err.message}", LogSource.APP)
+                    val msg = err.message ?: err::class.java.simpleName
+                    VpnRuntimeState.appendLog("Auto-Failover hot-swap error: $msg", LogSource.APP)
+                    handleTunnelErrorLocked(hotGen, candidate.id, displayName, CoreType.XRAY, msg)
                 }
             } else {
                 startVpnTunnel(

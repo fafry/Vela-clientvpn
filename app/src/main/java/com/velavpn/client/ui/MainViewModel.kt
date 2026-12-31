@@ -1896,7 +1896,7 @@ class MainViewModel @Inject constructor(
         includeSubscriptionUrls: Boolean,
         encryptionPassword: String? = null,
     ): String = withContext(Dispatchers.IO) {
-        val subsWithNodes = uiState.value.subscriptions
+        val subsWithNodes = repo.getSubscriptionsWithNodesOnce()
         val allNodes = subsWithNodes.flatMap { it.nodes }
         val rules = repo.getAllRoutingRulesOnce()
         val chains = repo.getAllProxyChainsOnce()
