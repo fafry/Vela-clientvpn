@@ -122,6 +122,7 @@ class VelaVpnService : VpnService() {
     private var lastMonthlyFlushMs: Long = 0L
     private var stallProbeJob: Job? = null
     private var killSwitchReconnectJob: Job? = null
+    @Volatile private var killSwitchRetryAttempt: Int = 0
     @Volatile private var activeStallDetectionEnabled: Boolean = true
     private val cachedLargeIcon by lazy { resolveLargeIcon() }
     private val proxyHostDnsCache = ConcurrentHashMap<String, Pair<String, Long>>()
@@ -907,6 +908,7 @@ class VelaVpnService : VpnService() {
 
         override fun onEngineStarted(version: String?) {
             if (myGen != stateGeneration.get()) return
+            killSwitchRetryAttempt = 0
             val ver = version.orEmpty().ifBlank { coreType.label }
             if (!isFailoverHotSwap) registerNetworkCallback()
             VpnRuntimeState.updateStatus(VpnStatus.CONNECTED, nodeId, nodeName, coreType)
@@ -1001,6 +1003,8 @@ class VelaVpnService : VpnService() {
             val workerClass = workerClassFor(coreType)
             val conn = object : ServiceConnection {
                 override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+                    // Ignore callbacks from superseded bindings after unbindWorkerLocked().
+                    if (workerConnection !== this) return
                     val worker = IVpnEngineWorker.Stub.asInterface(service)
                     if (worker != null) {
                         boundWorker = worker
@@ -1012,6 +1016,7 @@ class VelaVpnService : VpnService() {
                 }
 
                 override fun onServiceDisconnected(name: ComponentName?) {
+                    if (workerConnection !== this) return
                     val wasActiveCore = boundWorkerCore == coreType
                     boundWorker = null
                     boundWorkerCore = null
@@ -1735,40 +1740,41 @@ class VelaVpnService : VpnService() {
     private fun scheduleKillSwitchReconnect(blockedGen: Long) {
         if (killSwitchReconnectJob?.isActive == true) return
         val cfg = lastConfigJson ?: return
+        val delaysMs = longArrayOf(5_000L, 10_000L, 20_000L, 40_000L, 60_000L)
+        val idx = killSwitchRetryAttempt.coerceIn(0, delaysMs.lastIndex)
+        val delayMs = delaysMs[idx]
+        killSwitchRetryAttempt = (idx + 1).coerceAtMost(delaysMs.lastIndex)
         killSwitchReconnectJob = serviceScope.launch {
-            val delaysMs = longArrayOf(5_000L, 10_000L, 20_000L, 40_000L, 60_000L)
-            for (delayMs in delaysMs) {
-                delay(delayMs)
-                if (blockedGen != stateGeneration.get() || explicitlyStopped || explicitlyPaused) return@launch
-                if (VpnRuntimeState.status.value != VpnStatus.RECONNECTING_BLOCKED) return@launch
-                VpnRuntimeState.appendLog("Kill Switch: retrying tunnel connection...", LogSource.APP)
-                startVpnTunnel(
-                    configJson = cfg,
-                    nodeId = lastNodeId,
-                    nodeName = lastNodeName,
-                    coreType = lastCoreType,
-                    splitMode = lastSplitMode,
-                    splitPackages = lastSplitPackages,
-                    tunnelMode = lastTunnelMode,
-                    ipType = lastIpType,
-                    showSpeedInNotification = lastShowSpeed,
-                    wakeLockEnabled = lastWakeLock,
-                    autoFailoverEnabled = lastAutoFailover,
-                    autoSelectMode = lastAutoSelectMode,
-                    failoverContextJson = lastFailoverContextJson,
-                    xrayTunEngine = lastXrayTunEngine,
-                    velaTunStack = lastVelaTunStack,
-                    killSwitchEnabled = lastKillSwitchEnabled,
-                    localProxyConfig = lastLocalProxyConfig,
-                )
-                return@launch
-            }
+            delay(delayMs)
+            if (blockedGen != stateGeneration.get() || explicitlyStopped || explicitlyPaused) return@launch
+            if (VpnRuntimeState.status.value != VpnStatus.RECONNECTING_BLOCKED) return@launch
+            VpnRuntimeState.appendLog("Kill Switch: retrying tunnel connection (delay=${delayMs / 1000}s)...", LogSource.APP)
+            startVpnTunnel(
+                configJson = cfg,
+                nodeId = lastNodeId,
+                nodeName = lastNodeName,
+                coreType = lastCoreType,
+                splitMode = lastSplitMode,
+                splitPackages = lastSplitPackages,
+                tunnelMode = lastTunnelMode,
+                ipType = lastIpType,
+                showSpeedInNotification = lastShowSpeed,
+                wakeLockEnabled = lastWakeLock,
+                autoFailoverEnabled = lastAutoFailover,
+                autoSelectMode = lastAutoSelectMode,
+                failoverContextJson = lastFailoverContextJson,
+                xrayTunEngine = lastXrayTunEngine,
+                velaTunStack = lastVelaTunStack,
+                killSwitchEnabled = lastKillSwitchEnabled,
+                localProxyConfig = lastLocalProxyConfig,
+            )
         }
     }
 
     private suspend fun cleanupWorkerAndTunLocked() {
         killSwitchReconnectJob?.cancel()
         killSwitchReconnectJob = null
+        killSwitchRetryAttempt = 0
         stallProbeJob?.cancel()
         stallProbeJob = null
         stallDetector.reset()
@@ -1951,7 +1957,6 @@ class VelaVpnService : VpnService() {
         flushPendingMonthlyTraffic(force = true)
         unregisterNetworkCallback()
         releaseWakeLock()
-        val workerToStop = boundWorker
         val connToUnbind = workerConnection
         workerBindDeferred?.cancel()
         workerBindDeferred = null
@@ -1961,21 +1966,12 @@ class VelaVpnService : VpnService() {
         val pfdToClose = synchronized(tunLock) {
             activeTunPfd.also { activeTunPfd = null }
         }
-        // Avoid blocking main thread with runBlocking/Binder stopEngine (ANR risk on teardown).
-        if (workerToStop != null) {
-            Thread({
-                runCatching { workerToStop.stopEngine() }
-                if (connToUnbind != null) {
-                    runCatching { unbindService(connToUnbind) }
-                }
-                runCatching { pfdToClose?.close() }
-            }, "vela-vpn-teardown").start()
-        } else {
-            if (connToUnbind != null) {
-                runCatching { unbindService(connToUnbind) }
-            }
-            runCatching { pfdToClose?.close() }
+        // Only unbind the old connection (triggers BaseVpnWorkerService.onUnbind scoped to that binding)
+        // instead of racing a newly started service with a stale worker.stopEngine() call.
+        if (connToUnbind != null) {
+            runCatching { unbindService(connToUnbind) }
         }
+        runCatching { pfdToClose?.close() }
         serviceScope.cancel()
         val currentStatus = VpnRuntimeState.status.value
         val coreForStatus = if (lastConfigJson != null) lastCoreType else activeCoreType

@@ -36,36 +36,43 @@ class BootCompletedReceiver : BroadcastReceiver() {
             return
         }
 
-        val prefs = runCatching {
-            EntryPointAccessors.fromApplication(appCtx, BootReceiverEntryPoint::class.java).prefsStore()
-        }.getOrNull() ?: return
+        val pendingResult = goAsync()
+        Thread({
+            try {
+                val prefs = runCatching {
+                    EntryPointAccessors.fromApplication(appCtx, BootReceiverEntryPoint::class.java).prefsStore()
+                }.getOrNull() ?: return@Thread
 
-        val vpnPrepared = prefs.tunnelMode == TunnelMode.PROXY_ONLY || VpnService.prepare(appCtx) == null
-        val alreadyRunning = isVpnAlreadyRunning(appCtx)
+                val vpnPrepared = prefs.tunnelMode == TunnelMode.PROXY_ONLY || VpnService.prepare(appCtx) == null
+                val alreadyRunning = isVpnAlreadyRunning(appCtx)
 
-        if (!AlwaysOnVpnPolicy.shouldAutoStartOnBoot(
-                action = action,
-                autoStartOnBoot = prefs.autoStartOnBoot,
-                isUserUnlocked = unlocked,
-                vpnPermissionPrepared = vpnPrepared,
-                isServiceAlreadyRunning = alreadyRunning,
-            )
-        ) {
-            return
-        }
+                if (!AlwaysOnVpnPolicy.shouldAutoStartOnBoot(
+                        action = action,
+                        autoStartOnBoot = prefs.autoStartOnBoot,
+                        isUserUnlocked = unlocked,
+                        vpnPermissionPrepared = vpnPrepared,
+                        isServiceAlreadyRunning = alreadyRunning,
+                    )
+                ) {
+                    return@Thread
+                }
 
-        runCatching {
-            val startIntent = Intent(appCtx, VelaVpnService::class.java).apply {
-                this.action = VelaVpnService.ACTION_BOOT_START
+                runCatching {
+                    val startIntent = Intent(appCtx, VelaVpnService::class.java).apply {
+                        this.action = VelaVpnService.ACTION_BOOT_START
+                    }
+                    ContextCompat.startForegroundService(appCtx, startIntent)
+                    VpnRuntimeState.appendLog("BootCompletedReceiver: requested VelaVpnService start ($action)", LogSource.APP)
+                }.onFailure { err ->
+                    VpnRuntimeState.appendLog(
+                        "BootCompletedReceiver: failed to start VelaVpnService (${err::class.java.simpleName}: ${err.message})",
+                        LogSource.APP,
+                    )
+                }
+            } finally {
+                pendingResult.finish()
             }
-            ContextCompat.startForegroundService(appCtx, startIntent)
-            VpnRuntimeState.appendLog("BootCompletedReceiver: requested VelaVpnService start ($action)", LogSource.APP)
-        }.onFailure { err ->
-            VpnRuntimeState.appendLog(
-                "BootCompletedReceiver: failed to start VelaVpnService (${err::class.java.simpleName}: ${err.message})",
-                LogSource.APP,
-            )
-        }
+        }, "vela-boot-receiver").start()
     }
 
     private fun isVpnAlreadyRunning(context: Context): Boolean {

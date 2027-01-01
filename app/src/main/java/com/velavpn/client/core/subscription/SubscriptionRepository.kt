@@ -517,26 +517,44 @@ class SubscriptionRepository @Inject constructor(
         }
     }
 
-    private fun readBodyLimited(resp: okhttp3.Response, maxBytes: Int = 10 * 1024 * 1024): String {
-        val body = resp.body ?: return ""
-        val declaredLen = body.contentLength()
-        if (declaredLen > maxBytes) {
-            throw IllegalStateException("Response too large ($declaredLen bytes, limit $maxBytes)")
-        }
-        val source = body.byteStream()
-        val out = java.io.ByteArrayOutputStream()
-        val buf = ByteArray(8192)
-        var total = 0
+    private fun readBodyLimited(resp: okhttp3.Response, maxBytes: Long = 10L * 1024L * 1024L): String =
+        com.velavpn.client.core.vpn.BoundedHttpReader.readResponseTextLimited(
+            response = resp,
+            maxBytes = maxBytes,
+            label = "subscription",
+        )
+
+    private fun executeWithoutCrossOriginDeviceHeaders(
+        client: okhttp3.OkHttpClient,
+        initialRequest: Request,
+        maxRedirects: Int = 5,
+    ): okhttp3.Response {
+        val noRedirectClient = client.newBuilder().followRedirects(false).followSslRedirects(false).build()
+        val initialUrl = initialRequest.url
+        var currentReq = initialRequest
+        var redirects = 0
         while (true) {
-            val read = source.read(buf)
-            if (read <= 0) break
-            total += read
-            if (total > maxBytes) {
-                throw IllegalStateException("Response exceeded limit ($maxBytes bytes)")
+            val resp = noRedirectClient.newCall(currentReq).execute()
+            val location = resp.header("Location")
+            val isRedirect = resp.code in listOf(301, 302, 303, 307, 308) && !location.isNullOrBlank()
+            if (!isRedirect || redirects >= maxRedirects) {
+                return resp
             }
-            out.write(buf, 0, read)
+            val nextUrl = currentReq.url.resolve(location!!) ?: return resp
+            resp.close()
+            redirects++
+            val sameOrigin = nextUrl.scheme == initialUrl.scheme &&
+                nextUrl.host.equals(initialUrl.host, ignoreCase = true) &&
+                nextUrl.port == initialUrl.port
+            val nextBuilder = currentReq.newBuilder().url(nextUrl)
+            if (!sameOrigin) {
+                nextBuilder.removeHeader("x-hwid")
+                nextBuilder.removeHeader("x-device-os")
+                nextBuilder.removeHeader("x-ver-os")
+                nextBuilder.removeHeader("x-device-model")
+            }
+            currentReq = nextBuilder.build()
         }
-        return out.toString(Charsets.UTF_8.name())
     }
 
     private fun parseRoutingProfileFallbackKotlin(rawInput: String): RustCoreBridge.NativeParsedRoutingProfileDto {
@@ -1218,7 +1236,7 @@ class SubscriptionRepository @Inject constructor(
             for (client in clients) {
                 var gotHttpResponse = false
                 try {
-                    client.newCall(request).execute().use { resp ->
+                    executeWithoutCrossOriginDeviceHeaders(client, request).use { resp ->
                         gotHttpResponse = true
                         if (!resp.isSuccessful) {
                             lastHttpError = resp.code

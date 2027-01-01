@@ -125,10 +125,21 @@ impl KillSwitchManager {
         let _op = self.op_mu.lock().unwrap_or_else(|e| e.into_inner());
         let resolved_ips = resolve_endpoint_ips(server_host);
 
-        let backup = platform::snapshot_policy();
-        if let Some(path) = self.get_backup_path() {
-            if let Ok(json) = serde_json::to_vec(&backup) {
-                let _ = fs::write(&path, json);
+        // Preserve the original policy backup if Kill Switch is already active.
+        let already_active = *self.active.lock().unwrap_or_else(|e| e.into_inner());
+        let backup = if already_active {
+            self.get_backup_path()
+                .and_then(|p| fs::read_to_string(&p).ok())
+                .and_then(|raw| serde_json::from_str::<KillSwitchBackup>(&raw).ok())
+                .unwrap_or_else(platform::snapshot_policy)
+        } else {
+            platform::snapshot_policy()
+        };
+        if !already_active {
+            if let Some(path) = self.get_backup_path() {
+                if let Ok(json) = serde_json::to_vec(&backup) {
+                    let _ = fs::write(&path, json);
+                }
             }
         }
 
@@ -153,10 +164,13 @@ impl KillSwitchManager {
                 .and_then(|raw| serde_json::from_str::<KillSwitchBackup>(&raw).ok())
         });
         let res = platform::disable(backup_opt.as_ref());
-        if let Some(path) = self.get_backup_path() {
-            let _ = fs::remove_file(path);
+        // Only remove the policy backup and clear active state when firewall restore actually succeeded.
+        if res.is_ok() {
+            if let Some(path) = self.get_backup_path() {
+                let _ = fs::remove_file(path);
+            }
+            *self.active.lock().unwrap_or_else(|e| e.into_inner()) = false;
         }
-        *self.active.lock().unwrap_or_else(|e| e.into_inner()) = false;
         res
     }
 }

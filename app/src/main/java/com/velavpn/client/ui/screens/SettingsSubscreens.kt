@@ -142,9 +142,22 @@ internal fun SplitTunnelSubscreen(
     val presetPreview = remember(splitPackages, installedPackageNames) {
         SplitTunnelPresets.applyRuBanksAndGov(splitPackages, installedPackageNames)
     }
-    // Snapshot selection for initial sort order so toggling a row does not jump it out from under the finger.
-    val initialSelectedSnapshot = remember(installedApps.size, showOnlySelected, showSystemApps, query) {
-        splitPackages.toSet()
+    // Refresh sort snapshot when filters change or bulk actions (clear all / preset / pack) mutate multiple entries,
+    // while keeping single-row toggles pinned in place so rows don't jump out from under the finger.
+    var lastSplitSnapshot by remember { mutableStateOf(splitPackages.toSet()) }
+    var lastFilterKey by remember { mutableStateOf(Triple(showOnlySelected, showSystemApps, query)) }
+    val currentFilterKey = Triple(showOnlySelected, showSystemApps, query)
+    val initialSelectedSnapshot = if (
+        currentFilterKey != lastFilterKey ||
+        kotlin.math.abs(splitPackages.size - lastSplitSnapshot.size) > 1 ||
+        (splitPackages.isEmpty() && lastSplitSnapshot.isNotEmpty())
+    ) {
+        splitPackages.toSet().also {
+            lastSplitSnapshot = it
+            lastFilterKey = currentFilterKey
+        }
+    } else {
+        lastSplitSnapshot
     }
     val filteredApps = remember(installedApps, query, initialSelectedSnapshot, showOnlySelected, showSystemApps) {
         val q = query.trim().lowercase()
@@ -971,6 +984,14 @@ internal fun LogsSubscreen(
         val f = if (logFilter == null) logs else logs.filter { it.contains(logFilter!!.tag) }
         f.takeLast(120)
     }
+    val keyedLines = remember(displayed) {
+        val counts = HashMap<String, Int>(displayed.size)
+        displayed.map { line ->
+            val occ = counts.getOrDefault(line, 0)
+            counts[line] = occ + 1
+            "${line.hashCode()}_${line.length}_$occ" to line
+        }
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -1078,9 +1099,9 @@ internal fun LogsSubscreen(
             }
         } else {
             itemsIndexed(
-                items = displayed,
-                key = { idx, line -> "${idx}_${line.hashCode()}" },
-            ) { index, line ->
+                items = keyedLines,
+                key = { _, pair -> pair.first },
+            ) { index, (_, line) ->
                 val shape = when {
                     displayed.size == 1 -> RoundedCornerShape(18.dp)
                     index == 0 -> RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)

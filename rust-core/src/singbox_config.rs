@@ -680,7 +680,8 @@ fn build_proxy_outbound(spec: &ProxyOutboundSpec, options: &SingBoxBuildOptionsD
             }
         }
         ProxyProtocol::RawSingbox | ProxyProtocol::RawXray => {
-            obj.insert("type".to_string(), json!("direct"));
+            // Fail-closed: never fall back silently to unencrypted direct egress on missing/invalid raw JSON.
+            obj.insert("type".to_string(), json!("block"));
             obj.insert("tag".to_string(), json!(PROXY_TAG));
         }
     }
@@ -1093,8 +1094,13 @@ pub fn build_singbox_config(
         }));
     }
     if options.fake_ip_enabled {
+        let query_types = if options.ip_type.trim().eq_ignore_ascii_case(IP_TYPE_IPV4) {
+            json!(["A"])
+        } else {
+            json!(["A", "AAAA"])
+        };
         dns_rules.push(json!({
-            "query_type": ["A", "AAAA"],
+            "query_type": query_types,
             "server": "fakeip-dns"
         }));
     }
@@ -1146,7 +1152,6 @@ pub fn build_singbox_config(
     if options.block_quic_enabled && spec.protocol != ProxyProtocol::Hysteria2 {
         rules.push(json!({ "network": "udp", "port": 443, "action": "reject" }));
     }
-    rules.push(json!({ "ip_is_private": true, "outbound": DIRECT_TAG }));
     if options.routing_profiles_enabled {
         for rule in &options.custom_rules {
             if rule.enabled && !is_blank_str(&rule.pattern) {
@@ -1154,6 +1159,7 @@ pub fn build_singbox_config(
             }
         }
     }
+    rules.push(json!({ "ip_is_private": true, "outbound": DIRECT_TAG }));
     if effective_preset == PRESET_BYPASS {
         rules.push(json!({
             "rule_set": [format!("geosite-{country}"), format!("geoip-{country}")],

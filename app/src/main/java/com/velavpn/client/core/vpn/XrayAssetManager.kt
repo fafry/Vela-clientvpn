@@ -404,7 +404,8 @@ class XrayAssetManager @Inject constructor(
                     if (!isValidHttpsUrl(url)) {
                         throw IllegalArgumentException("Поддерживается только HTTPS")
                     }
-                    VpnRuntimeState.appendLog("Downloading $name from $url...", LogSource.XRAY)
+                    val safeHost = runCatching { android.net.Uri.parse(url).host }.getOrNull() ?: "custom"
+                    VpnRuntimeState.appendLog("Downloading $name from $safeHost...", LogSource.XRAY)
                     val req = Request.Builder().url(url).build()
                     client.newCall(req).execute().use { resp ->
                         if (!resp.isSuccessful) {

@@ -231,7 +231,9 @@ class AppPrefsStore @Inject constructor(
             }
         }
         return try {
-            prefsBacking = createEncryptedPrefs(appContext)
+            synchronized(this) {
+                prefsBacking = createEncryptedPrefs(appContext)
+            }
             keystoreRecoveryRequired = false
             keystoreErrorMessage = null
             isUsingPlaintextFallback = false

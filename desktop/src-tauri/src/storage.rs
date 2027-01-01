@@ -37,7 +37,7 @@ impl Storage {
         Ok(dir)
     }
 
-    /// Removes leftover `ping-*.json` temp credential files from unclean exits.
+    /// Removes leftover `ping-*.json` and `run-*.json` temp credential files from unclean exits.
     pub fn cleanup_stale_ping_files(&self) {
         let dir = self.app_data_dir.join("runtime");
         let Ok(entries) = fs::read_dir(&dir) else {
@@ -47,7 +47,7 @@ impl Storage {
             let path = entry.path();
             if path.is_file() {
                 if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                    if name.starts_with("ping-") && name.ends_with(".json") {
+                    if (name.starts_with("ping-") || name.starts_with("run-")) && name.ends_with(".json") {
                         let _ = fs::remove_file(&path);
                     }
                 }

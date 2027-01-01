@@ -181,7 +181,11 @@ class NetworkDiagnosticsRunner @Inject constructor(
                         if (!resp.isSuccessful) {
                             lastErr = "HTTP ${resp.code} ($url)"
                         } else {
-                            val body = resp.body?.string().orEmpty().trim()
+                            val body = com.velavpn.client.core.vpn.BoundedHttpReader.readResponseTextLimited(
+                                response = resp,
+                                maxBytes = com.velavpn.client.core.vpn.BoundedHttpReader.REAL_IP_MAX_BYTES,
+                                label = "diag-ip",
+                            ).trim()
                             val ip = if (url.endsWith("/trace")) {
                                 body.lines()
                                     .firstOrNull { it.startsWith("ip=") }

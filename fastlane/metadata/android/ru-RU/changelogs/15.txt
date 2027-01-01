@@ -1,0 +1,3 @@
+• Регрессии v1.5.4: generation-тег TUN FD, Clash API secret и proxy-out, backoff Kill Switch, безопасный onDestroy, guard в ServiceConnection и activeEngine, Split Tunnel снапшот, ключи Logs.
+• Android: снятие HWID при редиректах, сброс stale proxy, bounded diag, маскировка geo URL, goAsync в BootReceiver.
+• rust-core/Desktop: fail-closed fallback, порядок custom_rules, IPv6/URL/mux, FIRST_PIPE_INSTANCE, IPC running=false, IPv6 gateway, KS backup.

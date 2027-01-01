@@ -59,7 +59,7 @@ func (p *pipeConn) Write(b []byte) (int, error) {
 	return int(n), err
 }
 
-func createSecureNamedPipe() (windows.Handle, error) {
+func createSecureNamedPipe(firstInstance bool) (windows.Handle, error) {
 	namePtr, err := windows.UTF16PtrFromString(windowsPipePath)
 	if err != nil {
 		return 0, err
@@ -73,9 +73,13 @@ func createSecureNamedPipe() (windows.Handle, error) {
 		SecurityDescriptor: sd,
 		InheritHandle:      0,
 	}
+	openMode := uint32(windows.PIPE_ACCESS_DUPLEX)
+	if firstInstance {
+		openMode |= windows.FILE_FLAG_FIRST_PIPE_INSTANCE
+	}
 	h, err := windows.CreateNamedPipe(
 		namePtr,
-		windows.PIPE_ACCESS_DUPLEX,
+		openMode,
 		windows.PIPE_TYPE_BYTE|windows.PIPE_READMODE_BYTE|windows.PIPE_WAIT|windows.PIPE_REJECT_REMOTE_CLIENTS,
 		windows.PIPE_UNLIMITED_INSTANCES,
 		64*1024,
@@ -91,6 +95,7 @@ func createSecureNamedPipe() (windows.Handle, error) {
 
 func serveWindowsPipeLoop(stopCh <-chan struct{}, ctrl *serviceController, emitter *jsonEmitter) {
 	emitter.log("info", "Windows IPC pipe listening on "+windowsPipePath)
+	first := true
 	for {
 		select {
 		case <-stopCh:
@@ -99,12 +104,18 @@ func serveWindowsPipeLoop(stopCh <-chan struct{}, ctrl *serviceController, emitt
 		default:
 		}
 
-		h, err := createSecureNamedPipe()
+		h, err := createSecureNamedPipe(first)
 		if err != nil {
 			emitter.log("error", "pipe error: "+err.Error())
-			time.Sleep(500 * time.Millisecond)
+			if first {
+				// Fail loudly or back off if another process squatted the pipe name.
+				time.Sleep(time.Second)
+			} else {
+				time.Sleep(500 * time.Millisecond)
+			}
 			continue
 		}
+		first = false
 
 		err = windows.ConnectNamedPipe(h, nil)
 		if err != nil && err != windows.ERROR_PIPE_CONNECTED {

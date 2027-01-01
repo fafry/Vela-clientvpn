@@ -68,6 +68,7 @@ class SingBoxCoreEngine(
 
     @Volatile private var commandServer: CommandServer? = null
     @Volatile private var platformInterface: PlatformInterfaceWrapper? = null
+    @Volatile private var activeClashApiSecret: String? = null
     private var statsJob: Job? = null
     @Volatile private var initialized = false
 
@@ -106,6 +107,8 @@ class SingBoxCoreEngine(
 
         try {
             Libbox.checkConfig(configJson)
+            // Extract clash_api secret inside :singbox worker directly because VpnRuntimeState.clashApiSecret lives in :vpn/:main.
+            activeClashApiSecret = extractClashApiSecret(configJson)
             val wrapper = PlatformInterfaceWrapper(
                 context = context,
                 splitMode = splitMode,
@@ -160,6 +163,7 @@ class SingBoxCoreEngine(
         runCatching { commandServer?.closeService() }
         runCatching { commandServer?.close() }
         commandServer = null
+        activeClashApiSecret = null
         platformInterface?.closeTunDescriptor()
         platformInterface = null
         _statsFlow.value = CoreTrafficStats()
@@ -231,27 +235,33 @@ class SingBoxCoreEngine(
 
     private fun queryClashApiDelay(testUrl: String): Long = runCatching {
         val encodedUrl = URLEncoder.encode(testUrl, "UTF-8")
-        val endpoint = "http://127.0.0.1:9090/proxies/proxy/delay?timeout=3000&url=$encodedUrl"
-        val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 3500
-            readTimeout = 3500
-            requestMethod = "GET"
-            VpnRuntimeState.clashApiSecret?.takeIf { it.isNotBlank() }?.let {
-                setRequestProperty("Authorization", "Bearer $it")
+        // ConfigBuilder uses PROXY_TAG = "proxy-out"; fall back to "proxy" for raw sing-box configs.
+        val secret = activeClashApiSecret ?: VpnRuntimeState.clashApiSecret
+        for (tag in listOf("proxy-out", "proxy")) {
+            val endpoint = "http://127.0.0.1:9090/proxies/$tag/delay?timeout=3000&url=$encodedUrl"
+            val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 3500
+                readTimeout = 3500
+                requestMethod = "GET"
+                secret?.takeIf { it.isNotBlank() }?.let {
+                    setRequestProperty("Authorization", "Bearer $it")
+                }
+            }
+            try {
+                if (conn.responseCode == 404) continue
+                if (conn.responseCode !in 200..299) return@runCatching -1L
+                val body = BoundedHttpReader.readHttpUrlConnectionTextLimited(
+                    connection = conn,
+                    maxBytes = BoundedHttpReader.CLASH_API_MAX_BYTES,
+                    label = "clash-api/delay",
+                )
+                return@runCatching Json.parseToJsonElement(body).jsonObject["delay"]?.jsonPrimitive?.intOrNull
+                    ?.takeIf { it > 0 }?.toLong() ?: -1L
+            } finally {
+                conn.disconnect()
             }
         }
-        try {
-            if (conn.responseCode !in 200..299) return@runCatching -1L
-            val body = BoundedHttpReader.readHttpUrlConnectionTextLimited(
-                connection = conn,
-                maxBytes = BoundedHttpReader.CLASH_API_MAX_BYTES,
-                label = "clash-api/delay",
-            )
-            Json.parseToJsonElement(body).jsonObject["delay"]?.jsonPrimitive?.intOrNull
-                ?.takeIf { it > 0 }?.toLong() ?: -1L
-        } finally {
-            conn.disconnect()
-        }
+        -1L
     }.getOrDefault(-1L)
 
     override fun onNetworkChanged() {
@@ -260,11 +270,12 @@ class SingBoxCoreEngine(
     }
 
     private fun queryClashApiTotals(): Pair<Long, Long>? = runCatching {
+        val secret = activeClashApiSecret ?: VpnRuntimeState.clashApiSecret
         val conn = (URL("http://127.0.0.1:9090/connections").openConnection() as HttpURLConnection).apply {
             connectTimeout = 800
             readTimeout = 800
             requestMethod = "GET"
-            VpnRuntimeState.clashApiSecret?.takeIf { it.isNotBlank() }?.let {
+            secret?.takeIf { it.isNotBlank() }?.let {
                 setRequestProperty("Authorization", "Bearer $it")
             }
         }
@@ -291,6 +302,13 @@ class SingBoxCoreEngine(
             val up = obj["uploadTotal"]?.jsonPrimitive?.longOrNull ?: return@runCatching null
             val down = obj["downloadTotal"]?.jsonPrimitive?.longOrNull ?: return@runCatching null
             up.coerceAtLeast(0L) to down.coerceAtLeast(0L)
+        }.getOrNull()
+
+        internal fun extractClashApiSecret(configJson: String): String? = runCatching {
+            val root = Json.parseToJsonElement(configJson).jsonObject
+            val experimental = root["experimental"]?.jsonObject ?: return@runCatching null
+            val clash = experimental["clash_api"]?.jsonObject ?: return@runCatching null
+            clash["secret"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
         }.getOrNull()
     }
 

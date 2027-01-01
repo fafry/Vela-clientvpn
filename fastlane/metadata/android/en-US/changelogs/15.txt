@@ -1,0 +1,3 @@
+• Fixed v1.5.4 regressions: tagged TUN FD claim, sing-box Clash secret & proxy-out delay, real Kill Switch backoff, safe teardown, ServiceConnection & activeEngine guards, Split Tunnel snapshot, Logs keys.
+• Android: strip HWID on redirects, clear stale proxy state, bounded diag reads, sanitized geo URLs, BootReceiver goAsync.
+• rust-core/Desktop: fail-closed raw fallback, custom_rules order, IPv6/URL/mux fixes, FIRST_PIPE_INSTANCE, IPC running=false, IPv6 gw, KS backup safety.

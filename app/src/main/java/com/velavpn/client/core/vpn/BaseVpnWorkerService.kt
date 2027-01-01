@@ -40,8 +40,10 @@ abstract class BaseVpnWorkerService : Service() {
 
     @Volatile protected var activeHost: IVpnHostBridge? = null
     @Volatile protected var activeEngine: VpnCoreEngine? = null
+    private data class PendingTun(val gen: Long, val pfd: ParcelFileDescriptor?)
+
     @Volatile protected var workerTunPfd: ParcelFileDescriptor? = null
-    private val pendingTunPfd = AtomicReference<ParcelFileDescriptor?>()
+    private val pendingTunPfd = AtomicReference<PendingTun?>()
     @Volatile private var lastStats: CoreTrafficStats = CoreTrafficStats()
     private var startJob: Job? = null
     private var statsJob: Job? = null
@@ -101,13 +103,22 @@ abstract class BaseVpnWorkerService : Service() {
             activeHost = host
             val myGen = generation.incrementAndGet()
             // Replace and close any previously queued PFD synchronously so rapid restarts never leak FDs.
-            pendingTunPfd.getAndSet(tunFdOrNull)?.let { prev ->
+            pendingTunPfd.getAndSet(PendingTun(myGen, tunFdOrNull))?.pfd?.let { prev ->
                 runCatching { prev.close() }
             }
             startJob?.cancel()
             startJob = workerScope.launch {
                 try {
-                    val claimedTun = pendingTunPfd.getAndSet(null)
+                    // Claim ONLY the FD tagged with myGen so an older cancelled coroutine can never steal a newer FD.
+                    var claimedTun: ParcelFileDescriptor? = null
+                    while (true) {
+                        val cur = pendingTunPfd.get() ?: break
+                        if (cur.gen != myGen) break
+                        if (pendingTunPfd.compareAndSet(cur, null)) {
+                            claimedTun = cur.pfd
+                            break
+                        }
+                    }
                     if (myGen != generation.get()) {
                         runCatching { claimedTun?.close() }
                         return@launch
@@ -150,7 +161,7 @@ abstract class BaseVpnWorkerService : Service() {
 
         override fun stopEngine() {
             val myGen = generation.incrementAndGet()
-            pendingTunPfd.getAndSet(null)?.let { prev ->
+            pendingTunPfd.getAndSet(null)?.pfd?.let { prev ->
                 runCatching { prev.close() }
             }
             startJob?.cancel()
@@ -224,7 +235,7 @@ abstract class BaseVpnWorkerService : Service() {
 
     override fun onDestroy() {
         generation.incrementAndGet()
-        pendingTunPfd.getAndSet(null)?.let { prev ->
+        pendingTunPfd.getAndSet(null)?.pfd?.let { prev ->
             runCatching { prev.close() }
         }
         startJob?.cancel()

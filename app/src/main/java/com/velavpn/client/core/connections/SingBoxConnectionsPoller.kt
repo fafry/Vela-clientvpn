@@ -127,6 +127,8 @@ class SingBoxConnectionsPoller internal constructor(
                 }
                 if (activeIds.isNotEmpty()) {
                     seenIds.retainAll(activeIds)
+                } else {
+                    seenIds.clear()
                 }
             }
         } catch (e: CancellationException) {

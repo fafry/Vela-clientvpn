@@ -399,6 +399,7 @@ func (e *VelaEngine) StartAmneziaWG(
 	e.downlink.Store(0)
 	e.awgStatsAtNano.Store(0)
 	e.awgStatsGen.Add(1)
+	e.starting = false
 	e.running = true
 	e.mu.Unlock()
 

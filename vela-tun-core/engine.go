@@ -48,9 +48,12 @@ func claimActiveEngine(e *VelaEngine) error {
 	activeEngineMu.Lock()
 	defer activeEngineMu.Unlock()
 	prev := activeEngine.Load()
-	if prev != nil && prev != e && prev.isRunning() {
+	if prev != nil && prev != e && (prev.isRunning() || prev.isStarting()) {
 		return errors.New("velatun: another engine instance is already running")
 	}
+	e.mu.Lock()
+	e.starting = true
+	e.mu.Unlock()
 	activeEngine.Store(e)
 	return nil
 }
@@ -58,7 +61,19 @@ func claimActiveEngine(e *VelaEngine) error {
 func releaseActiveEngine(e *VelaEngine) {
 	activeEngineMu.Lock()
 	defer activeEngineMu.Unlock()
+	e.mu.Lock()
+	e.starting = false
+	e.mu.Unlock()
 	activeEngine.CompareAndSwap(e, nil)
+}
+
+func (e *VelaEngine) isStarting() bool {
+	if e == nil {
+		return false
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.starting
 }
 
 // VelaEngine owns an in-process Xray-core instance bound directly to a sing-tun stack.
@@ -80,6 +95,7 @@ type VelaEngine struct {
 	awgStatsAtNano atomic.Int64
 	awgStatsGen    atomic.Uint64
 	cancel         context.CancelFunc
+	starting       bool
 	running        bool
 
 	// Separate hot atomic counters onto distinct 64-byte cache lines to prevent
@@ -464,6 +480,7 @@ func (e *VelaEngine) Start(
 	e.nativeTun = native
 	e.tunStack = stack
 	e.cancel = cancel
+	e.starting = false
 	e.running = true
 	e.mu.Unlock()
 
@@ -513,6 +530,7 @@ func (e *VelaEngine) StartProxyOnly(
 	e.cancel = nil
 	e.uplink.Store(0)
 	e.downlink.Store(0)
+	e.starting = false
 	e.running = true
 	e.mu.Unlock()
 

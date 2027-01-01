@@ -426,6 +426,7 @@ impl CoreRunner {
             }
         }
 
+        #[cfg(debug_assertions)]
         for name in names {
             candidates.push(Path::new("binaries").join(name));
             candidates.push(Path::new("src-tauri").join("binaries").join(name));

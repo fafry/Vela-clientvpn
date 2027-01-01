@@ -100,12 +100,15 @@ pub fn build_wintun_candidates(
         }
     }
 
-    push_unique(PathBuf::from("binaries").join(WINDOWS_WINTUN_NAME));
-    push_unique(
-        PathBuf::from("src-tauri")
-            .join("binaries")
-            .join(WINDOWS_WINTUN_NAME),
-    );
+    #[cfg(debug_assertions)]
+    {
+        push_unique(PathBuf::from("binaries").join(WINDOWS_WINTUN_NAME));
+        push_unique(
+            PathBuf::from("src-tauri")
+                .join("binaries")
+                .join(WINDOWS_WINTUN_NAME),
+        );
+    }
 
     if include_service_dir {
         push_unique(PathBuf::from(WINDOWS_SERVICE_DIR).join(WINDOWS_WINTUN_NAME));
@@ -634,8 +637,13 @@ fn run_elevated_powershell_script(script_path: &Path, script_body: &str) -> (Opt
 }
 
 pub fn build_linux_install_command(daemon_path: &str) -> String {
+    let sanitized = daemon_path.replace(['\r', '\n'], "");
+    let escaped_exec = sanitized
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('%', "%%");
     let unit = format!(
-        "[Unit]\nDescription=Vela VPN TUN Service\nAfter=network-online.target\n\n[Service]\nExecStart={daemon_path} --service\nGroup=velavpn\nRestart=on-failure\nRuntimeDirectory=vela-vpn\nRuntimeDirectoryMode=0750\n\n[Install]\nWantedBy=multi-user.target\n"
+        "[Unit]\nDescription=Vela VPN TUN Service\nAfter=network-online.target\n\n[Service]\nExecStart=\"{escaped_exec}\" --service\nGroup=velavpn\nRestart=on-failure\nRuntimeDirectory=vela-vpn\nRuntimeDirectoryMode=0750\n\n[Install]\nWantedBy=multi-user.target\n"
     );
     let unit_esc = unit.replace('\'', "'\\''");
     format!(

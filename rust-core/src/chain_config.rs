@@ -169,6 +169,7 @@ pub fn build_xray_chain_config(
     exit_spec: &ProxyOutboundSpec,
     options: &XrayBuildOptionsDto,
 ) -> Result<String, String> {
+    crate::xray_config::validate_proxy_credentials(options)?;
     let entry_outbound = build_entry_outbound(entry_spec, options)?;
     let exit_outbound = build_exit_outbound(exit_spec, options)?;
 

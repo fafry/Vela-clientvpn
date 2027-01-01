@@ -497,11 +497,6 @@ pub fn url_decode_java(raw: &str) -> String {
     let mut i = 0usize;
     while i < bytes.len() {
         let b = bytes[i];
-        if b == b'+' {
-            out.push(b' ');
-            i += 1;
-            continue;
-        }
         if b == b'%' && i + 2 < bytes.len() {
             if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
                 if let Ok(v) = u8::from_str_radix(hex, 16) {

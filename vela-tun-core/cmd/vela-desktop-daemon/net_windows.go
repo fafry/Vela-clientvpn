@@ -33,8 +33,9 @@ func getDefaultGatewayV6() (netip.Addr, error) {
 	}
 	for _, line := range strings.Split(string(out), "\n") {
 		fields := strings.Fields(line)
-		if len(fields) >= 5 && fields[3] == "::/0" {
-			if addr, pErr := netip.ParseAddr(fields[4]); pErr == nil && addr.Is6() && !addr.IsUnspecified() {
+		// Columns: Publish | Type | Met | Prefix | Idx | Gateway/Interface
+		if len(fields) >= 6 && fields[3] == "::/0" {
+			if addr, pErr := netip.ParseAddr(fields[5]); pErr == nil && addr.Is6() && !addr.IsUnspecified() {
 				return addr, nil
 			}
 		}

@@ -20,6 +20,7 @@ class VpnNotificationActionReceiver : BroadcastReceiver() {
             appCtx.getSystemService(NotificationManager::class.java)
                 ?.cancel(VelaVpnService.NOTIFICATION_ID)
         }
+        VpnRuntimeState.updateStatus(VpnStatus.DISCONNECTED)
         VpnIpcBridge.persistState(
             context = appCtx,
             status = VpnStatus.DISCONNECTED,
@@ -28,8 +29,8 @@ class VpnNotificationActionReceiver : BroadcastReceiver() {
             coreType = null,
             error = null,
             clashApiSecret = null,
+            localProxyConfig = null,
         )
-        VpnRuntimeState.updateStatus(VpnStatus.DISCONNECTED)
         VpnWidgetUpdater.updateAllAsync(appCtx)
     }
 

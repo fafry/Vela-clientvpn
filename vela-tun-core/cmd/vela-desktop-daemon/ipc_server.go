@@ -34,7 +34,7 @@ type ipcResponse struct {
 	OK       bool   `json:"ok"`
 	Error    string `json:"error,omitempty"`
 	Version  string `json:"version,omitempty"`
-	Running  bool   `json:"running,omitempty"`
+	Running  bool   `json:"running"`
 	Mode     string `json:"mode,omitempty"`
 	Protocol string `json:"protocol,omitempty"`
 	RxBytes  uint64 `json:"rxBytes,omitempty"`
@@ -84,6 +84,21 @@ func validateIPCStart(req *ipcRequest) error {
 	proto := strings.ToLower(strings.TrimSpace(req.Protocol))
 	if proto != "" && proto != "xray" && proto != "amneziawg" && proto != "awg" {
 		return fmt.Errorf("unsupported protocol %q", proto)
+	}
+	// Reject log.access / log.error file paths in privileged IPC configs (blocks arbitrary file writes as SYSTEM/root).
+	var top struct {
+		Log struct {
+			Access string `json:"access"`
+			Error  string `json:"error"`
+		} `json:"log"`
+	}
+	if err := json.Unmarshal([]byte(req.Config), &top); err == nil {
+		if a := strings.TrimSpace(top.Log.Access); a != "" && !strings.EqualFold(a, "none") {
+			return errors.New("log.access file path is forbidden in IPC mode")
+		}
+		if e := strings.TrimSpace(top.Log.Error); e != "" && !strings.EqualFold(e, "none") {
+			return errors.New("log.error file path is forbidden in IPC mode")
+		}
 	}
 	return nil
 }

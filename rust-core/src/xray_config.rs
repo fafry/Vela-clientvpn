@@ -509,7 +509,8 @@ pub fn is_xray_mux_supported(spec: &ProxyOutboundSpec) -> bool {
 }
 
 pub fn is_mux_supported_raw_outbound(obj: &Map<String, Value>) -> bool {
-    if protocol_of(obj) == "hysteria2" {
+    let p = protocol_of(obj);
+    if p == "hysteria2" || p == "hysteria" {
         return false;
     }
     let settings = match obj.get("settings").and_then(|v| v.as_object()) {
@@ -834,7 +835,15 @@ pub fn normalize_xray_json(raw: &str, options: &XrayBuildOptionsDto) -> Result<S
 
     // 6a. Optional Vela routing overlay on top of raw Xray JSON.
     if options.apply_routing_to_raw_json {
-        let overlay = build_vela_overlay_rules_xray(options);
+        let primary_tag = primary_proxy_tag(&root);
+        let mut overlay = build_vela_overlay_rules_xray(options);
+        for r in &mut overlay {
+            if let Some(m) = r.as_object_mut() {
+                if m.get("outboundTag").and_then(Value::as_str) == Some("proxy") {
+                    m.insert("outboundTag".to_string(), json!(primary_tag));
+                }
+            }
+        }
         if !overlay.is_empty() {
             let mut routing = root
                 .get("routing")
@@ -1089,11 +1098,7 @@ pub fn normalize_xray_json_finish(mut root: Map<String, Value>) -> Result<String
     serde_json::to_string_pretty(&Value::Object(root)).map_err(|e| e.to_string())
 }
 
-/// Builds a full standalone Xray config for a single outbound spec.
-pub fn build_xray_config(
-    spec: &ProxyOutboundSpec,
-    options: &XrayBuildOptionsDto,
-) -> Result<String, String> {
+pub(crate) fn validate_proxy_credentials(options: &XrayBuildOptionsDto) -> Result<(), String> {
     if non_blank(&options.socks_username).is_some() != non_blank(&options.socks_password).is_some()
     {
         return Err(
@@ -1107,6 +1112,15 @@ pub fn build_xray_config(
                 .to_string(),
         );
     }
+    Ok(())
+}
+
+/// Builds a full standalone Xray config for a single outbound spec.
+pub fn build_xray_config(
+    spec: &ProxyOutboundSpec,
+    options: &XrayBuildOptionsDto,
+) -> Result<String, String> {
+    validate_proxy_credentials(options)?;
     if spec.protocol == ProxyProtocol::RawXray {
         if let Some(raw) = spec.raw_full_config_json.as_deref() {
             if !raw.trim().is_empty() {

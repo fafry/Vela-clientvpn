@@ -529,12 +529,7 @@ pub fn encode_routing_profile(
 
     let clean_name = name.trim().to_string();
 
-    let enabled_only: Vec<&RoutingRuleDto> = rules.iter().filter(|r| r.enabled).collect();
-    let selected: Vec<&RoutingRuleDto> = if enabled_only.is_empty() {
-        rules.iter().collect()
-    } else {
-        enabled_only
-    };
+    let selected: Vec<&RoutingRuleDto> = rules.iter().filter(|r| r.enabled).collect();
 
     let mut direct: Vec<String> = Vec::new();
     let mut proxy: Vec<String> = Vec::new();

@@ -153,12 +153,12 @@ func startDesktopAwg(rawJSON string, emitter *jsonEmitter) (activeSession, error
 		}
 	}
 
-	// Configure TUN addresses, DNS and default route(s) with guaranteed rollback on error.
+	// Mark defaultRoute before configureAwgInterface so partial failure always rolls back routes/DNS.
+	sess.defaultRoute = true
 	if err := configureAwgInterface(ifName, addresses, cfg.DNS, mtu, enableIPv6); err != nil {
 		_ = sess.Stop()
 		return nil, fmt.Errorf("awg: configure interface %s: %w", ifName, err)
 	}
-	sess.defaultRoute = true
 
 	emitter.log("info", fmt.Sprintf("AmneziaWG Direct L3 active on %s (mtu=%d, ipv6=%v, bypass=%d)", ifName, mtu, enableIPv6, len(sess.bypassRoutes)))
 	return sess, nil

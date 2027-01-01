@@ -81,6 +81,7 @@ fn parse_host_port(raw: &str, default_port: i32) -> (String, i32) {
                 let port = rest
                     .strip_prefix(':')
                     .and_then(|p| p.parse::<i32>().ok())
+                    .filter(|p| (1..=65535).contains(p))
                     .unwrap_or(default_port);
                 return (host, port);
             }
@@ -93,6 +94,10 @@ fn parse_host_port(raw: &str, default_port: i32) -> (String, i32) {
             value.trim_matches(|c| c == '[' || c == ']').to_string(),
             default_port,
         );
+    }
+    // Unbracketed IPv6 literals contain multiple colons and must not be split at the last colon.
+    if value.matches(':').count() > 1 {
+        return (value.to_string(), default_port);
     }
     if let Some(idx) = value.rfind(':') {
         if idx > 0 {
