@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 
 	_ "github.com/xtls/xray-core/main/distro/all"
 
@@ -39,8 +40,26 @@ var (
 	lastAssetDir          string
 	delayMemoryApplied    bool
 	startInstanceMu       sync.Mutex
+	activeEngineMu        sync.Mutex
 	activeEngine          atomic.Pointer[VelaEngine]
 )
+
+func claimActiveEngine(e *VelaEngine) error {
+	activeEngineMu.Lock()
+	defer activeEngineMu.Unlock()
+	prev := activeEngine.Load()
+	if prev != nil && prev != e && prev.isRunning() {
+		return errors.New("velatun: another engine instance is already running")
+	}
+	activeEngine.Store(e)
+	return nil
+}
+
+func releaseActiveEngine(e *VelaEngine) {
+	activeEngineMu.Lock()
+	defer activeEngineMu.Unlock()
+	activeEngine.CompareAndSwap(e, nil)
+}
 
 // VelaEngine owns an in-process Xray-core instance bound directly to a sing-tun stack.
 type VelaEngine struct {
@@ -55,13 +74,20 @@ type VelaEngine struct {
 	awgTun         awgtun.Device
 	awgBind        awgconn.Bind
 	awgMode        bool
+	awgEndpoint    string
+	awgPeerPubHex  string
+	awgResolvedEP  string
 	awgStatsAtNano atomic.Int64
 	awgStatsGen    atomic.Uint64
 	cancel         context.CancelFunc
 	running        bool
 
+	// Separate hot atomic counters onto distinct 64-byte cache lines to prevent
+	// false sharing across ARM64 big.LITTLE cores during full-duplex transfers.
 	uplink    atomic.Uint64
+	_         [56]byte
 	downlink  atomic.Uint64
+	_         [56]byte
 	blockIpv6 atomic.Bool
 
 	throttler *eventThrottler
@@ -128,6 +154,9 @@ func (e *VelaEngine) ResetNetwork() {
 	stack := e.tunStack
 	awgDev := e.awgDevice
 	isAwg := e.awgMode
+	awgEp := e.awgEndpoint
+	awgPubHex := e.awgPeerPubHex
+	awgResolved := e.awgResolvedEP
 	running := e.running
 	e.mu.Unlock()
 
@@ -135,9 +164,34 @@ func (e *VelaEngine) ResetNetwork() {
 		return
 	}
 	if isAwg && awgDev != nil {
-		if err := awgDev.BindUpdate(); err != nil {
+		// Re-resolve hostname endpoints on Wi-Fi <-> LTE or IPv4 <-> NAT64 handoff
+		// so AmneziaWG does not stay pinned to a stale IP address.
+		if awgEp != "" && awgPubHex != "" && isHostnameEndpoint(awgEp) {
+			rCtx, rCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			if newEp, rErr := resolveEndpointIP(rCtx, awgEp); rErr == nil && newEp != "" && newEp != awgResolved {
+				if ipcErr := awgDev.IpcSet(fmt.Sprintf("public_key=%s\nendpoint=%s\n", awgPubHex, newEp)); ipcErr == nil {
+					e.mu.Lock()
+					if e.awgDevice == awgDev {
+						e.awgResolvedEP = newEp
+					}
+					e.mu.Unlock()
+					if cb := e.getCallback(); cb != nil {
+						cb.OnLog("info", "velatun/awg: endpoint IP refreshed on network change")
+					}
+				}
+			}
+			rCancel()
+		}
+
+		bindErr := awgDev.BindUpdate()
+		if bindErr != nil {
+			// Retry once after a brief settle delay for transient Android handoff errors.
+			time.Sleep(150 * time.Millisecond)
+			bindErr = awgDev.BindUpdate()
+		}
+		if bindErr != nil {
 			if cb := e.getCallback(); cb != nil {
-				cb.OnLog("warning", fmt.Sprintf("velatun/awg: BindUpdate warning: %v", err))
+				cb.OnLog("warning", fmt.Sprintf("velatun/awg: BindUpdate warning: %v", bindErr))
 			}
 		}
 		awgDev.SendKeepalivesToPeersWithCurrentKeypair()
@@ -170,6 +224,17 @@ const (
 	minGoMemoryLimitMB int32 = 96
 	maxGoMemoryLimitMB int32 = 256
 )
+
+func resolveGoGCPercent(memoryLimitMB int32) int {
+	switch {
+	case memoryLimitMB <= minGoMemoryLimitMB:
+		return 50
+	case memoryLimitMB <= 128:
+		return 75
+	default:
+		return 100
+	}
+}
 
 func clampGoMemoryLimitMB(memoryLimitMB int32) int32 {
 	if memoryLimitMB <= 0 {
@@ -210,7 +275,7 @@ func (e *VelaEngine) initEnv(assetDir string, memoryLimitMB int32, force bool) {
 	if force || (!delayMemoryApplied && !runningOther) {
 		memMB := clampGoMemoryLimitMB(memoryLimitMB)
 		debug.SetMemoryLimit(int64(memMB) * 1024 * 1024)
-		debug.SetGCPercent(50)
+		debug.SetGCPercent(resolveGoGCPercent(memMB))
 		delayMemoryApplied = true
 	}
 	globalEnvMu.Unlock()
@@ -269,7 +334,8 @@ func (h *xrayLogHandler) Handle(msg commonlog.Message) {
 	// Intercept AccessMessage emitted synchronously at the end of Xray's
 	// routedDispatch (after sniffing and router.PickRoute complete).
 	// Pop once via LoadAndDelete so Live Connections gets the real outbound tag
-	// and sniffed domain with zero per-packet hooks or races.
+	// and sniffed domain with zero per-packet hooks or races, and avoid
+	// forwarding high-frequency per-connection access lines over JNI.
 	if am, ok := msg.(*commonlog.AccessMessage); ok {
 		if v, loaded := pendingRoutes.LoadAndDelete(am); loaded {
 			if pr, ok := v.(*pendingRoute); ok && pr != nil && pr.engine != nil {
@@ -277,6 +343,36 @@ func (h *xrayLogHandler) Handle(msg commonlog.Message) {
 				pr.engine.emitConnEvent(pr.network, target, out)
 			}
 		}
+		return
+	}
+
+	// Fast path for GeneralMessage: skip debug formatting/allocations and JNI calls.
+	if gm, ok := msg.(*commonlog.GeneralMessage); ok {
+		if gm.Severity == commonlog.Severity_Debug {
+			return
+		}
+		cb := activeCallback()
+		if cb == nil {
+			return
+		}
+		text := strings.TrimSpace(gm.String())
+		if text == "" {
+			return
+		}
+		level := "info"
+		switch gm.Severity {
+		case commonlog.Severity_Error:
+			level = "error"
+		case commonlog.Severity_Warning:
+			level = "warning"
+		}
+		cb.OnLog(level, text)
+		return
+	}
+
+	cb := activeCallback()
+	if cb == nil {
+		return
 	}
 	text := strings.TrimSpace(msg.String())
 	if text == "" {
@@ -284,10 +380,6 @@ func (h *xrayLogHandler) Handle(msg commonlog.Message) {
 	}
 	lower := strings.ToLower(text)
 	if strings.Contains(lower, "[debug]") {
-		return
-	}
-	cb := activeCallback()
-	if cb == nil {
 		return
 	}
 	level := "info"
@@ -332,8 +424,12 @@ func (e *VelaEngine) Start(
 
 	ctx, cancel := context.WithCancel(context.Background())
 
-	// Claim activeEngine right before StartInstance so dialer controller protects startup sockets.
-	activeEngine.Store(e)
+	// Claim activeEngine right before StartInstance so dialer controller protects startup sockets,
+	// without ever clobbering a different already-running engine.
+	if err := claimActiveEngine(e); err != nil {
+		cancel()
+		return err
+	}
 
 	startInstanceMu.Lock()
 	instance, err := core.StartInstance("json", []byte(configJson))
@@ -343,7 +439,7 @@ func (e *VelaEngine) Start(
 	startInstanceMu.Unlock()
 	if err != nil {
 		cancel()
-		activeEngine.CompareAndSwap(e, nil)
+		releaseActiveEngine(e)
 		return fmt.Errorf("velatun: start xray instance: %w", err)
 	}
 
@@ -360,7 +456,7 @@ func (e *VelaEngine) Start(
 		e.mu.Unlock()
 		_ = instance.Close()
 		cancel()
-		activeEngine.CompareAndSwap(e, nil)
+		releaseActiveEngine(e)
 		return err
 	}
 
@@ -397,14 +493,16 @@ func (e *VelaEngine) StartProxyOnly(
 		return errors.New("velatun: config json is empty")
 	}
 
-	activeEngine.Store(e)
+	if err := claimActiveEngine(e); err != nil {
+		return err
+	}
 
 	startInstanceMu.Lock()
 	instance, err := core.StartInstance("json", []byte(configJson))
 	commonlog.RegisterHandler(&xrayLogHandler{})
 	startInstanceMu.Unlock()
 	if err != nil {
-		activeEngine.CompareAndSwap(e, nil)
+		releaseActiveEngine(e)
 		return fmt.Errorf("velatun: start proxy-only xray instance: %w", err)
 	}
 
@@ -434,7 +532,7 @@ func (e *VelaEngine) stopLocked() error {
 	if e.instance == nil && e.tunStack == nil && e.nativeTun == nil && e.awgDevice == nil && e.awgTun == nil && !e.running {
 		e.mu.Unlock()
 		awgActive.CompareAndSwap(e, nil)
-		activeEngine.CompareAndSwap(e, nil)
+		releaseActiveEngine(e)
 		return nil
 	}
 	cancel := e.cancel
@@ -451,6 +549,9 @@ func (e *VelaEngine) stopLocked() error {
 	e.awgTun = nil
 	e.awgBind = nil
 	e.awgMode = false
+	e.awgEndpoint = ""
+	e.awgPeerPubHex = ""
+	e.awgResolvedEP = ""
 	e.running = false
 	e.mu.Unlock()
 
@@ -498,7 +599,7 @@ func (e *VelaEngine) stopLocked() error {
 
 	// A stopped engine must not stay the active one for global controllers.
 	awgActive.CompareAndSwap(e, nil)
-	activeEngine.CompareAndSwap(e, nil)
+	releaseActiveEngine(e)
 
 	return errors.Join(errs...)
 }

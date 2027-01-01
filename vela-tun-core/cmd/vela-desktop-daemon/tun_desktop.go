@@ -212,6 +212,8 @@ func buildExcludePrefixes(bypassIPs []netip.Addr) []netip.Prefix {
 	return prefixes
 }
 
+var desktopStartInstanceMu sync.Mutex
+
 func startXrayTun(configJSON string, meta desktopMetadata, emitter *jsonEmitter) (activeSession, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 
@@ -243,13 +245,15 @@ func startXrayTun(configJSON string, meta desktopMetadata, emitter *jsonEmitter)
 		emitter.log("warning", fmt.Sprintf("split tunneling per-app filtering is not yet enforced in Desktop TUN mode (configured: %s, %d apps; use domain/IP routing profiles)", meta.SplitTunnelMode, len(meta.SplitTunnelApps)))
 	}
 
+	desktopStartInstanceMu.Lock()
 	inst, err := core.StartInstance("json", []byte(configJSON))
+	commonlog.RegisterHandler(&desktopXrayLogHandler{emitter: emitter})
+	desktopStartInstanceMu.Unlock()
 	if err != nil {
 		cleanupRoutes()
 		cancel()
 		return nil, fmt.Errorf("start xray instance: %w", err)
 	}
-	commonlog.RegisterHandler(&desktopXrayLogHandler{emitter: emitter})
 
 	tunPrefix := netip.MustParsePrefix(desktopTunAddrV4)
 	dnsAddr := netip.MustParseAddr(desktopTunDNSV4)
@@ -467,6 +471,12 @@ func (h *desktopTunHandler) NewPacketConnectionEx(ctx context.Context, conn N.Pa
 	srcDest := toXrayDest(source, xnet.Network_UDP)
 	dstDest := toXrayDest(destination, xnet.Network_UDP)
 	dCtx := session.ContextWithInbound(ctx, &session.Inbound{Tag: "tun-in", Source: srcDest, Local: dstDest})
+	dCtx = session.ContextWithContent(dCtx, &session.Content{
+		SniffingRequest: session.SniffingRequest{
+			Enabled:                        true,
+			OverrideDestinationForProtocol: []string{"http", "tls", "quic", "fakedns"},
+		},
+	})
 	xrayPkt, err := core.DialUDP(dCtx, inst)
 	if err != nil {
 		finalErr = err

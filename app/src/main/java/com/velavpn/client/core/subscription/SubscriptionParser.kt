@@ -5,6 +5,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
@@ -290,7 +291,30 @@ object ProxyUriParser {
         val baseMeta = SubscriptionHeaderParser.parseHeaders(headers, fallbackTitle)
             .copy(isEncrypted = wasEncrypted)
 
-        RustCoreBridge.parseSubscriptionBodyOrNull(decrypted, baseMeta)?.let { return it }
+        // RustCoreBridge's NativeProxySpecDto currently omits WireGuard/AmneziaWG fields;
+        // bypass the fast path when WG/AWG content is detected (including base64 payloads).
+        val maybeDecodedForWg = if (
+            !decrypted.startsWith("{") &&
+            !decrypted.startsWith("[") &&
+            !decrypted.contains("://") &&
+            !decrypted.startsWith("happ://crypt", ignoreCase = true)
+        ) {
+            decodeBase64Text(decrypted)?.replace("\uFEFF", "")?.trim()
+        } else {
+            null
+        }
+        val hasWgContent = containsWireGuardContent(decrypted) ||
+            (maybeDecodedForWg != null && containsWireGuardContent(maybeDecodedForWg))
+        if (!hasWgContent) {
+            RustCoreBridge.parseSubscriptionBodyOrNull(decrypted, baseMeta)?.let { nativeParsed ->
+                if (nativeParsed.nodes.isNotEmpty() ||
+                    nativeParsed.meta.isEncrypted ||
+                    decrypted.startsWith("happ://crypt", ignoreCase = true)
+                ) {
+                    return nativeParsed
+                }
+            }
+        }
 
         if (decrypted.isEmpty() || decrypted.startsWith("happ://crypt", ignoreCase = true)) {
             return ParsedSubscription(meta = baseMeta, nodes = emptyList())
@@ -362,6 +386,20 @@ object ProxyUriParser {
     /* ---------------- wireguard / amneziawg ---------------- */
 
     private const val DEFAULT_WG_PORT = 51820
+
+    private val WG_URI_SCHEME_RE = Regex("(?i)\\b(?:wg|wireguard|awg|amneziawg)://")
+
+    internal fun containsWireGuardContent(text: String): Boolean {
+        if (text.isBlank()) return false
+        if (hasWireGuardConfBlock(text)) return true
+        if (WG_URI_SCHEME_RE.containsMatchIn(text)) return true
+        if ((text.startsWith("{") || text.startsWith("[")) &&
+            text.contains("wireguard", ignoreCase = true)
+        ) {
+            return true
+        }
+        return false
+    }
 
     internal fun hasWireGuardConfBlock(text: String): Boolean {
         var hasIface = false
@@ -711,25 +749,25 @@ object ProxyUriParser {
         val jsonText = if (trimmed.startsWith("{")) trimmed else decodeBase64Text(trimmed) ?: return null
         val obj = runCatching { jsonParser.parseToJsonElement(jsonText).jsonObject }.getOrNull() ?: return null
 
-        val host = obj["add"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val host = obj["add"].safeString()?.trim().orEmpty()
         if (host.isEmpty()) return null
-        val port = obj["port"]?.jsonPrimitive?.intOrNull
-            ?: obj["port"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+        val port = obj["port"].safeInt()
+            ?: obj["port"].safeString()?.toIntOrNull()
             ?: DEFAULT_PORT
-        val uuid = obj["id"]?.jsonPrimitive?.contentOrNull ?: return null
-        val alterId = obj["aid"]?.jsonPrimitive?.intOrNull
-            ?: obj["aid"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+        val uuid = obj["id"].safeString() ?: return null
+        val alterId = obj["aid"].safeInt()
+            ?: obj["aid"].safeString()?.toIntOrNull()
             ?: 0
-        val net = (obj["net"]?.jsonPrimitive?.contentOrNull ?: "tcp").lowercase()
-        val tls = obj["tls"]?.jsonPrimitive?.contentOrNull?.lowercase()
+        val net = (obj["net"].safeString() ?: "tcp").lowercase()
+        val tls = obj["tls"].safeString()?.lowercase()
         val tlsEnabled = tls == "tls" || tls == "1" || tls == "true"
-        val nodeName = obj["ps"]?.jsonPrimitive?.contentOrNull ?: fragment ?: "$host:$port"
-        val insecureRaw = obj["allowInsecure"]?.jsonPrimitive?.contentOrNull?.lowercase()
-            ?: obj["insecure"]?.jsonPrimitive?.contentOrNull?.lowercase()
+        val nodeName = obj["ps"].safeString() ?: fragment ?: "$host:$port"
+        val insecureRaw = obj["allowInsecure"].safeString()?.lowercase()
+            ?: obj["insecure"].safeString()?.lowercase()
         val insecure = insecureRaw == "1" || insecureRaw == "true" || insecureRaw == "yes"
-        val grpcService = obj["serviceName"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-            ?: obj["grpcServiceName"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-            ?: if (net == "grpc") obj["path"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } else null
+        val grpcService = obj["serviceName"].safeString()?.takeIf { it.isNotBlank() }
+            ?: obj["grpcServiceName"].safeString()?.takeIf { it.isNotBlank() }
+            ?: if (net == "grpc") obj["path"].safeString()?.takeIf { it.isNotBlank() } else null
 
         return build(
             protocol = ProxyProtocol.VMESS,
@@ -739,18 +777,18 @@ object ProxyUriParser {
             uuidOrPassword = uuid,
             network = net,
             tlsEnabled = tlsEnabled,
-            sni = obj["sni"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() },
+            sni = obj["sni"].safeString()?.takeIf { it.isNotBlank() },
             insecure = insecure,
-            pinnedPeerCertSha256 = (obj["pcs"] ?: obj["pinnedPeerCertSha256"])?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() },
-            verifyPeerCertByName = (obj["vcn"] ?: obj["verifyPeerCertByName"])?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() },
-            fingerprint = obj["fp"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() },
+            pinnedPeerCertSha256 = (obj["pcs"] ?: obj["pinnedPeerCertSha256"]).safeString()?.takeIf { it.isNotBlank() },
+            verifyPeerCertByName = (obj["vcn"] ?: obj["verifyPeerCertByName"]).safeString()?.takeIf { it.isNotBlank() },
+            fingerprint = obj["fp"].safeString()?.takeIf { it.isNotBlank() },
             alpn = parseAlpnElement(obj["alpn"]),
-            transportPath = obj["path"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() },
-            transportHost = obj["host"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() },
+            transportPath = obj["path"].safeString()?.takeIf { it.isNotBlank() },
+            transportHost = obj["host"].safeString()?.takeIf { it.isNotBlank() },
             grpcServiceName = grpcService,
             vmessAlterId = alterId,
-            vmessSecurity = obj["scy"]?.jsonPrimitive?.contentOrNull ?: "auto",
-            vmessHeaderType = obj["type"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() },
+            vmessSecurity = obj["scy"].safeString() ?: "auto",
+            vmessHeaderType = obj["type"].safeString()?.takeIf { it.isNotBlank() },
             rawUri = rawUri,
         )
     }
@@ -827,7 +865,7 @@ object ProxyUriParser {
         val detectedProtocol = detectJsonConfigFormat(fullJson) ?: ProxyProtocol.RAW_SINGBOX
         val topName = listOf("remarks", "remark", "name", "ps", "title", "description")
             .firstNotNullOfOrNull { key ->
-                root[key]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                root[key].safeString()?.trim()?.takeIf { it.isNotEmpty() }
             }
         val outbounds = root["outbounds"] as? JsonArray ?: emptyList<JsonElement>()
 
@@ -835,24 +873,24 @@ object ProxyUriParser {
         if (detectedProtocol == ProxyProtocol.RAW_XRAY) {
             val ignoredXray = setOf("direct", "freedom", "blackhole", "dns")
             val primary = outbounds.mapNotNull { it as? JsonObject }.firstOrNull { ob ->
-                val proto = ob["protocol"]?.jsonPrimitive?.contentOrNull?.lowercase().orEmpty()
+                val proto = ob["protocol"].safeString()?.lowercase().orEmpty()
                 proto.isNotEmpty() && proto !in ignoredXray
             }
             if (primary != null) {
-                val rawProto = primary["protocol"]?.jsonPrimitive?.contentOrNull?.lowercase().orEmpty()
+                val rawProto = primary["protocol"].safeString()?.lowercase().orEmpty()
                 val displayProto = normalizeProtocolBadge(rawProto)
                 val settings = primary["settings"] as? JsonObject
                 val vnextFirst = (settings?.get("vnext") as? JsonArray)?.firstOrNull() as? JsonObject
                 val srvFirst = (settings?.get("servers") as? JsonArray)?.firstOrNull() as? JsonObject
-                val host = vnextFirst?.get("address")?.jsonPrimitive?.contentOrNull
-                    ?: srvFirst?.get("address")?.jsonPrimitive?.contentOrNull
-                    ?: settings?.get("address")?.jsonPrimitive?.contentOrNull
+                val host = vnextFirst?.get("address").safeString()
+                    ?: srvFirst?.get("address").safeString()
+                    ?: settings?.get("address").safeString()
                     ?: "127.0.0.1"
-                val port = vnextFirst?.get("port")?.jsonPrimitive?.intOrNull
-                    ?: srvFirst?.get("port")?.jsonPrimitive?.intOrNull
-                    ?: settings?.get("port")?.jsonPrimitive?.intOrNull
+                val port = vnextFirst?.get("port").safeInt()
+                    ?: srvFirst?.get("port").safeInt()
+                    ?: settings?.get("port").safeInt()
                     ?: DEFAULT_PORT
-                val tagFallback = primary["tag"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                val tagFallback = primary["tag"].safeString()?.trim()?.takeIf { it.isNotEmpty() }
                 val nodeName = topName ?: tagFallback ?: "$host:$port"
                 val (flag, country) = CountryFlagResolver.resolve(nodeName)
                 result.add(
@@ -872,16 +910,16 @@ object ProxyUriParser {
         } else {
             val ignoredSing = setOf("direct", "freedom", "block", "blackhole", "dns", "selector", "urltest")
             val candidates = outbounds.mapNotNull { it as? JsonObject }.filter { ob ->
-                val type = ob["type"]?.jsonPrimitive?.contentOrNull?.lowercase().orEmpty()
+                val type = ob["type"].safeString()?.lowercase().orEmpty()
                 type.isNotEmpty() && type !in ignoredSing
             }
             val selected = if (topName != null) candidates.take(1) else candidates
             for (obj in selected) {
-                val type = obj["type"]?.jsonPrimitive?.contentOrNull?.lowercase().orEmpty()
+                val type = obj["type"].safeString()?.lowercase().orEmpty()
                 val displayProto = normalizeProtocolBadge(type)
-                val server = obj["server"]?.jsonPrimitive?.contentOrNull ?: "127.0.0.1"
-                val port = obj["server_port"]?.jsonPrimitive?.intOrNull ?: DEFAULT_PORT
-                val tagFallback = obj["tag"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                val server = obj["server"].safeString() ?: "127.0.0.1"
+                val port = obj["server_port"].safeInt() ?: DEFAULT_PORT
+                val tagFallback = obj["tag"].safeString()?.trim()?.takeIf { it.isNotEmpty() }
                 val nodeName = topName ?: tagFallback ?: type.uppercase()
                 val (flag, country) = CountryFlagResolver.resolve(nodeName)
                 result.add(
@@ -1192,8 +1230,12 @@ object ProxyUriParser {
         return if (!decoded.isNullOrBlank()) decoded else fallback.ifBlank { "Server" }
     }
 
-    private fun urlDecode(raw: String): String =
-        runCatching { URLDecoder.decode(raw, "UTF-8") }.getOrDefault(raw)
+    internal fun urlDecode(raw: String): String =
+        runCatching { URLDecoder.decode(raw.replace("+", "%2B"), "UTF-8") }.getOrDefault(raw)
+
+    private fun JsonElement?.safeString(): String? = (this as? JsonPrimitive)?.contentOrNull
+
+    private fun JsonElement?.safeInt(): Int? = (this as? JsonPrimitive)?.intOrNull
 
     private fun splitFragment(raw: String): Pair<String, String?> {
         val idx = raw.indexOf('#')
@@ -1218,7 +1260,7 @@ object ProxyUriParser {
         return raw.substring(0, idx) to map
     }
 
-    private fun parseHostPort(raw: String, defaultPort: Int = DEFAULT_PORT): Pair<String, Int> {
+    internal fun parseHostPort(raw: String, defaultPort: Int = DEFAULT_PORT): Pair<String, Int> {
         val value = raw.trim().trimEnd('/')
         if (value.isEmpty()) return "" to defaultPort
         if (value.startsWith("[")) {
@@ -1227,7 +1269,7 @@ object ProxyUriParser {
                 val host = value.substring(1, end)
                 val rest = value.substring(end + 1)
                 val port = if (rest.startsWith(":")) {
-                    rest.substring(1).toIntOrNull() ?: defaultPort
+                    rest.substring(1).toIntOrNull()?.takeIf { it in 1..65535 } ?: defaultPort
                 } else {
                     defaultPort
                 }
@@ -1235,12 +1277,17 @@ object ProxyUriParser {
             }
             return value.trim('[', ']') to defaultPort
         }
-        val idx = value.lastIndexOf(':')
-        if (idx > 0) {
-            val port = value.substring(idx + 1).toIntOrNull()
-            if (port != null && port in 1..65535) {
-                return value.substring(0, idx) to port
-            }
+        // Unbracketed IPv6 literal (multiple colons) must not be split at the last colon.
+        val colonCount = value.count { it == ':' }
+        if (colonCount > 1) {
+            return value to defaultPort
+        }
+        if (colonCount == 1) {
+            val idx = value.indexOf(':')
+            val host = value.substring(0, idx)
+            val portStr = value.substring(idx + 1)
+            val port = portStr.toIntOrNull()?.takeIf { it in 1..65535 } ?: defaultPort
+            return host to port
         }
         return value to defaultPort
     }
@@ -1259,8 +1306,8 @@ object ProxyUriParser {
     private fun parseAlpnElement(elem: JsonElement?): List<String> {
         if (elem == null) return emptyList()
         return when (elem) {
-            is JsonArray -> elem.mapNotNull { it.jsonPrimitive.contentOrNull?.trim() }.filter { it.isNotEmpty() }
-            else -> parseAlpn(elem.jsonPrimitive.contentOrNull)
+            is JsonArray -> elem.mapNotNull { it.safeString()?.trim() }.filter { it.isNotEmpty() }
+            else -> parseAlpn(elem.safeString())
         }
     }
 

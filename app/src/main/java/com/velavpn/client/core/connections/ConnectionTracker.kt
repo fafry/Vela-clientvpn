@@ -23,8 +23,17 @@ data class ConnectionEvent(
 
 class ConnectionLogBuffer(private val maxSize: Int = MAX_CONNECTION_EVENTS) {
 
+    private data class GroupKey(
+        val hostLower: String,
+        val port: Int,
+        val networkLower: String,
+        val outboundLower: String,
+    )
+
     private val lock = Any()
     private val idGen = AtomicLong(0L)
+    private val groupedMap = LinkedHashMap<GroupKey, ConnectionEvent>(maxSize.coerceAtLeast(16), 0.75f, false)
+    private val rawDeque = ArrayDeque<ConnectionEvent>(maxSize.coerceAtLeast(16))
 
     private val _events = MutableStateFlow<List<ConnectionEvent>>(emptyList())
     val events: StateFlow<List<ConnectionEvent>> = _events.asStateFlow()
@@ -41,12 +50,46 @@ class ConnectionLogBuffer(private val maxSize: Int = MAX_CONNECTION_EVENTS) {
 
     fun setGroupByDomain(enabled: Boolean) {
         synchronized(lock) {
+            if (_groupByDomain.value == enabled) return
             _groupByDomain.value = enabled
+            if (enabled) {
+                groupedMap.clear()
+                for (ev in rawDeque.asReversed()) {
+                    val key = GroupKey(
+                        hostLower = ev.host.lowercase(),
+                        port = ev.port,
+                        networkLower = ev.network.trim().lowercase(),
+                        outboundLower = ev.outbound.lowercase(),
+                    )
+                    val prev = groupedMap.remove(key)
+                    groupedMap[key] = if (prev != null) {
+                        prev.copy(
+                            rawTag = ev.rawTag.ifBlank { prev.rawTag },
+                            core = ev.core,
+                            timestamp = maxOf(prev.timestamp, ev.timestamp),
+                            hitCount = prev.hitCount + ev.hitCount,
+                        )
+                    } else {
+                        ev
+                    }
+                }
+                trimGroupedLocked()
+                _events.value = groupedSnapshotLocked()
+            } else {
+                rawDeque.clear()
+                for (ev in groupedMap.values) {
+                    rawDeque.addFirst(ev)
+                }
+                while (rawDeque.size > maxSize) rawDeque.removeLast()
+                _events.value = ArrayList(rawDeque)
+            }
         }
     }
 
     fun clear() {
         synchronized(lock) {
+            groupedMap.clear()
+            rawDeque.clear()
             _events.value = emptyList()
         }
     }
@@ -65,19 +108,16 @@ class ConnectionLogBuffer(private val maxSize: Int = MAX_CONNECTION_EVENTS) {
         if (cleanHost.isEmpty() || isLoopbackHost(cleanHost)) return
 
         synchronized(lock) {
-            val current = _events.value
-            val next = if (_groupByDomain.value) {
-                val lowerHost = cleanHost.lowercase()
-                val lowerOutbound = outbound.lowercase()
-                val lowerNetwork = network.trim().lowercase()
-                val existing = current.firstOrNull {
-                    it.host.lowercase() == lowerHost &&
-                        it.outbound.lowercase() == lowerOutbound &&
-                        it.network.trim().lowercase() == lowerNetwork &&
-                        it.port == port
-                }
-                if (existing != null) {
-                    val merged = existing.copy(
+            if (_groupByDomain.value) {
+                val key = GroupKey(
+                    hostLower = cleanHost.lowercase(),
+                    port = port,
+                    networkLower = network.trim().lowercase(),
+                    outboundLower = outbound.lowercase(),
+                )
+                val existing = groupedMap.remove(key)
+                val entry = if (existing != null) {
+                    existing.copy(
                         port = port,
                         network = network,
                         rawTag = rawTag.ifBlank { existing.rawTag },
@@ -85,15 +125,38 @@ class ConnectionLogBuffer(private val maxSize: Int = MAX_CONNECTION_EVENTS) {
                         timestamp = timestamp,
                         hitCount = existing.hitCount + 1,
                     )
-                    listOf(merged) + current.filter { it !== existing }
                 } else {
-                    listOf(newEvent(cleanHost, port, network, outbound, rawTag, core, timestamp)) + current
+                    newEvent(cleanHost, port, network, outbound, rawTag, core, timestamp)
                 }
+                // Re-insert at tail (newest) for O(1) LRU promotion.
+                groupedMap[key] = entry
+                trimGroupedLocked()
+                _events.value = groupedSnapshotLocked()
             } else {
-                listOf(newEvent(cleanHost, port, network, outbound, rawTag, core, timestamp)) + current
+                rawDeque.addFirst(newEvent(cleanHost, port, network, outbound, rawTag, core, timestamp))
+                while (rawDeque.size > maxSize) {
+                    rawDeque.removeLast()
+                }
+                _events.value = ArrayList(rawDeque)
             }
-            _events.value = next.take(maxSize)
         }
+    }
+
+    private fun trimGroupedLocked() {
+        val it = groupedMap.entries.iterator()
+        while (groupedMap.size > maxSize && it.hasNext()) {
+            it.next()
+            it.remove()
+        }
+    }
+
+    private fun groupedSnapshotLocked(): List<ConnectionEvent> {
+        val list = ArrayList<ConnectionEvent>(groupedMap.size)
+        for (ev in groupedMap.values) {
+            list.add(ev)
+        }
+        list.reverse()
+        return list
     }
 
     fun record(event: ConnectionEvent) {

@@ -2,9 +2,6 @@ package velatun
 
 import (
 	"context"
-	"encoding/base64"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -19,6 +16,7 @@ import (
 	awgconn "github.com/amnezia-vpn/amneziawg-go/conn"
 	awgdevice "github.com/amnezia-vpn/amneziawg-go/device"
 	awgtun "github.com/amnezia-vpn/amneziawg-go/tun"
+	"vela-tun-core/internal/awg"
 )
 
 // AmneziaWgConfig is the JSON configuration passed from Android to StartAmneziaWG / MeasureDelayAmneziaWG.
@@ -50,11 +48,12 @@ type AmneziaWgConfig struct {
 }
 
 const (
-	awgDefaultMTU      = 1420
-	awgMinMTU          = 576
-	awgMaxMTU          = 9000
-	awgMaxSegmentSize  = awgdevice.MaxSegmentSize
+	awgDefaultMTU      = awg.DefaultMTU
+	awgMinMTU          = awg.MinMTU
+	awgMaxMTU          = awg.MaxMTU
+	awgMaxSegmentSize  = awg.MaxSegmentSize
 	awgStatsCacheNanos = int64(250 * time.Millisecond)
+	awgErrPrefix       = "velatun/awg"
 )
 
 var (
@@ -65,193 +64,92 @@ var (
 	awgProbeMu sync.Mutex
 )
 
+func toInternalAwgConfig(cfg *AmneziaWgConfig) *awg.Config {
+	if cfg == nil {
+		return nil
+	}
+	return &awg.Config{
+		Endpoint:            cfg.Endpoint,
+		PrivateKey:          cfg.PrivateKey,
+		PublicKey:           cfg.PublicKey,
+		PresharedKey:        cfg.PresharedKey,
+		Addresses:           cfg.Addresses,
+		DNS:                 cfg.DNS,
+		AllowedIPs:          cfg.AllowedIPs,
+		MTU:                 cfg.MTU,
+		PersistentKeepalive: cfg.PersistentKeepalive,
+		Jc:                  cfg.Jc,
+		Jmin:                cfg.Jmin,
+		Jmax:                cfg.Jmax,
+		S1:                  cfg.S1,
+		S2:                  cfg.S2,
+		H1:                  cfg.H1,
+		H2:                  cfg.H2,
+		H3:                  cfg.H3,
+		H4:                  cfg.H4,
+		I1:                  cfg.I1,
+		I2:                  cfg.I2,
+		I3:                  cfg.I3,
+		I4:                  cfg.I4,
+		I5:                  cfg.I5,
+	}
+}
+
+func fromInternalAwgConfig(cfg *awg.Config) *AmneziaWgConfig {
+	if cfg == nil {
+		return nil
+	}
+	return &AmneziaWgConfig{
+		Endpoint:            cfg.Endpoint,
+		PrivateKey:          cfg.PrivateKey,
+		PublicKey:           cfg.PublicKey,
+		PresharedKey:        cfg.PresharedKey,
+		Addresses:           cfg.Addresses,
+		DNS:                 cfg.DNS,
+		AllowedIPs:          cfg.AllowedIPs,
+		MTU:                 cfg.MTU,
+		PersistentKeepalive: cfg.PersistentKeepalive,
+		Jc:                  cfg.Jc,
+		Jmin:                cfg.Jmin,
+		Jmax:                cfg.Jmax,
+		S1:                  cfg.S1,
+		S2:                  cfg.S2,
+		H1:                  cfg.H1,
+		H2:                  cfg.H2,
+		H3:                  cfg.H3,
+		H4:                  cfg.H4,
+		I1:                  cfg.I1,
+		I2:                  cfg.I2,
+		I3:                  cfg.I3,
+		I4:                  cfg.I4,
+		I5:                  cfg.I5,
+	}
+}
+
 // parseAwgConfigJSON decodes and strictly validates an AmneziaWgConfig without
 // ever exposing key material in returned errors.
 func parseAwgConfigJSON(rawJSON string) (*AmneziaWgConfig, error) {
-	if strings.TrimSpace(rawJSON) == "" {
-		return nil, errors.New("velatun/awg: config json is empty")
-	}
-	var cfg AmneziaWgConfig
-	if err := json.Unmarshal([]byte(rawJSON), &cfg); err != nil {
-		return nil, fmt.Errorf("velatun/awg: invalid config json: %w", err)
-	}
-	if err := validateAwgConfig(&cfg); err != nil {
+	parsed, err := awg.ParseJSON(rawJSON, awgErrPrefix)
+	if err != nil {
 		return nil, err
 	}
-	return &cfg, nil
+	return fromInternalAwgConfig(parsed), nil
 }
 
 func decodeWgKeyToHex(raw string, fieldName string) (string, error) {
-	cleaned := strings.ReplaceAll(strings.TrimSpace(raw), " ", "+")
-	if cleaned == "" {
-		return "", fmt.Errorf("velatun/awg: missing %s", fieldName)
-	}
-	var b []byte
-	var err error
-	if len(cleaned) == 64 {
-		b, err = hex.DecodeString(cleaned)
-	}
-	if len(b) != 32 || err != nil {
-		b, err = base64.StdEncoding.DecodeString(cleaned)
-		if err != nil {
-			b, err = base64.RawStdEncoding.DecodeString(cleaned)
-		}
-		if err != nil {
-			b, err = base64.URLEncoding.DecodeString(cleaned)
-		}
-		if err != nil {
-			b, err = base64.RawURLEncoding.DecodeString(cleaned)
-		}
-	}
-	if err != nil || len(b) != 32 {
-		return "", fmt.Errorf("velatun/awg: invalid %s (expected 32-byte base64 key)", fieldName)
-	}
-	return hex.EncodeToString(b), nil
+	return awg.DecodeKeyToHex(raw, fieldName, awgErrPrefix)
 }
 
 func splitEndpointHostPort(endpoint string) (string, int, error) {
-	trimmed := strings.TrimSpace(endpoint)
-	if trimmed == "" {
-		return "", 0, errors.New("velatun/awg: missing endpoint")
-	}
-	host, portStr, err := net.SplitHostPort(trimmed)
-	if err != nil {
-		return "", 0, errors.New("velatun/awg: invalid endpoint (expected host:port)")
-	}
-	host = strings.TrimSpace(host)
-	if host == "" {
-		return "", 0, errors.New("velatun/awg: endpoint host is empty")
-	}
-	port, err := strconv.Atoi(portStr)
-	if err != nil || port < 1 || port > 65535 {
-		return "", 0, errors.New("velatun/awg: endpoint port must be 1..65535")
-	}
-	return host, port, nil
+	return awg.SplitEndpointHostPort(endpoint, awgErrPrefix)
 }
 
 func validateAwgConfig(cfg *AmneziaWgConfig) error {
-	if _, err := decodeWgKeyToHex(cfg.PrivateKey, "privateKey"); err != nil {
-		return err
-	}
-	if _, err := decodeWgKeyToHex(cfg.PublicKey, "publicKey"); err != nil {
-		return err
-	}
-	if strings.TrimSpace(cfg.PresharedKey) != "" {
-		if _, err := decodeWgKeyToHex(cfg.PresharedKey, "presharedKey"); err != nil {
-			return err
-		}
-	}
-	if _, _, err := splitEndpointHostPort(cfg.Endpoint); err != nil {
-		return err
-	}
+	return awg.Validate(toInternalAwgConfig(cfg), awgErrPrefix)
+}
 
-	if cfg.MTU != 0 && (cfg.MTU < awgMinMTU || cfg.MTU > awgMaxMTU) {
-		return fmt.Errorf("velatun/awg: mtu must be %d..%d", awgMinMTU, awgMaxMTU)
-	}
-	if cfg.PersistentKeepalive < 0 || cfg.PersistentKeepalive > 65535 {
-		return errors.New("velatun/awg: persistentKeepalive must be 0..65535")
-	}
-
-	jc := 0
-	if cfg.Jc != nil {
-		if *cfg.Jc < 0 {
-			return errors.New("velatun/awg: jc must be >= 0")
-		}
-		jc = *cfg.Jc
-	}
-	jmin := 0
-	if cfg.Jmin != nil {
-		if *cfg.Jmin < 0 {
-			return errors.New("velatun/awg: jmin must be >= 0")
-		}
-		jmin = *cfg.Jmin
-	}
-	jmax := 0
-	if cfg.Jmax != nil {
-		if *cfg.Jmax < 0 {
-			return errors.New("velatun/awg: jmax must be >= 0")
-		}
-		jmax = *cfg.Jmax
-	}
-	if jmax >= awgMaxSegmentSize {
-		return fmt.Errorf("velatun/awg: jmax must be < %d", awgMaxSegmentSize)
-	}
-	if cfg.Jmin != nil && cfg.Jmax != nil && jmax < jmin {
-		return errors.New("velatun/awg: jmax must be >= jmin")
-	}
-	if jc > 0 && jmax == 0 {
-		return errors.New("velatun/awg: jmax must be > 0 when jc > 0")
-	}
-
-	if cfg.S1 != nil {
-		if *cfg.S1 < 0 {
-			return errors.New("velatun/awg: s1 must be >= 0")
-		}
-		if awgdevice.MessageInitiationSize+*cfg.S1 >= awgMaxSegmentSize {
-			return fmt.Errorf("velatun/awg: s1 too large (148 + s1 must be < %d)", awgMaxSegmentSize)
-		}
-	}
-	if cfg.S2 != nil {
-		if *cfg.S2 < 0 {
-			return errors.New("velatun/awg: s2 must be >= 0")
-		}
-		if awgdevice.MessageResponseSize+*cfg.S2 >= awgMaxSegmentSize {
-			return fmt.Errorf("velatun/awg: s2 too large (92 + s2 must be < %d)", awgMaxSegmentSize)
-		}
-	}
-
-	// Validate H1..H4 uniqueness and non-overlap with standard WireGuard types 1..4
-	// (when custom values > 0 are supplied).
-	hVals := []struct {
-		name string
-		val  *uint32
-		def  uint32
-	}{
-		{"h1", cfg.H1, awgdevice.DefaultMessageInitiationType},
-		{"h2", cfg.H2, awgdevice.DefaultMessageResponseType},
-		{"h3", cfg.H3, awgdevice.DefaultMessageCookieReplyType},
-		{"h4", cfg.H4, awgdevice.DefaultMessageTransportType},
-	}
-	seen := make(map[uint32]string, 4)
-	for _, h := range hVals {
-		effective := h.def
-		if h.val != nil && *h.val != 0 {
-			if *h.val <= 4 {
-				return fmt.Errorf("velatun/awg: %s must be > 4 (reserved types 1..4)", h.name)
-			}
-			effective = *h.val
-		}
-		if prev, exists := seen[effective]; exists {
-			return fmt.Errorf("velatun/awg: %s and %s must be distinct", prev, h.name)
-		}
-		seen[effective] = h.name
-	}
-
-	for _, allowed := range cfg.AllowedIPs {
-		a := strings.TrimSpace(allowed)
-		if a == "" {
-			continue
-		}
-		if _, err := netip.ParsePrefix(a); err != nil {
-			return fmt.Errorf("velatun/awg: invalid allowedIP %q", a)
-		}
-	}
-
-	for _, sig := range []struct {
-		name string
-		val  string
-	}{
-		{"i1", cfg.I1},
-		{"i2", cfg.I2},
-		{"i3", cfg.I3},
-		{"i4", cfg.I4},
-		{"i5", cfg.I5},
-	} {
-		if strings.ContainsAny(sig.val, "\r\n\x00") {
-			return fmt.Errorf("velatun/awg: %s must not contain newline or NUL characters", sig.name)
-		}
-	}
-	return nil
+func isHostnameEndpoint(endpoint string) bool {
+	return awg.IsHostnameEndpoint(endpoint)
 }
 
 func resolveEndpointIP(ctx context.Context, endpoint string) (string, error) {
@@ -282,126 +180,16 @@ func resolveEndpointIP(ctx context.Context, endpoint string) (string, error) {
 // buildAwgUapi builds the UAPI set payload for amneziawg-go.
 // Returned string CONTAINS SECRETS — never log it!
 func buildAwgUapi(cfg *AmneziaWgConfig, resolvedEndpoint string) (string, error) {
-	privHex, err := decodeWgKeyToHex(cfg.PrivateKey, "privateKey")
-	if err != nil {
-		return "", err
-	}
-	pubHex, err := decodeWgKeyToHex(cfg.PublicKey, "publicKey")
-	if err != nil {
-		return "", err
-	}
-	var pskHex string
-	if strings.TrimSpace(cfg.PresharedKey) != "" {
-		pskHex, err = decodeWgKeyToHex(cfg.PresharedKey, "presharedKey")
-		if err != nil {
-			return "", err
-		}
-	}
-
-	var b strings.Builder
-	b.Grow(512)
-	fmt.Fprintf(&b, "private_key=%s\n", privHex)
-	b.WriteString("replace_peers=true\n")
-
-	if cfg.Jc != nil {
-		fmt.Fprintf(&b, "jc=%d\n", *cfg.Jc)
-	}
-	if cfg.Jmin != nil {
-		fmt.Fprintf(&b, "jmin=%d\n", *cfg.Jmin)
-	}
-	if cfg.Jmax != nil {
-		fmt.Fprintf(&b, "jmax=%d\n", *cfg.Jmax)
-	}
-	if cfg.S1 != nil {
-		fmt.Fprintf(&b, "s1=%d\n", *cfg.S1)
-	}
-	if cfg.S2 != nil {
-		fmt.Fprintf(&b, "s2=%d\n", *cfg.S2)
-	}
-	if cfg.H1 != nil && *cfg.H1 > 4 {
-		fmt.Fprintf(&b, "h1=%d\n", *cfg.H1)
-	}
-	if cfg.H2 != nil && *cfg.H2 > 4 {
-		fmt.Fprintf(&b, "h2=%d\n", *cfg.H2)
-	}
-	if cfg.H3 != nil && *cfg.H3 > 4 {
-		fmt.Fprintf(&b, "h3=%d\n", *cfg.H3)
-	}
-	if cfg.H4 != nil && *cfg.H4 > 4 {
-		fmt.Fprintf(&b, "h4=%d\n", *cfg.H4)
-	}
-	for _, sig := range []struct {
-		k string
-		v string
-	}{
-		{"i1", cfg.I1},
-		{"i2", cfg.I2},
-		{"i3", cfg.I3},
-		{"i4", cfg.I4},
-		{"i5", cfg.I5},
-	} {
-		if trimmed := strings.TrimSpace(sig.v); trimmed != "" {
-			fmt.Fprintf(&b, "%s=%s\n", sig.k, trimmed)
-		}
-	}
-
-	fmt.Fprintf(&b, "public_key=%s\n", pubHex)
-	if pskHex != "" {
-		fmt.Fprintf(&b, "preshared_key=%s\n", pskHex)
-	}
-	if resolvedEndpoint != "" {
-		fmt.Fprintf(&b, "endpoint=%s\n", resolvedEndpoint)
-	}
-	b.WriteString("replace_allowed_ips=true\n")
-	allowed := cfg.AllowedIPs
-	if len(allowed) == 0 {
-		allowed = []string{"0.0.0.0/0", "::/0"}
-	}
-	for _, ip := range allowed {
-		if trimmed := strings.TrimSpace(ip); trimmed != "" {
-			fmt.Fprintf(&b, "allowed_ip=%s\n", trimmed)
-		}
-	}
-	if cfg.PersistentKeepalive > 0 {
-		fmt.Fprintf(&b, "persistent_keepalive_interval=%d\n", cfg.PersistentKeepalive)
-	}
-	return b.String(), nil
+	return awg.BuildUapi(toInternalAwgConfig(cfg), resolvedEndpoint, awgErrPrefix)
 }
 
 // parseAwgIpcStats parses tx_bytes, rx_bytes, and max last_handshake_time_sec from device.IpcGet().
 func parseAwgIpcStats(ipcText string) (txBytes uint64, rxBytes uint64, lastHandshakeSec int64) {
-	for _, line := range strings.Split(ipcText, "\n") {
-		key, val, ok := strings.Cut(strings.TrimSpace(line), "=")
-		if !ok {
-			continue
-		}
-		switch key {
-		case "tx_bytes":
-			if v, err := strconv.ParseUint(val, 10, 64); err == nil {
-				txBytes += v
-			}
-		case "rx_bytes":
-			if v, err := strconv.ParseUint(val, 10, 64); err == nil {
-				rxBytes += v
-			}
-		case "last_handshake_time_sec":
-			if v, err := strconv.ParseInt(val, 10, 64); err == nil && v > lastHandshakeSec {
-				lastHandshakeSec = v
-			}
-		}
-	}
-	return txBytes, rxBytes, lastHandshakeSec
+	return awg.ParseStatsText(ipcText)
 }
 
 func redactAwgLog(msg string) string {
-	lower := strings.ToLower(msg)
-	if strings.Contains(lower, "private_key=") ||
-		strings.Contains(lower, "preshared_key=") ||
-		strings.Contains(lower, "privatekey") ||
-		strings.Contains(lower, "presharedkey") {
-		return "awg: <REDACTED>"
-	}
-	return msg
+	return awg.RedactLog(msg)
 }
 
 func newAwgLogger(engine *VelaEngine) *awgdevice.Logger {
@@ -561,6 +349,10 @@ func (e *VelaEngine) StartAmneziaWG(
 	if err != nil {
 		return err
 	}
+	pubHex, err := decodeWgKeyToHex(cfg.PublicKey, "publicKey")
+	if err != nil {
+		return err
+	}
 	uapi, err := buildAwgUapi(cfg, resolvedEndpoint)
 	if err != nil {
 		return err
@@ -580,11 +372,15 @@ func (e *VelaEngine) StartAmneziaWG(
 		return errors.New("velatun/awg: failed to apply AmneziaWG configuration")
 	}
 
-	activeEngine.Store(e)
+	if err := claimActiveEngine(e); err != nil {
+		awgProbeMu.Unlock()
+		dev.Close()
+		return err
+	}
 	awgActive.Store(e)
 	if err := dev.Up(); err != nil {
 		awgActive.CompareAndSwap(e, nil)
-		activeEngine.CompareAndSwap(e, nil)
+		releaseActiveEngine(e)
 		awgProbeMu.Unlock()
 		dev.Close()
 		return fmt.Errorf("velatun/awg: failed to bring up device: %w", err)
@@ -596,6 +392,9 @@ func (e *VelaEngine) StartAmneziaWG(
 	e.awgTun = tunDev
 	e.awgBind = bind
 	e.awgMode = true
+	e.awgEndpoint = strings.TrimSpace(cfg.Endpoint)
+	e.awgPeerPubHex = pubHex
+	e.awgResolvedEP = resolvedEndpoint
 	e.uplink.Store(0)
 	e.downlink.Store(0)
 	e.awgStatsAtNano.Store(0)

@@ -153,7 +153,12 @@ class AppPrefsStore @Inject constructor(
         private set
 
     @Volatile
-    private var prefs: SharedPreferences = createPrefsSafely(appContext)
+    private var prefsBacking: SharedPreferences? = null
+
+    private val prefs: SharedPreferences
+        get() = prefsBacking ?: synchronized(this) {
+            prefsBacking ?: createPrefsSafely(appContext).also { prefsBacking = it }
+        }
 
     // Isolate high-frequency monthly traffic writes from :vpn into a dedicated file
     // so they never clobber EncryptedSharedPreferences edited by the UI process.
@@ -226,7 +231,7 @@ class AppPrefsStore @Inject constructor(
             }
         }
         return try {
-            prefs = createEncryptedPrefs(appContext)
+            prefsBacking = createEncryptedPrefs(appContext)
             keystoreRecoveryRequired = false
             keystoreErrorMessage = null
             isUsingPlaintextFallback = false
@@ -249,7 +254,7 @@ class AppPrefsStore @Inject constructor(
             val seed = UUID.randomUUID().toString() + ":" + System.currentTimeMillis()
             val digest = MessageDigest.getInstance("SHA-256").digest(seed.toByteArray(Charsets.UTF_8))
             val hwid = digest.joinToString("") { "%02x".format(it) }
-            prefs.edit().putString(KEY_HWID, hwid).commit()
+            prefs.edit().putString(KEY_HWID, hwid).apply()
             return hwid
         }
     }

@@ -96,7 +96,13 @@ func runServiceMode(assetDir string, memLimitMB int, emitter *jsonEmitter) error
 					_ = raw.Control(func(fd uintptr) {
 						cred, cErr := syscall.GetsockoptUcred(int(fd), syscall.SOL_SOCKET, syscall.SO_PEERCRED)
 						if cErr == nil && cred != nil {
-							allowed = isPeerAuthorized(cred.Uid, cred.Gid, allowedGid)
+							allowed = isPeerAuthorizedWithGroups(cred.Uid, cred.Gid, allowedGid, func(uid uint32) ([]string, error) {
+								u, uErr := user.LookupId(strconv.FormatUint(uint64(uid), 10))
+								if uErr != nil || u == nil {
+									return nil, uErr
+								}
+								return u.GroupIds()
+							})
 						}
 					})
 				}

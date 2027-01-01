@@ -62,6 +62,8 @@ class VelaTunCoreEngine(
     private var engine: VelaEngine? = null
     private var loadError: String? = null
     private var statsJob: Job? = null
+    @Volatile
+    private var resetJob: Job? = null
 
     private val _statsFlow = MutableStateFlow(CoreTrafficStats())
     override val statsFlow: Flow<CoreTrafficStats> = _statsFlow.asStateFlow()
@@ -200,13 +202,22 @@ class VelaTunCoreEngine(
     }
 
     override fun onNetworkChanged() {
-        emitLog("Network changed, resetting VelaTUN stack sockets")
-        runCatching { engine?.resetNetwork() }
-            .onFailure { err -> emitLog("ResetNetwork warning: ${err.message}") }
+        val current = engine ?: return
+        // Run off the caller thread (e.g. ConnectivityManager / main) because Go's
+        // ResetNetwork acquires lifecycleMu and may re-resolve an AmneziaWG hostname.
+        val existing = resetJob
+        if (existing != null && existing.isActive) return
+        resetJob = ensureScope().launch {
+            emitLog("Network changed, resetting VelaTUN stack sockets")
+            runCatching { current.resetNetwork() }
+                .onFailure { err -> emitLog("ResetNetwork warning: ${err.message}") }
+        }
     }
 
     private suspend fun stopInternal() = withContext(Dispatchers.IO) {
         lifecycleLock.withLock {
+            resetJob?.cancel()
+            resetJob = null
             statsJob?.cancel()
             statsJob = null
             runCatching { engine?.stop() }
@@ -282,7 +293,9 @@ class VelaTunCoreEngine(
     private fun emitLog(message: String, level: String? = null) {
         val line = if (level.isNullOrBlank()) message else "[$level] $message"
         VpnRuntimeState.appendLog(line, LogSource.XRAY)
-        _logsFlow.tryEmit("${LogSource.XRAY.tag} $line")
+        if (_logsFlow.subscriptionCount.value > 0) {
+            _logsFlow.tryEmit("${LogSource.XRAY.tag} $line")
+        }
     }
 
     companion object {

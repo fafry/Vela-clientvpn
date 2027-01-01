@@ -7,7 +7,10 @@ import androidx.room.Index
 import androidx.room.PrimaryKey
 
 @Immutable
-@Entity(tableName = "subscriptions")
+@Entity(
+    tableName = "subscriptions",
+    indices = [Index(value = ["url"])],
+)
 data class SubscriptionEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val url: String,
@@ -75,7 +78,10 @@ enum class RoutingAction {
 }
 
 @Immutable
-@Entity(tableName = "routing_rules")
+@Entity(
+    tableName = "routing_rules",
+    indices = [Index(value = ["pattern", "matchType"])],
+)
 data class RoutingRuleEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val pattern: String,
@@ -85,7 +91,13 @@ data class RoutingRuleEntity(
 )
 
 @Immutable
-@Entity(tableName = "proxy_chains")
+@Entity(
+    tableName = "proxy_chains",
+    indices = [
+        Index(value = ["entryNodeId"]),
+        Index(value = ["exitNodeId"]),
+    ],
+)
 data class ProxyChainEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val name: String,

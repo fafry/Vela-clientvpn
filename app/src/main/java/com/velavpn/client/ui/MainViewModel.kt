@@ -403,14 +403,14 @@ class MainViewModel @Inject constructor(
         repo.observeProxyChains(),
     ) { subs, rules, chains -> Triple(subs, rules, chains) }
 
+    // Logs are collected directly inside LogsSubscreen so log bursts never recompose root screens.
     private val vpnFlow = combine(
         VpnRuntimeState.status,
-        VpnRuntimeState.logs,
         VpnRuntimeState.lastError,
         VpnRuntimeState.lastCrashText,
         combine(VpnRuntimeState.isAlwaysOn, VpnRuntimeState.isLockdownEnabled) { a, l -> a to l },
-    ) { status, logs, lastError, lastCrash, sysFlags ->
-        VpnCombinedSnapshot(status, logs, lastError, lastCrash, sysFlags.first, sysFlags.second)
+    ) { status, lastError, lastCrash, sysFlags ->
+        VpnCombinedSnapshot(status, lastError, lastCrash, sysFlags.first, sysFlags.second)
     }
 
     private val vpnLaunchExceptionHandler = CoroutineExceptionHandler { _, throwable ->
@@ -511,7 +511,7 @@ class MainViewModel @Inject constructor(
             lastCrashText = vpn.lastCrashText,
             isAlwaysOn = vpn.isAlwaysOn,
             isLockdownEnabled = vpn.isLockdownEnabled,
-            logs = vpn.logs.toImmutableList(),
+            logs = persistentListOf(),
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), MainUiState())
 
@@ -1016,30 +1016,33 @@ class MainViewModel @Inject constructor(
                     allNodes
                 } else {
                     localPrefs.update { it.copy(isPinging = true, statusMessage = "Подбор лучшего сервера...") }
-                    val mode = prefsStore.pingMode
-                    val semaphore = Semaphore(5)
-                    val refreshed = coroutineScope {
-                        allNodes.take(15).map { node ->
-                            async {
-                                semaphore.withPermit {
-                                    val spec = runCatching {
-                                        json.decodeFromString<ProxyOutboundSpec>(node.outboundSpecJson)
-                                            .copy(rawFullConfigJson = node.rawFullSingBoxJson)
-                                    }.getOrNull()
-                                    val ms = if (spec != null) {
-                                        pingTester.measureNodeDelayMs(spec, mode, node.rawFormat)
-                                    } else {
-                                        pingTester.measureLatencyMs(node.host, node.port, mode)
+                    try {
+                        val mode = prefsStore.pingMode
+                        val semaphore = Semaphore(5)
+                        val refreshed = coroutineScope {
+                            allNodes.take(15).map { node ->
+                                async {
+                                    semaphore.withPermit {
+                                        val spec = runCatching {
+                                            json.decodeFromString<ProxyOutboundSpec>(node.outboundSpecJson)
+                                                .copy(rawFullConfigJson = node.rawFullSingBoxJson)
+                                        }.getOrNull()
+                                        val ms = if (spec != null) {
+                                            pingTester.measureNodeDelayMs(spec, mode, node.rawFormat)
+                                        } else {
+                                            pingTester.measureLatencyMs(node.host, node.port, mode)
+                                        }
+                                        repo.updateNodeLatency(node.id, ms ?: -1)
+                                        node.copy(latencyMs = ms ?: -1)
                                     }
-                                    repo.updateNodeLatency(node.id, ms ?: -1)
-                                    node.copy(latencyMs = ms ?: -1)
                                 }
-                            }
-                        }.awaitAll()
+                            }.awaitAll()
+                        }
+                        lastAutoPingMs = System.currentTimeMillis()
+                        refreshed
+                    } finally {
+                        localPrefs.update { it.copy(isPinging = false) }
                     }
-                    lastAutoPingMs = System.currentTimeMillis()
-                    localPrefs.update { it.copy(isPinging = false) }
-                    refreshed
                 }
 
                 val best = ServerNodeListFilter.filterAndSort(
@@ -2025,18 +2028,23 @@ class MainViewModel @Inject constructor(
     ) {
         viewModelScope.launch {
             localPrefs.update { it.copy(statusMessage = "Восстановление резервной копии...") }
-            val plainJson = if (BackupCodec.isEncryptedBackup(rawJson, json)) {
-                val decrypted = BackupCodec.decryptBackup(rawJson, decryptionPassword.orEmpty(), json)
-                decrypted.getOrElse { err ->
-                    localPrefs.update { it.copy(statusMessage = "Ошибка расшифровки: ${err.message}") }
-                    return@launch
+            val dtoResult = withContext(Dispatchers.IO) {
+                val plainJson = if (BackupCodec.isEncryptedBackup(rawJson, json)) {
+                    val decrypted = BackupCodec.decryptBackup(rawJson, decryptionPassword.orEmpty(), json)
+                    decrypted.getOrElse { err ->
+                        return@withContext Result.failure<com.velavpn.client.core.backup.VelaBackupDto>(
+                            IllegalArgumentException("Ошибка расшифровки: ${err.message}", err),
+                        )
+                    }
+                } else {
+                    rawJson
                 }
-            } else {
-                rawJson
+                BackupCodec.decodeBackup(plainJson, json).recoverCatching { err ->
+                    throw IllegalArgumentException("Неверный файл резервной копии: ${err.message}", err)
+                }
             }
-            val decoded = BackupCodec.decodeBackup(plainJson, json)
-            val dto = decoded.getOrElse { err ->
-                localPrefs.update { it.copy(statusMessage = "Неверный файл резервной копии: ${err.message}") }
+            val dto = dtoResult.getOrElse { err ->
+                localPrefs.update { it.copy(statusMessage = err.message ?: "Ошибка восстановления резервной копии") }
                 return@launch
             }
             val summary = withContext(Dispatchers.IO) {
@@ -2197,7 +2205,6 @@ enum class VpnToggleAction {
 
 private data class VpnCombinedSnapshot(
     val status: VpnStatus,
-    val logs: List<String>,
     val lastError: String? = null,
     val lastCrashText: String? = null,
     val isAlwaysOn: Boolean = false,

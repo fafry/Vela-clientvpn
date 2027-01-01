@@ -134,11 +134,11 @@ func (h *tunHandler) NewConnectionEx(
 	}
 	defer outConn.Close()
 
-	wrapped := &countingConn{
-		Conn: conn,
-		up:   &h.engine.uplink,
-		down: &h.engine.downlink,
-	}
+	wrapped := singbufio.NewCounterConn(
+		conn,
+		[]N.CountFunc{func(n int64) { h.engine.uplink.Add(uint64(n)) }},
+		[]N.CountFunc{func(n int64) { h.engine.downlink.Add(uint64(n)) }},
+	)
 	finalErr = singbufio.CopyConn(dCtx, wrapped, outConn)
 }
 
@@ -213,11 +213,11 @@ func (h *tunHandler) NewPacketConnectionEx(
 	}
 	defer xrayPktConn.Close()
 
-	countedPkt := &countingPacketConn{
-		PacketConn: conn,
-		up:         &h.engine.uplink,
-		down:       &h.engine.downlink,
-	}
+	countedPkt := singbufio.NewCounterPacketConn(
+		conn,
+		[]N.CountFunc{func(n int64) { h.engine.uplink.Add(uint64(n)) }},
+		[]N.CountFunc{func(n int64) { h.engine.downlink.Add(uint64(n)) }},
+	)
 	finalErr = singbufio.CopyPacketConn(dCtx, countedPkt, singbufio.NewPacketConn(xrayPktConn))
 }
 

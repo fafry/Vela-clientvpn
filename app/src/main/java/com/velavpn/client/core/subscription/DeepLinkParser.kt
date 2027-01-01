@@ -176,7 +176,7 @@ object DeepLinkParser {
 
         if (lower.startsWith("myvpn://add/")) {
             val afterPrefix = uriStr.substring("myvpn://add/".length)
-            val decoded = runCatching { URLDecoder.decode(afterPrefix, "UTF-8") }.getOrDefault(afterPrefix).trim()
+            val decoded = runCatching { URLDecoder.decode(afterPrefix.replace("+", "%2B"), "UTF-8") }.getOrDefault(afterPrefix).trim()
             return when {
                 decoded.startsWith("http://", true) -> ImportInput.Unknown("Поддерживается только HTTPS")
                 decoded.startsWith("https://", true) -> ImportInput.SubscriptionUrl(decoded)
@@ -193,7 +193,7 @@ object DeepLinkParser {
             ?.split("&")
             ?.firstOrNull { it.startsWith("url=", ignoreCase = true) }
             ?.substringAfter("=")
-            ?.let { runCatching { URLDecoder.decode(it, "UTF-8") }.getOrNull() }
+            ?.let { runCatching { URLDecoder.decode(it.replace("+", "%2B"), "UTF-8") }.getOrNull() }
             ?.trim()
 
         if (!urlParam.isNullOrBlank()) {

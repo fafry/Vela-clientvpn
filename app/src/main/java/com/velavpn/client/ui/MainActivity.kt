@@ -360,7 +360,10 @@ private fun VelaRootScreen(
             scope.launch {
                 val content = readSafTextWithLimit(context, uri)
                 if (!content.isNullOrBlank()) {
-                    if (viewModel.isEncryptedBackupJson(content)) {
+                    val isEncrypted = withContext(Dispatchers.IO) {
+                        viewModel.isEncryptedBackupJson(content)
+                    }
+                    if (isEncrypted) {
                         pendingEncryptedRestoreRaw = content
                     } else {
                         pendingRestorePassword = null

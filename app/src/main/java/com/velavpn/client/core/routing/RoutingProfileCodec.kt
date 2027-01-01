@@ -239,7 +239,7 @@ object RoutingProfileCodec {
         } ?: return null
         val rawValue = entry.substringAfter('=', missingDelimiterValue = "")
         if (rawValue.isEmpty()) return null
-        return runCatching { URLDecoder.decode(rawValue, "UTF-8") }.getOrDefault(rawValue).trim()
+        return runCatching { URLDecoder.decode(rawValue.replace("+", "%2B"), "UTF-8") }.getOrDefault(rawValue).trim()
     }
 
     internal fun gzipCompress(bytes: ByteArray): ByteArray {

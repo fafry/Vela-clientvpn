@@ -21,6 +21,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -50,6 +52,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -139,15 +142,19 @@ internal fun SplitTunnelSubscreen(
     val presetPreview = remember(splitPackages, installedPackageNames) {
         SplitTunnelPresets.applyRuBanksAndGov(splitPackages, installedPackageNames)
     }
-    val filteredApps = remember(installedApps, query, splitPackages, showOnlySelected, showSystemApps) {
+    // Snapshot selection for initial sort order so toggling a row does not jump it out from under the finger.
+    val initialSelectedSnapshot = remember(installedApps.size, showOnlySelected, showSystemApps, query) {
+        splitPackages.toSet()
+    }
+    val filteredApps = remember(installedApps, query, initialSelectedSnapshot, showOnlySelected, showSystemApps) {
         val q = query.trim().lowercase()
         installedApps.filter { app ->
-            if (!showSystemApps && app.isSystem && !splitPackages.contains(app.packageName)) return@filter false
-            if (showOnlySelected && !splitPackages.contains(app.packageName)) return@filter false
+            if (!showSystemApps && app.isSystem && !initialSelectedSnapshot.contains(app.packageName)) return@filter false
+            if (showOnlySelected && !initialSelectedSnapshot.contains(app.packageName)) return@filter false
             q.isEmpty() ||
                 app.label.lowercase().contains(q) ||
                 app.packageName.lowercase().contains(q)
-        }.sortedByDescending { splitPackages.contains(it.packageName) }
+        }.sortedByDescending { initialSelectedSnapshot.contains(it.packageName) }
     }
 
     LazyColumn(
@@ -155,12 +162,12 @@ internal fun SplitTunnelSubscreen(
             .fillMaxSize()
             .navigationBarsPadding(),
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.Top,
     ) {
         if (isLockdownEnabled) {
             item(key = "lockdown_warning") {
                 VelaGroupedCard(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp),
                     borderColor = VelaColors.WarningAmber.copy(alpha = 0.45f),
                     contentPadding = PaddingValues(14.dp),
                 ) {
@@ -178,6 +185,7 @@ internal fun SplitTunnelSubscreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .padding(bottom = 14.dp)
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -196,7 +204,7 @@ internal fun SplitTunnelSubscreen(
 
         // Packs section
         item(key = "split_packs") {
-            Column {
+            Column(modifier = Modifier.padding(bottom = 14.dp)) {
                 VelaSectionLabel(text = "Наборы")
                 Row(
                     modifier = Modifier
@@ -230,7 +238,10 @@ internal fun SplitTunnelSubscreen(
 
         // Search pill field + filters + selected counter
         item(key = "split_search") {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.padding(bottom = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 VelaSearchPillField(
                     value = query,
                     onValueChange = { query = it },
@@ -272,12 +283,25 @@ internal fun SplitTunnelSubscreen(
             }
         }
 
-        // Single grouped card with app rows
+        // Virtualized grouped app rows
         if (filteredApps.isNotEmpty()) {
-            item(key = "apps_grouped_card") {
-                VelaGroupedCard(modifier = Modifier.fillMaxWidth()) {
-                    filteredApps.forEachIndexed { index, app ->
-                        val checked = splitPackages.contains(app.packageName)
+            itemsIndexed(
+                items = filteredApps,
+                key = { _, app -> "app_${app.packageName}" },
+            ) { index, app ->
+                val checked = splitPackages.contains(app.packageName)
+                val cardShape = when {
+                    filteredApps.size == 1 -> RoundedCornerShape(18.dp)
+                    index == 0 -> RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)
+                    index == filteredApps.lastIndex -> RoundedCornerShape(bottomStart = 18.dp, bottomEnd = 18.dp)
+                    else -> RoundedCornerShape(0.dp)
+                }
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = cardShape,
+                    color = VelaColors.SurfaceCard,
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -943,118 +967,144 @@ internal fun LogsSubscreen(
         )
     }
 
-    Column(
+    val displayed = remember(logs, logFilter) {
+        val f = if (logFilter == null) logs else logs.filter { it.contains(logFilter!!.tag) }
+        f.takeLast(120)
+    }
+
+    LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .navigationBarsPadding()
-            .verticalScroll(rememberScrollState())
-            .padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 28.dp),
+            .navigationBarsPadding(),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        // Horizontal source chips
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            filterTabs.forEach { (label, source) ->
-                val selected = logFilter == source && (source != null || label == "Все")
-                VelaPillChip(
-                    label = label,
-                    selected = selected,
-                    onClick = { logFilter = source },
-                )
+        item(key = "log_filters") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                filterTabs.forEach { (label, source) ->
+                    val selected = logFilter == source && (source != null || label == "Все")
+                    VelaPillChip(
+                        label = label,
+                        selected = selected,
+                        onClick = { logFilter = source },
+                    )
+                }
             }
         }
 
-        // Export and Clear pills
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            VelaSecondaryPillButton(
-                text = "Экспорт",
-                contentColor = VelaColors.TextPrimary,
-                onClick = {
-                    val text = logs.joinToString("\n").ifBlank { "Логи пока пусты." }
-                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                        type = "text/plain"
-                        putExtra(Intent.EXTRA_TEXT, text)
-                    }
-                    context.startActivity(Intent.createChooser(sendIntent, "Экспорт логов"))
-                },
-                modifier = Modifier.weight(1f),
-                height = 48.dp,
-            )
-            VelaSecondaryPillButton(
-                text = "Очистить",
-                contentColor = VelaColors.DangerCoral,
-                onClick = onClearLogs,
-                modifier = Modifier.weight(1f),
-                height = 48.dp,
-            )
+        item(key = "log_actions") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                VelaSecondaryPillButton(
+                    text = "Экспорт",
+                    contentColor = VelaColors.TextPrimary,
+                    onClick = {
+                        val text = logs.joinToString("\n").ifBlank { "Логи пока пусты." }
+                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, text)
+                        }
+                        context.startActivity(Intent.createChooser(sendIntent, "Экспорт логов"))
+                    },
+                    modifier = Modifier.weight(1f),
+                    height = 48.dp,
+                )
+                VelaSecondaryPillButton(
+                    text = "Очистить",
+                    contentColor = VelaColors.DangerCoral,
+                    onClick = onClearLogs,
+                    modifier = Modifier.weight(1f),
+                    height = 48.dp,
+                )
+            }
         }
 
         if (!lastCrashText.isNullOrBlank()) {
-            VelaGroupedCard(
-                modifier = Modifier.fillMaxWidth(),
-                borderColor = VelaColors.DangerCoral.copy(alpha = 0.45f),
-                contentPadding = PaddingValues(14.dp),
-            ) {
-                Row(
+            item(key = "log_last_crash") {
+                VelaGroupedCard(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                    borderColor = VelaColors.DangerCoral.copy(alpha = 0.45f),
+                    contentPadding = PaddingValues(14.dp),
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.BugReport, null, tint = VelaColors.DangerCoral, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Последний краш", color = VelaColors.DangerCoral, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                    }
-                    Row {
-                        TextButton(onClick = { clipboard.setText(AnnotatedString(lastCrashText)) }) {
-                            Text("Копировать", color = VelaColors.AccentEmerald, fontSize = 12.sp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.BugReport, null, tint = VelaColors.DangerCoral, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Последний краш", color = VelaColors.DangerCoral, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                         }
-                        TextButton(onClick = onClearLastCrash) {
-                            Text("Скрыть", color = VelaColors.TextSecondary, fontSize = 12.sp)
+                        Row {
+                            TextButton(onClick = { clipboard.setText(AnnotatedString(lastCrashText)) }) {
+                                Text("Копировать", color = VelaColors.AccentEmerald, fontSize = 12.sp)
+                            }
+                            TextButton(onClick = onClearLastCrash) {
+                                Text("Скрыть", color = VelaColors.TextSecondary, fontSize = 12.sp)
+                            }
                         }
                     }
+                    Text(
+                        text = lastCrashText.take(2500),
+                        color = VelaColors.TextSecondary,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                    )
                 }
-                Text(
-                    text = lastCrashText.take(2500),
-                    color = VelaColors.TextSecondary,
-                    fontSize = 11.sp,
-                    fontFamily = FontFamily.Monospace,
-                )
             }
         }
 
-        val displayed = remember(logs, logFilter) {
-            val f = if (logFilter == null) logs else logs.filter { it.contains(logFilter!!.tag) }
-            f.takeLast(120)
-        }
-        VelaGroupedCard(
-            modifier = Modifier.fillMaxWidth(),
-            contentPadding = PaddingValues(14.dp),
-        ) {
-            if (displayed.isEmpty()) {
-                Text(
-                    text = "Логи пока не записаны.",
-                    color = VelaColors.TextSecondary,
-                    fontSize = 12.sp,
-                    fontFamily = FontFamily.Monospace,
-                )
-            } else {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    displayed.forEach { line ->
-                        Text(
-                            text = formatColoredLogLine(line),
-                            fontSize = 12.sp,
-                            lineHeight = 16.sp,
-                            fontFamily = FontFamily.Monospace,
-                        )
-                    }
+        if (displayed.isEmpty()) {
+            item(key = "log_empty") {
+                VelaGroupedCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(14.dp),
+                ) {
+                    Text(
+                        text = "Логи пока не записаны.",
+                        color = VelaColors.TextSecondary,
+                        fontSize = 12.sp,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                }
+            }
+        } else {
+            itemsIndexed(
+                items = displayed,
+                key = { idx, line -> "${idx}_${line.hashCode()}" },
+            ) { index, line ->
+                val shape = when {
+                    displayed.size == 1 -> RoundedCornerShape(18.dp)
+                    index == 0 -> RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)
+                    index == displayed.lastIndex -> RoundedCornerShape(bottomStart = 18.dp, bottomEnd = 18.dp)
+                    else -> RoundedCornerShape(0.dp)
+                }
+                val formatted = remember(line) { formatColoredLogLine(line) }
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = shape,
+                    color = VelaColors.SurfaceCard,
+                ) {
+                    Text(
+                        text = formatted,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        fontFamily = FontFamily.Monospace,
+                        modifier = Modifier.padding(
+                            start = 14.dp,
+                            end = 14.dp,
+                            top = if (index == 0) 12.dp else 2.dp,
+                            bottom = if (index == displayed.lastIndex) 12.dp else 2.dp,
+                        ),
+                    )
                 }
             }
         }

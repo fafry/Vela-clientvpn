@@ -264,7 +264,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: app/libs/vela-tun.aar
-          key: vela-tun-aar-${{ runner.os }}-v2-${{ env.GOMOBILE_VERSION }}-${{ hashFiles('vela-tun-core/go.mod', 'vela-tun-core/go.sum', 'vela-tun-core/**/*.go', 'scripts/build_vela_tun.ps1') }}
+          key: vela-tun-aar-${{ runner.os }}-v3-${{ env.GOMOBILE_VERSION }}-${{ hashFiles('vela-tun-core/go.mod', 'vela-tun-core/go.sum', 'vela-tun-core/**/*.go', 'scripts/build_vela_tun.ps1') }}
 
       - name: Build isolated vela-tun.aar (arm64-v8a, armeabi-v7a)
         if: steps.cache-vela-tun-aar.outputs.cache-hit != 'true'
@@ -372,6 +372,8 @@ jobs:
             cd "$BUILD_WORK/src"
             # Strip host absolute paths from both Go code (-trimpath) and generated CGO C shims
             export CGO_CFLAGS="${CGO_CFLAGS:+${CGO_CFLAGS} }-ffile-prefix-map=${BUILD_WORK}=. -ffile-prefix-map=${GOMOD_DIR}=."
+            # Enforce 16 KB ELF LOAD segment alignment for Android 15+/16 devices.
+            export CGO_LDFLAGS="${CGO_LDFLAGS:+${CGO_LDFLAGS} }-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384"
             GOOS=android GOARCH=arm64 CGO_ENABLED=1 CC="$LLVM_BIN/aarch64-linux-android24-clang" \
               go build -tags with_gvisor -trimpath "-ldflags=-s -w -buildid= -checklinkname=0" \
               -buildmode=c-shared -o "$JNI_OUT/arm64-v8a/libvelatunjni.so" ./gobind

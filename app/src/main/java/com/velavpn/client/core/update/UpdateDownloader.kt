@@ -34,8 +34,9 @@ import kotlin.coroutines.resumeWithException
 @Singleton
 class UpdateDownloader @Inject constructor(
     private val prefsStore: AppPrefsStore,
+    sharedOkHttpClient: OkHttpClient,
 ) {
-    private val baseClient: OkHttpClient = OkHttpClient.Builder()
+    private val baseClient: OkHttpClient = sharedOkHttpClient.newBuilder()
         .connectTimeout(15L, TimeUnit.SECONDS)
         .readTimeout(30L, TimeUnit.SECONDS)
         .callTimeout(5L, TimeUnit.MINUTES)
@@ -118,6 +119,8 @@ class UpdateDownloader @Inject constructor(
                 val totalExpected = if (declared > 0L) declared else update.apkSizeBytes
                 val digest = MessageDigest.getInstance("SHA-256")
                 var downloaded = 0L
+                var lastProgressAtMs = 0L
+                var lastProgressPct = -1
                 val buf = ByteArray(16 * 1024)
                 body.byteStream().use { input ->
                     FileOutputStream(partFile).use { output ->
@@ -131,11 +134,18 @@ class UpdateDownloader @Inject constructor(
                             }
                             digest.update(buf, 0, read)
                             output.write(buf, 0, read)
-                            onProgress(downloaded, totalExpected, "Загрузка $safeName...")
+                            val nowMs = System.currentTimeMillis()
+                            val pct = if (totalExpected > 0L) ((downloaded * 100L) / totalExpected).toInt() else -1
+                            if (nowMs - lastProgressAtMs >= 100L || (pct >= 0 && pct != lastProgressPct) || downloaded == totalExpected) {
+                                lastProgressAtMs = nowMs
+                                lastProgressPct = pct
+                                onProgress(downloaded, totalExpected, "Загрузка $safeName...")
+                            }
                         }
                         output.flush()
                     }
                 }
+                onProgress(downloaded, totalExpected, "Загрузка $safeName...")
                 digest.digest().joinToString("") { "%02x".format(it) }
             }
 

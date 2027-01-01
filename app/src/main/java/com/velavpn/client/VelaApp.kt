@@ -37,10 +37,13 @@ class VelaApp : Application(), Configuration.Provider {
 
         if (ProcessHelper.isMainProcess(this)) {
             VpnIpcBridge.registerMainProcessReceiver(this)
-            loadLastCrashReport()
-            runCatching {
-                GeoAssetSyncWorker.syncSchedule(this, prefsStore.autoUpdateGeoEnabled)
-            }
+            // Defer disk crash read & KeyStore-backed prefs init off the main thread during cold start.
+            Thread({
+                loadLastCrashReport()
+                runCatching {
+                    GeoAssetSyncWorker.syncSchedule(this, prefsStore.autoUpdateGeoEnabled)
+                }
+            }, "vela-app-init").start()
         }
     }
 

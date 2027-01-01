@@ -459,14 +459,8 @@ private fun VelaHomeTopBar(onOpenGlobe: () -> Unit) {
 }
 
 @Composable
-private fun HeroPowerSection(
-    state: MainUiState,
-    speedHistory: List<SpeedSample>,
-    onToggleConnect: () -> Unit,
-    onStopVpn: () -> Unit,
-) {
-    val status = state.vpnStatus
-    val isConnecting = status == VpnStatus.CONNECTING || status == VpnStatus.DISCONNECTING
+private fun rememberPowerPulseValue(active: Boolean): Float {
+    if (!active) return 0f
     val pulse = rememberInfiniteTransition(label = "powerPulse")
     val pulseVal by pulse.animateFloat(
         initialValue = 0f,
@@ -477,6 +471,19 @@ private fun HeroPowerSection(
         ),
         label = "powerPulseVal",
     )
+    return pulseVal
+}
+
+@Composable
+private fun HeroPowerSection(
+    state: MainUiState,
+    speedHistory: List<SpeedSample>,
+    onToggleConnect: () -> Unit,
+    onStopVpn: () -> Unit,
+) {
+    val status = state.vpnStatus
+    val isConnecting = status == VpnStatus.CONNECTING || status == VpnStatus.DISCONNECTING
+    val pulseVal = rememberPowerPulseValue(isConnecting)
 
     val haloTarget = when (status) {
         VpnStatus.CONNECTED -> VelaColors.AccentEmeraldContainer.copy(alpha = 0.65f)
@@ -685,6 +692,7 @@ private fun MinimalSpeedSparkline(
     active: Boolean,
     modifier: Modifier = Modifier,
 ) {
+    val path = remember { Path() }
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
@@ -713,7 +721,7 @@ private fun MinimalSpeedSparkline(
         val verticalPad = 4.dp.toPx()
         val drawableH = (h - verticalPad * 2f).coerceAtLeast(1f)
 
-        val path = Path()
+        path.reset()
         var prevX = 0f
         var prevY = h - verticalPad - ((samples[0].downBytesPerSec + samples[0].upBytesPerSec).toFloat() / maxVal).coerceIn(0f, 1f) * drawableH
         path.moveTo(prevX, prevY)
@@ -1041,6 +1049,7 @@ private fun SubscriptionCard(
                     }
                 }
 
+                val nodesById = remember(allNodes) { allNodes.associateBy { it.id } }
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1060,8 +1069,8 @@ private fun SubscriptionCard(
                     }
 
                     items(state.proxyChains, key = { "chain_${it.id}" }) { chain ->
-                        val entry = allNodes.firstOrNull { it.id == chain.entryNodeId }
-                        val exit = allNodes.firstOrNull { it.id == chain.exitNodeId }
+                        val entry = nodesById[chain.entryNodeId]
+                        val exit = nodesById[chain.exitNodeId]
                         val isMissing = entry == null || exit == null
                         val selected = state.activeChainId == chain.id
                         val exitBadge = exit?.let {

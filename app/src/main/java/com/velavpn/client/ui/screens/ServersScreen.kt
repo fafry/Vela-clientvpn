@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -331,7 +332,7 @@ fun ServersScreen(
                         .navigationBarsPadding()
                         .testTag("servers_list"),
                     contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 2.dp, bottom = 112.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.Top,
                 ) {
                     item(key = "auto_select_virtual") {
                         AutoSelectPickerCard(
@@ -339,6 +340,7 @@ fun ServersScreen(
                             nodeSummary = state.selectedNode?.name,
                             onClick = onSelectAutoMode,
                         )
+                        Spacer(Modifier.height(12.dp))
                     }
 
                     if (totalFilteredNodes == 0 && allNodes.isNotEmpty()) {
@@ -381,7 +383,7 @@ fun ServersScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(top = 6.dp, start = 4.dp),
+                                    .padding(top = 6.dp, bottom = 8.dp, start = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
@@ -455,9 +457,22 @@ fun ServersScreen(
                         }
 
                         if (filtered.isNotEmpty()) {
-                            item(key = "card_${group.subscription.id}") {
-                                VelaGroupedCard(modifier = Modifier.fillMaxWidth()) {
-                                    filtered.forEachIndexed { index, node ->
+                            itemsIndexed(
+                                items = filtered,
+                                key = { _, node -> "node_${group.subscription.id}_${node.id}" },
+                            ) { index, node ->
+                                val cardShape = when {
+                                    filtered.size == 1 -> RoundedCornerShape(18.dp)
+                                    index == 0 -> RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)
+                                    index == filtered.lastIndex -> RoundedCornerShape(bottomStart = 18.dp, bottomEnd = 18.dp)
+                                    else -> RoundedCornerShape(0.dp)
+                                }
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = cardShape,
+                                    color = VelaColors.SurfaceCard,
+                                ) {
+                                    Column(modifier = Modifier.fillMaxWidth()) {
                                         val selected = !state.autoSelectModeEnabled &&
                                             state.activeChainId == null &&
                                             node.id == state.selectedNodeId
@@ -630,6 +645,9 @@ fun ServersScreen(
                                         }
                                     }
                                 }
+                                if (index == filtered.lastIndex) {
+                                    Spacer(Modifier.height(12.dp))
+                                }
                             }
                         }
                     }
@@ -744,6 +762,9 @@ private fun ServerLatencyText(latencyMs: Int?) {
     )
 }
 
+private val SERVER_TECH_NETWORK_RE = Regex("\"network\"\\s*:\\s*\"([^\"]+)\"")
+private val SERVER_TECH_REALITY_PK_RE = Regex("\"realityPublicKey\"\\s*:\\s*\"([^\"]+)\"")
+
 private fun serverTechLine(node: ServerNodeEntity, strategy: CoreStrategy): String {
     val proto = when (node.protocol.uppercase()) {
         "AWG", "AMNEZIAWG", "WG", "WIREGUARD" -> ProxyProtocol.WIREGUARD
@@ -759,9 +780,9 @@ private fun serverTechLine(node: ServerNodeEntity, strategy: CoreStrategy): Stri
         else -> node.protocol.uppercase()
     }
     val specRaw = node.outboundSpecJson
-    val net = Regex("\"network\"\\s*:\\s*\"([^\"]+)\"").find(specRaw)?.groupValues?.getOrNull(1)?.uppercase()
+    val net = SERVER_TECH_NETWORK_RE.find(specRaw)?.groupValues?.getOrNull(1)?.uppercase()
     val hasReality = specRaw.contains("realityPublicKey", ignoreCase = true) &&
-        !Regex("\"realityPublicKey\"\\s*:\\s*\"([^\"]+)\"").find(specRaw)?.groupValues?.getOrNull(1).isNullOrBlank()
+        !SERVER_TECH_REALITY_PK_RE.find(specRaw)?.groupValues?.getOrNull(1).isNullOrBlank()
     val hasTls = specRaw.contains("\"tlsEnabled\":true", ignoreCase = true)
     val parts = buildList {
         add(short)

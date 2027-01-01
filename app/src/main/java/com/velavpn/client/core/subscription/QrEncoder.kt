@@ -152,15 +152,17 @@ suspend fun encodeQrBitmap(content: String, sizePx: Int = 720): Bitmap? = withCo
         val matrix = QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, side, side, hints)
         val width = matrix.width
         val height = matrix.height
-        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        bitmap.eraseColor(MODULE_WHITE)
+        val pixels = IntArray(width * height) { MODULE_WHITE }
         for (y in 0 until height) {
+            val rowOffset = y * width
             for (x in 0 until width) {
                 if (matrix[x, y]) {
-                    bitmap.setPixel(x, y, MODULE_BLACK)
+                    pixels[rowOffset + x] = MODULE_BLACK
                 }
             }
         }
-        bitmap
+        Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).apply {
+            setPixels(pixels, 0, width, 0, 0, width, height)
+        }
     }.getOrNull()
 }

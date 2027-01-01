@@ -211,6 +211,26 @@ func isPeerAuthorized(uid, gid uint32, allowedGid int) bool {
 	return false
 }
 
+func isPeerAuthorizedWithGroups(uid, gid uint32, allowedGid int, lookupGroups func(uid uint32) ([]string, error)) bool {
+	if isPeerAuthorized(uid, gid, allowedGid) {
+		return true
+	}
+	if allowedGid < 0 || lookupGroups == nil {
+		return false
+	}
+	gids, err := lookupGroups(uid)
+	if err != nil {
+		return false
+	}
+	target := fmt.Sprintf("%d", allowedGid)
+	for _, g := range gids {
+		if g == target {
+			return true
+		}
+	}
+	return false
+}
+
 func serveIPCConnection(rw io.ReadWriter, ctrl *serviceController) {
 	reader := bufio.NewReaderSize(io.LimitReader(rw, maxIPCConfigSize+4096), 64*1024)
 	line, err := reader.ReadBytes('\n')

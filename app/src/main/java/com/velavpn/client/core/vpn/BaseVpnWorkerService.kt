@@ -20,6 +20,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Abstract base bound service hosting a single isolated Go VPN runtime
@@ -40,6 +41,7 @@ abstract class BaseVpnWorkerService : Service() {
     @Volatile protected var activeHost: IVpnHostBridge? = null
     @Volatile protected var activeEngine: VpnCoreEngine? = null
     @Volatile protected var workerTunPfd: ParcelFileDescriptor? = null
+    private val pendingTunPfd = AtomicReference<ParcelFileDescriptor?>()
     @Volatile private var lastStats: CoreTrafficStats = CoreTrafficStats()
     private var startJob: Job? = null
     private var statsJob: Job? = null
@@ -98,28 +100,31 @@ abstract class BaseVpnWorkerService : Service() {
 
             activeHost = host
             val myGen = generation.incrementAndGet()
+            // Replace and close any previously queued PFD synchronously so rapid restarts never leak FDs.
+            pendingTunPfd.getAndSet(tunFdOrNull)?.let { prev ->
+                runCatching { prev.close() }
+            }
             startJob?.cancel()
             startJob = workerScope.launch {
-                var tookTunOwnership = false
                 try {
+                    val claimedTun = pendingTunPfd.getAndSet(null)
+                    if (myGen != generation.get()) {
+                        runCatching { claimedTun?.close() }
+                        return@launch
+                    }
                     if (resolvedConfig.isBlank()) {
-                        runCatching { tunFdOrNull?.close() }
-                        tookTunOwnership = true
-                        if (myGen == generation.get()) {
-                            notifyHostError("Empty VPN configuration in worker")
-                        }
+                        runCatching { claimedTun?.close() }
+                        notifyHostError("Empty VPN configuration in worker")
                         return@launch
                     }
 
                     lifecycleMutex.withLock {
                         if (myGen != generation.get()) {
-                            runCatching { tunFdOrNull?.close() }
-                            tookTunOwnership = true
+                            runCatching { claimedTun?.close() }
                             return@launch
                         }
                         stopEngineAndCloseTunLocked()
-                        workerTunPfd = tunFdOrNull
-                        tookTunOwnership = true
+                        workerTunPfd = claimedTun
                     }
 
                     val tunFd = workerTunPfd?.fd ?: -1
@@ -134,9 +139,6 @@ abstract class BaseVpnWorkerService : Service() {
                         callbacks = callbacks,
                     )
                 } catch (t: Throwable) {
-                    if (!tookTunOwnership) {
-                        runCatching { tunFdOrNull?.close() }
-                    }
                     if (t is CancellationException) throw t
                     if (myGen == generation.get()) {
                         val msg = t.message ?: t::class.java.simpleName
@@ -148,6 +150,9 @@ abstract class BaseVpnWorkerService : Service() {
 
         override fun stopEngine() {
             val myGen = generation.incrementAndGet()
+            pendingTunPfd.getAndSet(null)?.let { prev ->
+                runCatching { prev.close() }
+            }
             startJob?.cancel()
             runBlocking {
                 withTimeoutOrNull(2_500L) {
@@ -179,7 +184,7 @@ abstract class BaseVpnWorkerService : Service() {
             val url = testUrl?.takeIf { it.isNotBlank() } ?: "https://www.gstatic.com/generate_204"
             val engine = activeEngine
             return runBlocking {
-                withTimeoutOrNull(6_000L) {
+                withTimeoutOrNull(5_500L) {
                     withContext(Dispatchers.IO) {
                         try {
                             if (engine != null) {
@@ -219,6 +224,9 @@ abstract class BaseVpnWorkerService : Service() {
 
     override fun onDestroy() {
         generation.incrementAndGet()
+        pendingTunPfd.getAndSet(null)?.let { prev ->
+            runCatching { prev.close() }
+        }
         startJob?.cancel()
         statsJob?.cancel()
         statsJob = null

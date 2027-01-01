@@ -15,7 +15,9 @@ import (
 
 	tun "github.com/sagernet/sing-tun"
 	singbuf "github.com/sagernet/sing/common/buf"
+	singbufio "github.com/sagernet/sing/common/bufio"
 	M "github.com/sagernet/sing/common/metadata"
+	N "github.com/sagernet/sing/common/network"
 	commonlog "github.com/xtls/xray-core/common/log"
 	xnet "github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/session"
@@ -843,5 +845,124 @@ func TestValidateGeneratedWireGuardConfig(t *testing.T) {
 	}`
 	if _, err := core.LoadConfig("json", strings.NewReader(cfg)); err != nil {
 		t.Fatalf("LoadConfig failed for generated WireGuard config: %v", err)
+	}
+}
+
+type accessEventCallback struct {
+	mu    sync.Mutex
+	logs  []string
+	conns []string
+}
+
+func (c *accessEventCallback) Protect(fd int32) bool { return true }
+func (c *accessEventCallback) OnLog(level, msg string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.logs = append(c.logs, level+":"+msg)
+}
+func (c *accessEventCallback) OnConnectionEvent(network, target, outbound string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.conns = append(c.conns, network+"|"+target+"|"+outbound)
+}
+
+func TestAndroidSpeedAndStabilityImprovements(t *testing.T) {
+	t.Cleanup(func() { activeEngine.Store(nil) })
+
+	// 1. Adaptive GC tuning.
+	if got := resolveGoGCPercent(96); got != 50 {
+		t.Fatalf("96MB GCPercent = %d, want 50", got)
+	}
+	if got := resolveGoGCPercent(128); got != 75 {
+		t.Fatalf("128MB GCPercent = %d, want 75", got)
+	}
+	if got := resolveGoGCPercent(192); got != 100 {
+		t.Fatalf("192MB GCPercent = %d, want 100", got)
+	}
+
+	// 2. claimActiveEngine / releaseActiveEngine never clobber a running peer engine.
+	a := NewVelaEngine()
+	a.mu.Lock()
+	a.running = true
+	a.mu.Unlock()
+	if err := claimActiveEngine(a); err != nil {
+		t.Fatalf("claimActiveEngine(a) failed: %v", err)
+	}
+	b := NewVelaEngine()
+	if err := claimActiveEngine(b); err == nil {
+		t.Fatal("claimActiveEngine(b) must fail while a is running")
+	}
+	releaseActiveEngine(b)
+	if got := activeEngine.Load(); got != a {
+		t.Fatalf("releaseActiveEngine(b) cleared a: got %p want %p", got, a)
+	}
+	releaseActiveEngine(a)
+	if got := activeEngine.Load(); got != nil {
+		t.Fatalf("releaseActiveEngine(a) did not clear activeEngine: got %p", got)
+	}
+
+	// 3. AccessMessage triggers OnConnectionEvent without spamming OnLog over JNI.
+	cb := &accessEventCallback{}
+	a.SetCallback(cb)
+	activeEngine.Store(a)
+	ob := &session.Outbound{
+		Tag:         "proxy",
+		RouteTarget: xnet.TCPDestination(xnet.DomainAddress("example.com"), 443),
+	}
+	am := &commonlog.AccessMessage{
+		From:   xnet.TCPDestination(xnet.ParseAddress("10.0.0.2"), 50000),
+		To:     xnet.TCPDestination(xnet.ParseAddress("1.1.1.1"), 443),
+		Status: commonlog.AccessAccepted,
+		Detour: "tun-in -> proxy",
+	}
+	pendingRoutes.Store(am, &pendingRoute{
+		engine:         a,
+		network:        "tcp",
+		fallbackTarget: "1.1.1.1:443",
+		outbound:       ob,
+	})
+	(&xrayLogHandler{}).Handle(am)
+	cb.mu.Lock()
+	logCount := len(cb.logs)
+	connCount := len(cb.conns)
+	cb.mu.Unlock()
+	if logCount != 0 {
+		t.Fatalf("AccessMessage must not spam OnLog, got %d logs", logCount)
+	}
+	if connCount != 1 {
+		t.Fatalf("AccessMessage must emit 1 connection event, got %d", connCount)
+	}
+
+	// 4. singbufio.NewCounterConn unwraps via N.UnwrapCountReader for zero-copy ReadWaiter.
+	c1, c2 := net.Pipe()
+	defer c1.Close()
+	defer c2.Close()
+	var up, down atomic.Uint64
+	cc := singbufio.NewCounterConn(
+		c1,
+		[]N.CountFunc{func(n int64) { up.Add(uint64(n)) }},
+		[]N.CountFunc{func(n int64) { down.Add(uint64(n)) }},
+	)
+	unwrapped, counters := N.UnwrapCountReader(cc, nil)
+	if unwrapped == cc || len(counters) != 1 {
+		t.Fatalf("CounterConn did not unwrap: same=%v counters=%d", unwrapped == cc, len(counters))
+	}
+	counters[0](42)
+	if up.Load() != 42 {
+		t.Fatalf("unwrapped counter did not update uplink: got %d want 42", up.Load())
+	}
+
+	// 5. AWG hostname detection & extended log redaction.
+	if isHostnameEndpoint("1.2.3.4:51820") || isHostnameEndpoint("[2001:db8::1]:51820") {
+		t.Fatal("literal IP endpoints must not be treated as hostnames")
+	}
+	if !isHostnameEndpoint("vpn.example.com:51820") {
+		t.Fatal("domain endpoint must be detected as hostname")
+	}
+	redacted := redactAwgLog("dial failed token=supersecret uuid=12345678-1234-1234-1234-123456789abc uri=awg://abc")
+	for _, secret := range []string{"supersecret", "12345678-1234-1234-1234-123456789abc", "awg://abc"} {
+		if strings.Contains(redacted, secret) {
+			t.Fatalf("redactAwgLog leaked %q in %q", secret, redacted)
+		}
 	}
 }

@@ -229,6 +229,9 @@ object VpnRuntimeState {
         _txBytesPerSec.value = txBps.coerceAtLeast(0L)
     }
 
+    private val logsLock = Any()
+    private val logsRing = ArrayDeque<String>(MAX_LOGS)
+
     fun appendLog(message: String, source: LogSource = LogSource.APP) {
         val stamp = synchronized(timeFormat) { timeFormat.format(Date()) }
         val prefixed = if (
@@ -241,18 +244,31 @@ object VpnRuntimeState {
         } else {
             "[$stamp] ${source.tag} $message"
         }
-        appendFormattedLog(prefixed)
-        logRelay?.invoke(prefixed)
-    }
-
-    fun appendFormattedLog(prefixed: String) {
-        _logs.update { current ->
-            val next = current + prefixed
-            if (next.size > MAX_LOGS) next.takeLast(MAX_LOGS) else next
+        val relay = logRelay
+        if (relay != null) {
+            relay.invoke(prefixed)
+        } else {
+            appendFormattedLog(prefixed)
         }
     }
 
+    fun appendFormattedLog(prefixed: String) {
+        // Relay-only processes (:xray, :singbox, :vpn) forward directly without retaining 400-line copies.
+        if (logRelay != null) return
+        val snapshot = synchronized(logsLock) {
+            if (logsRing.size >= MAX_LOGS) {
+                logsRing.removeFirst()
+            }
+            logsRing.addLast(prefixed)
+            ArrayList(logsRing)
+        }
+        _logs.value = snapshot
+    }
+
     fun clearLogs() {
+        synchronized(logsLock) {
+            logsRing.clear()
+        }
         _logs.value = emptyList()
     }
 }

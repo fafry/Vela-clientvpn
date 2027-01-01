@@ -78,11 +78,13 @@ internal fun copyYPlaneTightly(
     height: Int,
     rowStride: Int,
     pixelStride: Int,
+    reuseOut: ByteArray? = null,
 ): ByteArray {
     if (width <= 0 || height <= 0) return ByteArray(0)
     val safeRowStride = rowStride.coerceAtLeast(width)
     val safePixelStride = pixelStride.coerceAtLeast(1)
-    val out = ByteArray(width * height)
+    val needed = width * height
+    val out = if (reuseOut != null && reuseOut.size == needed) reuseOut else ByteArray(needed)
     for (row in 0 until height) {
         val srcRowStart = row * safeRowStride
         val dstRowStart = row * width
@@ -277,28 +279,38 @@ fun QrScannerScreen(
                                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                                     .build()
                                     .apply {
+                                        // Reuse frame buffers on the single-threaded analysisExecutor to avoid ~55 MB/s GC churn.
+                                        var rawScratch = ByteArray(0)
+                                        var yScratch = ByteArray(0)
                                         setAnalyzer(analysisExecutor) { imageProxy ->
                                             try {
                                                 if (!handled.get() && imageProxy.planes.isNotEmpty()) {
                                                     val plane = imageProxy.planes[0]
                                                     val buffer = plane.buffer
-                                                    val rawBytes = ByteArray(buffer.remaining())
-                                                    buffer.get(rawBytes)
+                                                    val remaining = buffer.remaining()
+                                                    if (rawScratch.size < remaining) {
+                                                        rawScratch = ByteArray(remaining)
+                                                    }
+                                                    buffer.get(rawScratch, 0, remaining)
+                                                    val w = imageProxy.width
+                                                    val h = imageProxy.height
                                                     val yBytes = copyYPlaneTightly(
-                                                        data = rawBytes,
-                                                        width = imageProxy.width,
-                                                        height = imageProxy.height,
+                                                        data = rawScratch,
+                                                        width = w,
+                                                        height = h,
                                                         rowStride = plane.rowStride,
                                                         pixelStride = plane.pixelStride,
+                                                        reuseOut = yScratch,
                                                     )
+                                                    yScratch = yBytes
                                                     val source = PlanarYUVLuminanceSource(
                                                         yBytes,
-                                                        imageProxy.width,
-                                                        imageProxy.height,
+                                                        w,
+                                                        h,
                                                         0,
                                                         0,
-                                                        imageProxy.width,
-                                                        imageProxy.height,
+                                                        w,
+                                                        h,
                                                         false,
                                                     )
                                                     val bitmap = BinaryBitmap(HybridBinarizer(source))
@@ -326,6 +338,8 @@ fun QrScannerScreen(
                                     cameraProviderRef = provider
                                     activeCamera = camera
                                     hasFlashUnit = camera.cameraInfo.hasFlashUnit()
+                                }.onFailure { err ->
+                                    scanError = "Ошибка камеры: ${err.message ?: err::class.java.simpleName}"
                                 }
                             }, ContextCompat.getMainExecutor(ctx))
                             previewView

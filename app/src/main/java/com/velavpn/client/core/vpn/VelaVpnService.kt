@@ -121,6 +121,7 @@ class VelaVpnService : VpnService() {
     private var pendingMonthlyDown: Long = 0L
     private var lastMonthlyFlushMs: Long = 0L
     private var stallProbeJob: Job? = null
+    private var killSwitchReconnectJob: Job? = null
     @Volatile private var activeStallDetectionEnabled: Boolean = true
     private val cachedLargeIcon by lazy { resolveLargeIcon() }
     private val proxyHostDnsCache = ConcurrentHashMap<String, Pair<String, Long>>()
@@ -145,6 +146,7 @@ class VelaVpnService : VpnService() {
     @Volatile private var activeKillSwitchEnabled: Boolean = false
     @Volatile private var activeNodeId: Long? = null
     @Volatile private var activeNodeName: String = "Vela"
+    private val tunLock = Any()
     @Volatile private var activeTunPfd: ParcelFileDescriptor? = null
 
     @Volatile private var lastConfigJson: String? = null
@@ -432,9 +434,11 @@ class VelaVpnService : VpnService() {
                             val blackhole = establishBlackholeTun(prefs.ipType)
                             stopWorkerOnlyLocked()
                             if (blackhole != null) {
-                                val old = activeTunPfd
-                                activeTunPfd = blackhole
-                                runCatching { old?.close() }
+                                synchronized(tunLock) {
+                                    val old = activeTunPfd
+                                    activeTunPfd = blackhole
+                                    runCatching { old?.close() }
+                                }
                             }
                         }
                         VpnRuntimeState.updateStatus(
@@ -505,9 +509,11 @@ class VelaVpnService : VpnService() {
                             val blackhole = establishBlackholeTun(IpType.IPV4)
                             stopWorkerOnlyLocked()
                             if (blackhole != null) {
-                                val old = activeTunPfd
-                                activeTunPfd = blackhole
-                                runCatching { old?.close() }
+                                synchronized(tunLock) {
+                                    val old = activeTunPfd
+                                    activeTunPfd = blackhole
+                                    runCatching { old?.close() }
+                                }
                             }
                         }
                     }
@@ -605,9 +611,11 @@ class VelaVpnService : VpnService() {
                         val blackhole = establishBlackholeTun(ipType)
                         stopWorkerOnlyLocked()
                         if (blackhole != null) {
-                            val old = activeTunPfd
-                            activeTunPfd = blackhole
-                            runCatching { old?.close() }
+                            synchronized(tunLock) {
+                                val old = activeTunPfd
+                                activeTunPfd = blackhole
+                                runCatching { old?.close() }
+                            }
                         }
                     } else {
                         cleanupWorkerAndTunLocked()
@@ -624,6 +632,8 @@ class VelaVpnService : VpnService() {
                 stallDetector.reset()
                 stallProbeJob?.cancel()
                 stallProbeJob = null
+                killSwitchReconnectJob?.cancel()
+                killSwitchReconnectJob = null
                 activeStallDetectionEnabled = runCatching { entryPoint().prefsStore().stallDetectionEnabled }
                     .getOrDefault(true)
                 activeTunnelMode = tunnelMode
@@ -708,7 +718,7 @@ class VelaVpnService : VpnService() {
                         runCatching { pfd.close() }
                         return@launch
                     }
-                    val stored = lifecycleMutex.withLock {
+                    val stored = synchronized(tunLock) {
                         if (myGen != stateGeneration.get()) {
                             false
                         } else {
@@ -877,16 +887,14 @@ class VelaVpnService : VpnService() {
                 return null
             } ?: return null
 
-            val stored = runBlocking {
-                lifecycleMutex.withLock {
-                    if (myGen != stateGeneration.get()) {
-                        false
-                    } else {
-                        val old = activeTunPfd
-                        activeTunPfd = pfd
-                        runCatching { old?.close() }
-                        true
-                    }
+            val stored = synchronized(tunLock) {
+                if (myGen != stateGeneration.get()) {
+                    false
+                } else {
+                    val old = activeTunPfd
+                    activeTunPfd = pfd
+                    runCatching { old?.close() }
+                    true
                 }
             }
             if (!stored) {
@@ -949,11 +957,16 @@ class VelaVpnService : VpnService() {
             VpnRuntimeState.updateTraffic(stats)
             recordSessionTrafficAndCheckStall(stats, myGen)
             if (showSpeedInNotification && VpnRuntimeState.status.value == VpnStatus.CONNECTED) {
-                runCatching {
-                    updateNotification(
-                        nodeName,
-                        "↓ ${formatRate(stats.downlinkBps)} · ↑ ${formatRate(stats.uplinkBps)}",
-                    )
+                val interactive = runCatching {
+                    getSystemService(PowerManager::class.java)?.isInteractive ?: true
+                }.getOrDefault(true)
+                if (interactive) {
+                    runCatching {
+                        updateNotification(
+                            nodeName,
+                            "↓ ${formatRate(stats.downlinkBps)} · ↑ ${formatRate(stats.uplinkBps)}",
+                        )
+                    }
                 }
             }
         }
@@ -977,6 +990,7 @@ class VelaVpnService : VpnService() {
     }
 
     private suspend fun ensureBoundWorker(coreType: CoreType): IVpnEngineWorker? {
+        val deferred = CompletableDeferred<IVpnEngineWorker>()
         lifecycleMutex.withLock {
             val current = boundWorker
             if (boundWorkerCore == coreType && current != null && current.asBinder().isBinderAlive) {
@@ -984,7 +998,6 @@ class VelaVpnService : VpnService() {
             }
             unbindWorkerLocked()
 
-            val deferred = CompletableDeferred<IVpnEngineWorker>()
             val workerClass = workerClassFor(coreType)
             val conn = object : ServiceConnection {
                 override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
@@ -1035,16 +1048,21 @@ class VelaVpnService : VpnService() {
                 unbindWorkerLocked()
                 return null
             }
+        }
 
-            return withTimeoutOrNull(5_000L) {
-                runCatching { deferred.await() }.getOrNull()
-            }.also { result ->
+        // Await bindService OUTSIDE lifecycleMutex so concurrent start/stop/openTun never stall.
+        val result = withTimeoutOrNull(5_000L) {
+            runCatching { deferred.await() }.getOrNull()
+        }
+        lifecycleMutex.withLock {
+            if (workerBindDeferred === deferred) {
                 workerBindDeferred = null
                 if (result == null) {
                     unbindWorkerLocked()
                 }
             }
         }
+        return result
     }
 
     private fun recordSessionTrafficAndCheckStall(stats: CoreTrafficStats, myGen: Long) {
@@ -1582,8 +1600,8 @@ class VelaVpnService : VpnService() {
                     ?.let { (h, ip) -> XrayConfigBuilder.injectPreResolvedHosts(nextRawConfig, mapOf(h to ip)) }
                     ?: nextRawConfig
                 val hotGen = stateGeneration.incrementAndGet()
-                val tunDup = lifecycleMutex.withLock {
-                    if (expectedGen + 1 != hotGen || !activeAutoFailover) return
+                val tunDup = synchronized(tunLock) {
+                    if (expectedGen + 1 != hotGen || !activeAutoFailover || explicitlyStopped || explicitlyPaused) return
                     val pfd = activeTunPfd ?: return
                     runCatching { pfd.dup() }.getOrNull()
                 } ?: return
@@ -1591,12 +1609,16 @@ class VelaVpnService : VpnService() {
                     runCatching { tunDup.close() }
                     return
                 }
+                if (hotGen != stateGeneration.get() || explicitlyStopped || explicitlyPaused) {
+                    runCatching { tunDup.close() }
+                    return
+                }
 
-                activeNodeId = candidate.id
-                activeNodeName = displayName
-                lastConfigJson = effectiveConfig
-                lastNodeId = candidate.id
-                lastNodeName = displayName
+                val prevNodeId = activeNodeId
+                val prevNodeName = activeNodeName
+                val prevLastConfig = lastConfigJson
+                val prevLastNodeId = lastNodeId
+                val prevLastNodeName = lastNodeName
 
                 val engineKind = AlwaysOnVpnPolicy.ENGINE_KIND_VELA_TUN
                 val options = buildWorkerOptions(
@@ -1619,9 +1641,23 @@ class VelaVpnService : VpnService() {
                 )
                 runCatching {
                     worker.stopEngine()
+                    if (hotGen != stateGeneration.get() || explicitlyStopped || explicitlyPaused) {
+                        runCatching { tunDup.close() }
+                        return
+                    }
                     worker.startEngine(inlineOrFile, tunDup, engineKind, options, hostBridge)
+                    activeNodeId = candidate.id
+                    activeNodeName = displayName
+                    lastConfigJson = effectiveConfig
+                    lastNodeId = candidate.id
+                    lastNodeName = displayName
                 }.onFailure { err ->
                     runCatching { tunDup.close() }
+                    activeNodeId = prevNodeId
+                    activeNodeName = prevNodeName
+                    lastConfigJson = prevLastConfig
+                    lastNodeId = prevLastNodeId
+                    lastNodeName = prevLastNodeName
                     val msg = err.message ?: err::class.java.simpleName
                     VpnRuntimeState.appendLog("Auto-Failover hot-swap error: $msg", LogSource.APP)
                     handleTunnelErrorLocked(hotGen, candidate.id, displayName, CoreType.XRAY, msg)
@@ -1670,9 +1706,11 @@ class VelaVpnService : VpnService() {
                 stopWorkerOnlyLocked()
                 unbindWorkerLocked()
                 if (blackhole != null) {
-                    val old = activeTunPfd
-                    activeTunPfd = blackhole
-                    runCatching { old?.close() }
+                    synchronized(tunLock) {
+                        val old = activeTunPfd
+                        activeTunPfd = blackhole
+                        runCatching { old?.close() }
+                    }
                 }
             }
             if (myGen != stateGeneration.get()) return
@@ -1681,6 +1719,7 @@ class VelaVpnService : VpnService() {
                 createNotificationChannel()
                 startForegroundWithType(buildKillSwitchNotification(nodeName, message))
             }
+            scheduleKillSwitchReconnect(myGen)
             return
         }
         VpnRuntimeState.updateStatus(VpnStatus.ERROR, nodeId, nodeName, coreType, message)
@@ -1693,7 +1732,43 @@ class VelaVpnService : VpnService() {
         }
     }
 
+    private fun scheduleKillSwitchReconnect(blockedGen: Long) {
+        if (killSwitchReconnectJob?.isActive == true) return
+        val cfg = lastConfigJson ?: return
+        killSwitchReconnectJob = serviceScope.launch {
+            val delaysMs = longArrayOf(5_000L, 10_000L, 20_000L, 40_000L, 60_000L)
+            for (delayMs in delaysMs) {
+                delay(delayMs)
+                if (blockedGen != stateGeneration.get() || explicitlyStopped || explicitlyPaused) return@launch
+                if (VpnRuntimeState.status.value != VpnStatus.RECONNECTING_BLOCKED) return@launch
+                VpnRuntimeState.appendLog("Kill Switch: retrying tunnel connection...", LogSource.APP)
+                startVpnTunnel(
+                    configJson = cfg,
+                    nodeId = lastNodeId,
+                    nodeName = lastNodeName,
+                    coreType = lastCoreType,
+                    splitMode = lastSplitMode,
+                    splitPackages = lastSplitPackages,
+                    tunnelMode = lastTunnelMode,
+                    ipType = lastIpType,
+                    showSpeedInNotification = lastShowSpeed,
+                    wakeLockEnabled = lastWakeLock,
+                    autoFailoverEnabled = lastAutoFailover,
+                    autoSelectMode = lastAutoSelectMode,
+                    failoverContextJson = lastFailoverContextJson,
+                    xrayTunEngine = lastXrayTunEngine,
+                    velaTunStack = lastVelaTunStack,
+                    killSwitchEnabled = lastKillSwitchEnabled,
+                    localProxyConfig = lastLocalProxyConfig,
+                )
+                return@launch
+            }
+        }
+    }
+
     private suspend fun cleanupWorkerAndTunLocked() {
+        killSwitchReconnectJob?.cancel()
+        killSwitchReconnectJob = null
         stallProbeJob?.cancel()
         stallProbeJob = null
         stallDetector.reset()
@@ -1701,8 +1776,10 @@ class VelaVpnService : VpnService() {
         stopWorkerOnlyLocked()
         unbindWorkerLocked()
         // Strict lifecycle order: stop worker core/tun2socks BEFORE closing host ParcelFileDescriptor
-        runCatching { activeTunPfd?.close() }
-        activeTunPfd = null
+        synchronized(tunLock) {
+            runCatching { activeTunPfd?.close() }
+            activeTunPfd = null
+        }
         VpnRuntimeState.isAmneziaWgDirectL3 = false
         releaseWakeLock()
     }
@@ -1867,22 +1944,37 @@ class VelaVpnService : VpnService() {
         pauseJob?.cancel()
         pauseJob = null
         failoverWatchdogJob?.cancel()
+        killSwitchReconnectJob?.cancel()
+        killSwitchReconnectJob = null
         stallProbeJob?.cancel()
         stallProbeJob = null
         flushPendingMonthlyTraffic(force = true)
         unregisterNetworkCallback()
         releaseWakeLock()
-        runCatching {
-            runBlocking {
-                withTimeoutOrNull(1_500L) {
-                    withContext(Dispatchers.IO) {
-                        runCatching { boundWorker?.stopEngine() }
-                        unbindWorkerLocked()
-                        runCatching { activeTunPfd?.close() }
-                        activeTunPfd = null
-                    }
+        val workerToStop = boundWorker
+        val connToUnbind = workerConnection
+        workerBindDeferred?.cancel()
+        workerBindDeferred = null
+        workerConnection = null
+        boundWorker = null
+        boundWorkerCore = null
+        val pfdToClose = synchronized(tunLock) {
+            activeTunPfd.also { activeTunPfd = null }
+        }
+        // Avoid blocking main thread with runBlocking/Binder stopEngine (ANR risk on teardown).
+        if (workerToStop != null) {
+            Thread({
+                runCatching { workerToStop.stopEngine() }
+                if (connToUnbind != null) {
+                    runCatching { unbindService(connToUnbind) }
                 }
+                runCatching { pfdToClose?.close() }
+            }, "vela-vpn-teardown").start()
+        } else {
+            if (connToUnbind != null) {
+                runCatching { unbindService(connToUnbind) }
             }
+            runCatching { pfdToClose?.close() }
         }
         serviceScope.cancel()
         val currentStatus = VpnRuntimeState.status.value
@@ -1909,6 +2001,7 @@ class VelaVpnService : VpnService() {
     }
 
     private fun stopForegroundCompat() {
+        lastNotifKey = null
         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
     }
 
@@ -1927,8 +2020,32 @@ class VelaVpnService : VpnService() {
         }
     }
 
+    @Volatile private var lastNotifKey: String? = null
+    private val cachedContentPendingIntent: PendingIntent by lazy { buildContentPendingIntent() }
+    private val cachedPausePendingIntent: PendingIntent by lazy {
+        val pauseIntent = Intent(this, VelaVpnService::class.java).apply { action = ACTION_PAUSE }
+        PendingIntent.getService(
+            this,
+            3,
+            pauseIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+    private val cachedDisconnectPendingIntent: PendingIntent by lazy {
+        val disconnectIntent = Intent(this, VelaVpnService::class.java).apply { action = ACTION_STOP }
+        PendingIntent.getService(
+            this,
+            1,
+            disconnectIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+
     private fun updateNotification(nodeName: String, statusLine: String) {
+        val key = "$nodeName|$statusLine"
+        if (key == lastNotifKey) return
         val manager = getSystemService(NotificationManager::class.java) ?: return
+        lastNotifKey = key
         manager.notify(NOTIFICATION_ID, buildNotification(nodeName, statusLine))
     }
 
@@ -1962,20 +2079,6 @@ class VelaVpnService : VpnService() {
     }
 
     private fun buildNotification(nodeName: String, statusLine: String): Notification {
-        val pauseIntent = Intent(this, VelaVpnService::class.java).apply { action = ACTION_PAUSE }
-        val pausePending = PendingIntent.getService(
-            this,
-            3,
-            pauseIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-        val disconnectIntent = Intent(this, VelaVpnService::class.java).apply { action = ACTION_STOP }
-        val disconnectPending = PendingIntent.getService(
-            this,
-            1,
-            disconnectIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(com.velavpn.client.R.drawable.ic_vela_notification)
             .setLargeIcon(cachedLargeIcon)
@@ -1983,20 +2086,13 @@ class VelaVpnService : VpnService() {
             .setContentText(statusLine)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .setContentIntent(buildContentPendingIntent())
-            .addAction(0, "Пауза", pausePending)
-            .addAction(0, "Отключить", disconnectPending)
+            .setContentIntent(cachedContentPendingIntent)
+            .addAction(0, "Пауза", cachedPausePendingIntent)
+            .addAction(0, "Отключить", cachedDisconnectPendingIntent)
             .build()
     }
 
     private fun buildKillSwitchNotification(nodeName: String, errorText: String): Notification {
-        val disconnectIntent = Intent(this, VelaVpnService::class.java).apply { action = ACTION_STOP }
-        val disconnectPending = PendingIntent.getService(
-            this,
-            1,
-            disconnectIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(com.velavpn.client.R.drawable.ic_vela_notification)
             .setLargeIcon(cachedLargeIcon)
@@ -2004,8 +2100,8 @@ class VelaVpnService : VpnService() {
             .setContentText(errorText.ifBlank { nodeName.ifBlank { "Сбой туннеля" } })
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .setContentIntent(buildContentPendingIntent())
-            .addAction(0, "Отключить", disconnectPending)
+            .setContentIntent(cachedContentPendingIntent)
+            .addAction(0, "Отключить", cachedDisconnectPendingIntent)
             .build()
     }
 
@@ -2023,16 +2119,9 @@ class VelaVpnService : VpnService() {
             .setOngoing(lockdownActive)
             .setAutoCancel(!lockdownActive)
             .setOnlyAlertOnce(true)
-            .setContentIntent(buildContentPendingIntent())
+            .setContentIntent(cachedContentPendingIntent)
         if (lockdownActive) {
-            val disconnectIntent = Intent(this, VelaVpnService::class.java).apply { action = ACTION_STOP }
-            val disconnectPending = PendingIntent.getService(
-                this,
-                1,
-                disconnectIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            )
-            builder.addAction(0, "Отключить", disconnectPending)
+            builder.addAction(0, "Отключить", cachedDisconnectPendingIntent)
         }
         return builder.build()
     }

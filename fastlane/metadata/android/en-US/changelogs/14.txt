@@ -1,0 +1,4 @@
+• Faster vela-tun: zero-copy CounterConn, cache-line padding, adaptive GC, 16 KB ELF align, and async network reset.
+• Stability: fixed lifecycleMutex deadlock, PFD leak, failover race, Salamander BLAKE2b-256, WG/AWG parsing, and Kill Switch auto-reconnect.
+• UI & DB speed: lazy prefs, decoupled logs, virtualized lists, O(1) ConnectionTracker, Room v5 indices, and shared OkHttp.
+• Desktop daemon: shared internal/awg validation, Linux supplementary groups, and UDP sniffing.

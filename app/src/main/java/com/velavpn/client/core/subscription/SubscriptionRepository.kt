@@ -34,6 +34,7 @@ import com.velavpn.client.data.db.SubscriptionWithNodes
 import com.velavpn.client.data.prefs.AppPrefsStore
 import com.velavpn.client.data.prefs.RoutingPreset
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
@@ -168,8 +169,8 @@ class SubscriptionRepository @Inject constructor(
         val entities = profile.toRuleEntities()
         db.withTransaction {
             routingRuleDao.deleteAll()
-            for (entity in entities) {
-                routingRuleDao.insert(entity)
+            if (entities.isNotEmpty()) {
+                routingRuleDao.insertAll(entities)
             }
         }
         prefsStore.routingPreset = profile.resolvedPreset
@@ -323,7 +324,6 @@ class SubscriptionRepository @Inject constructor(
 
     suspend fun deleteSubscription(sub: SubscriptionEntity) {
         SubscriptionSyncWorker.cancelForSubscription(context, sub.id)
-        prefsStore.removeSubscriptionDecryptionKey(sub.id)
         val removedNodeIds = serverNodeDao.getIdsBySubscription(sub.id).toSet()
         val affectedChains = if (removedNodeIds.isNotEmpty()) {
             proxyChainDao.findByNodeIds(removedNodeIds.toList())
@@ -343,6 +343,8 @@ class SubscriptionRepository @Inject constructor(
             }
             subscriptionDao.delete(sub)
         }
+        // Only remove decryption key and mutate prefs AFTER the DB transaction commits.
+        prefsStore.removeSubscriptionDecryptionKey(sub.id)
         if (prefsStore.selectedNodeId != plan.nextSelectedNodeId) {
             prefsStore.selectedNodeId = plan.nextSelectedNodeId
         }
@@ -655,18 +657,33 @@ class SubscriptionRepository @Inject constructor(
             }
 
             require(finalProfile.rules.isNotEmpty()) { "Профиль маршрутизации не содержит правил" }
-            var added = 0
-            for (dto in finalProfile.rules) {
-                addRoutingRule(
-                    RoutingRuleEntity(
-                        pattern = dto.pattern,
-                        matchType = dto.matchType,
-                        action = dto.action,
-                        enabled = dto.enabled,
-                    ),
-                )
-                added++
+            val added = finalProfile.rules.size
+            db.withTransaction {
+                val existingByKey = routingRuleDao.getAllOnce().associateBy {
+                    it.pattern.lowercase() to it.matchType
+                }.toMutableMap()
+                val pendingInserts = LinkedHashMap<Pair<String, String>, RoutingRuleEntity>()
+                val toUpdate = LinkedHashMap<Long, RoutingRuleEntity>()
+                for (dto in finalProfile.rules) {
+                    val key = dto.pattern.lowercase() to dto.matchType
+                    val existing = existingByKey[key]
+                    if (existing != null) {
+                        val updated = existing.copy(action = dto.action, enabled = dto.enabled)
+                        existingByKey[key] = updated
+                        toUpdate[updated.id] = updated
+                    } else {
+                        pendingInserts[key] = RoutingRuleEntity(
+                            pattern = dto.pattern,
+                            matchType = dto.matchType,
+                            action = dto.action,
+                            enabled = dto.enabled,
+                        )
+                    }
+                }
+                if (toUpdate.isNotEmpty()) routingRuleDao.updateAll(toUpdate.values.toList())
+                if (pendingInserts.isNotEmpty()) routingRuleDao.insertAll(pendingInserts.values.toList())
             }
+            syncActiveRoutingProfileFromDb()
             prefsStore.routingProfilesEnabled = true
             Result.success(
                 "Профиль «${finalProfile.name}»: $added правил (Direct ${finalProfile.directCount}, Proxy ${finalProfile.proxyCount}, Block ${finalProfile.blockCount})"
@@ -747,14 +764,18 @@ class SubscriptionRepository @Inject constructor(
 
         // Prepare/fetch remote subscriptions BEFORE modifying the database so REPLACE never wipes data on failure.
         val preparedSubs = subsToAdd.map { subDto ->
-            val fetched = runCatching {
+            val fetched = try {
                 fetchAndParseSubscriptionWithDiag(
                     url = subDto.url,
                     fallbackTitle = subDto.title.ifBlank { hostFromUrl(subDto.url) },
                     decryptionKey = subDto.encryptionKey,
                     sendHwidOverride = subDto.sendHwid,
                 ).first
-            }.getOrNull()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
             PreparedBackupSub(subDto, fetched)
         }
 
@@ -845,7 +866,7 @@ class SubscriptionRepository @Inject constructor(
                             isManualGroup = true,
                         ),
                     )
-                    val baseOrder = serverNodeDao.getBySubscription(manualSubId).size
+                    val baseOrder = serverNodeDao.countBySubscription(manualSubId)
                     val entities = nodes.mapIndexed { idx, n ->
                         ServerNodeEntity(
                             subscriptionId = manualSubId,
@@ -1026,16 +1047,17 @@ class SubscriptionRepository @Inject constructor(
             sendHwid = effectiveSendHwid,
         )
 
-        val savedId = db.withTransaction {
+        val (savedId, cleanupPlan) = db.withTransaction {
             val id = if (existing == null) {
                 subscriptionDao.insert(finalSub)
             } else {
                 subscriptionDao.update(finalSub)
                 existing.id
             }
-            syncSubscriptionNodes(id, fetched.nodes)
-            id
+            val plan = syncSubscriptionNodes(id, fetched.nodes)
+            id to plan
         }
+        applyCleanupPlanToPrefs(cleanupPlan)
 
         if (!decryptionKey.isNullOrBlank()) {
             prefsStore.saveSubscriptionDecryptionKey(savedId, decryptionKey)
@@ -1059,44 +1081,55 @@ class SubscriptionRepository @Inject constructor(
         }
     }
 
-    suspend fun refreshSubscription(subscriptionId: Long): Result<Int> = runCatching {
+    suspend fun refreshSubscription(subscriptionId: Long): Result<Int> = try {
         val sub = subscriptionDao.findById(subscriptionId)
             ?: throw IllegalArgumentException("Subscription not found")
         if (sub.isManualGroup || !sub.url.startsWith("http", ignoreCase = true)) {
-            return@runCatching serverNodeDao.getBySubscription(sub.id).size
-        }
-        val storedKey = prefsStore.getSubscriptionDecryptionKey(sub.id)
-        val (fetched, _) = fetchAndParseSubscriptionWithDiag(
-            url = sub.url,
-            fallbackTitle = sub.title,
-            decryptionKey = storedKey,
-            sendHwidOverride = sub.sendHwid,
-        )
-        val updated = sub.copy(
-            title = fetched.meta.title?.ifBlank { null } ?: sub.title,
-            uploadBytes = fetched.meta.uploadBytes,
-            downloadBytes = fetched.meta.downloadBytes,
-            totalBytes = fetched.meta.totalBytes,
-            expireEpochSec = fetched.meta.expireEpochSec,
-            updateIntervalHours = fetched.meta.updateIntervalHours,
-            supportUrl = fetched.meta.supportUrl,
-            webPageUrl = fetched.meta.webPageUrl,
-            announce = fetched.meta.announce,
-            lastUpdatedMs = System.currentTimeMillis(),
-            isEncrypted = sub.isEncrypted || fetched.meta.isEncrypted,
-        )
+            Result.success(serverNodeDao.countBySubscription(sub.id))
+        } else {
+            val storedKey = prefsStore.getSubscriptionDecryptionKey(sub.id)
+            val (fetched, _) = fetchAndParseSubscriptionWithDiag(
+                url = sub.url,
+                fallbackTitle = sub.title,
+                decryptionKey = storedKey,
+                sendHwidOverride = sub.sendHwid,
+            )
+            val updated = sub.copy(
+                title = fetched.meta.title?.ifBlank { null } ?: sub.title,
+                uploadBytes = fetched.meta.uploadBytes,
+                downloadBytes = fetched.meta.downloadBytes,
+                totalBytes = fetched.meta.totalBytes,
+                expireEpochSec = fetched.meta.expireEpochSec,
+                updateIntervalHours = fetched.meta.updateIntervalHours,
+                supportUrl = fetched.meta.supportUrl,
+                webPageUrl = fetched.meta.webPageUrl,
+                announce = fetched.meta.announce,
+                lastUpdatedMs = System.currentTimeMillis(),
+                isEncrypted = sub.isEncrypted || fetched.meta.isEncrypted,
+            )
 
-        db.withTransaction {
-            subscriptionDao.update(updated)
-            syncSubscriptionNodes(sub.id, fetched.nodes)
+            val cleanupPlan = db.withTransaction {
+                subscriptionDao.update(updated)
+                syncSubscriptionNodes(sub.id, fetched.nodes)
+            }
+            applyCleanupPlanToPrefs(cleanupPlan)
+            Result.success(fetched.nodes.size)
         }
-        fetched.nodes.size
+    } catch (e: CancellationException) {
+        throw e
+    } catch (t: Throwable) {
+        Result.failure(t)
     }
 
     suspend fun refreshAllSubscriptions() {
         val all = subscriptionDao.getSubscriptionsWithNodesOnce()
         all.filter { !it.subscription.isManualGroup }.forEach { item ->
-            runCatching { refreshSubscription(item.subscription.id) }
+            try {
+                refreshSubscription(item.subscription.id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+            }
         }
     }
 
@@ -1131,7 +1164,7 @@ class SubscriptionRepository @Inject constructor(
             } else {
                 existing.id
             }
-            val currentCount = serverNodeDao.getBySubscription(id).size
+            val currentCount = serverNodeDao.countBySubscription(id)
             val newEntities = nodes.mapIndexed { idx, spec ->
                 specToEntity(id, currentCount + idx, spec)
             }
@@ -1232,10 +1265,23 @@ class SubscriptionRepository @Inject constructor(
         finalSub to lastFormat
     }
 
+    private fun applyCleanupPlanToPrefs(plan: SubscriptionCleanupPlan?) {
+        if (plan == null) return
+        if (prefsStore.selectedNodeId != plan.nextSelectedNodeId) {
+            prefsStore.selectedNodeId = plan.nextSelectedNodeId
+        }
+        if (prefsStore.activeChainId != plan.nextActiveChainId) {
+            prefsStore.activeChainId = plan.nextActiveChainId
+        }
+        if (prefsStore.favoriteNodeIds != plan.nextFavoriteNodeIds) {
+            prefsStore.favoriteNodeIds = plan.nextFavoriteNodeIds
+        }
+    }
+
     private suspend fun syncSubscriptionNodes(
         subId: Long,
         incoming: List<ProxyOutboundSpec>,
-    ) {
+    ): SubscriptionCleanupPlan? {
         val existing = serverNodeDao.getBySubscription(subId)
         if (incoming.isEmpty()) {
             if (existing.isNotEmpty()) {
@@ -1243,7 +1289,7 @@ class SubscriptionRepository @Inject constructor(
                     "Subscription refresh returned 0 nodes; keeping ${existing.size} existing node(s)",
                 )
             }
-            return
+            return null
         }
 
         val byUri = mutableMapOf<String, ArrayDeque<ServerNodeEntity>>()
@@ -1304,16 +1350,9 @@ class SubscriptionRepository @Inject constructor(
                 proxyChainDao.deleteByNodeIds(staleIds)
             }
             serverNodeDao.deleteByIds(staleIds)
-            if (prefsStore.selectedNodeId != plan.nextSelectedNodeId) {
-                prefsStore.selectedNodeId = plan.nextSelectedNodeId
-            }
-            if (prefsStore.activeChainId != plan.nextActiveChainId) {
-                prefsStore.activeChainId = plan.nextActiveChainId
-            }
-            if (prefsStore.favoriteNodeIds != plan.nextFavoriteNodeIds) {
-                prefsStore.favoriteNodeIds = plan.nextFavoriteNodeIds
-            }
+            return plan
         }
+        return null
     }
 
     private fun specToEntity(

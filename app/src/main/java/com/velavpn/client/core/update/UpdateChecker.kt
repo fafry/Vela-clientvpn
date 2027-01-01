@@ -6,6 +6,7 @@ import com.velavpn.client.core.vpn.BoundedHttpReader
 import com.velavpn.client.core.vpn.VpnProxyClientFactory
 import com.velavpn.client.core.vpn.VpnRuntimeState
 import com.velavpn.client.data.prefs.AppPrefsStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -31,8 +32,9 @@ data class SemVer(
 class UpdateChecker @Inject constructor(
     private val prefsStore: AppPrefsStore,
     private val json: Json,
+    sharedOkHttpClient: OkHttpClient,
 ) {
-    private val baseClient: OkHttpClient = OkHttpClient.Builder()
+    private val baseClient: OkHttpClient = sharedOkHttpClient.newBuilder()
         .callTimeout(CALL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
         .connectTimeout(10L, TimeUnit.SECONDS)
         .readTimeout(12L, TimeUnit.SECONDS)
@@ -90,16 +92,17 @@ class UpdateChecker @Inject constructor(
                     return@withContext UpdateCheckResult.Error("GitHub API вернул HTTP ${resp.code}")
                 }
                 val newEtag = resp.header("ETag")?.trim()?.takeIf { it.isNotEmpty() }
-                if (newEtag != null) {
-                    prefsStore.updateCheckEtag = newEtag
-                }
                 val body = BoundedHttpReader.readResponseTextLimited(
                     response = resp,
                     maxBytes = MAX_RELEASE_JSON_BYTES,
                     label = "github-release",
                 )
-                prefsStore.lastUpdateCheckAtMs = now
                 val release = json.decodeFromString(GitHubReleaseDto.serializer(), body)
+                // Persist ETag and timestamp only AFTER JSON decoding succeeds so a corrupt 200 never poisons 304 caching.
+                if (newEtag != null) {
+                    prefsStore.updateCheckEtag = newEtag
+                }
+                prefsStore.lastUpdateCheckAtMs = now
                 if (release.draft || release.prerelease) {
                     return@withContext UpdateCheckResult.UpToDate
                 }
@@ -126,6 +129,8 @@ class UpdateChecker @Inject constructor(
                     ),
                 )
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (t: Throwable) {
             UpdateCheckResult.Error(t.message ?: t::class.java.simpleName)
         }

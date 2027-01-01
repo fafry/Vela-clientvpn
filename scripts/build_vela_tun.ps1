@@ -161,6 +161,7 @@ try {
 
     $jniOutRoot = Join-Path $buildWork "jni"
     $prevCgoCflags = $env:CGO_CFLAGS
+    $prevCgoLdflags = $env:CGO_LDFLAGS
     Push-Location $srcRoot
     try {
         # Strip host absolute paths from generated CGO C shims (complementing go build -trimpath)
@@ -170,6 +171,9 @@ try {
             $prefixFlags = "-ffile-prefix-map=$bwPosix=. -ffile-prefix-map=$gmPosix=."
             $env:CGO_CFLAGS = if ([string]::IsNullOrEmpty($prevCgoCflags)) { $prefixFlags } else { "$prevCgoCflags $prefixFlags" }
         }
+        # Enforce 16 KB ELF LOAD segment alignment for Android 15+/16 devices.
+        $pageAlignFlags = "-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384"
+        $env:CGO_LDFLAGS = if ([string]::IsNullOrEmpty($prevCgoLdflags)) { $pageAlignFlags } else { "$prevCgoLdflags $pageAlignFlags" }
         foreach ($t in $targets) {
             if (-not (Test-Path $t.Cc)) {
                 throw "NDK C compiler not found: $($t.Cc)"
@@ -195,6 +199,11 @@ try {
             Remove-Item Env:\CGO_CFLAGS -ErrorAction SilentlyContinue
         } else {
             $env:CGO_CFLAGS = $prevCgoCflags
+        }
+        if ($null -eq $prevCgoLdflags) {
+            Remove-Item Env:\CGO_LDFLAGS -ErrorAction SilentlyContinue
+        } else {
+            $env:CGO_LDFLAGS = $prevCgoLdflags
         }
         Remove-Item Env:\GOOS -ErrorAction SilentlyContinue
         Remove-Item Env:\GOARCH -ErrorAction SilentlyContinue

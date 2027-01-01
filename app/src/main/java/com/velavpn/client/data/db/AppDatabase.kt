@@ -60,6 +60,9 @@ interface ServerNodeDao {
     @Query("SELECT * FROM server_nodes WHERE subscriptionId = :subId ORDER BY sortOrder ASC, id ASC")
     suspend fun getBySubscription(subId: Long): List<ServerNodeEntity>
 
+    @Query("SELECT COUNT(*) FROM server_nodes WHERE subscriptionId = :subId")
+    suspend fun countBySubscription(subId: Long): Int
+
     @Query("SELECT id FROM server_nodes WHERE subscriptionId = :subId")
     suspend fun getIdsBySubscription(subId: Long): List<Long>
 
@@ -118,8 +121,14 @@ interface RoutingRuleDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(rule: RoutingRuleEntity): Long
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(rules: List<RoutingRuleEntity>)
+
     @Update
     suspend fun update(rule: RoutingRuleEntity)
+
+    @Update
+    suspend fun updateAll(rules: List<RoutingRuleEntity>)
 
     @Delete
     suspend fun delete(rule: RoutingRuleEntity)
@@ -165,7 +174,7 @@ interface ProxyChainDao {
         RoutingRuleEntity::class,
         ProxyChainEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -201,6 +210,15 @@ abstract class AppDatabase : RoomDatabase() {
         val MIGRATION_3_4 = object : Migration(3, 4) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE subscriptions ADD COLUMN sendHwid INTEGER")
+            }
+        }
+
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_subscriptions_url ON subscriptions(url)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_routing_rules_pattern_matchType ON routing_rules(pattern, matchType)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_proxy_chains_entryNodeId ON proxy_chains(entryNodeId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_proxy_chains_exitNodeId ON proxy_chains(exitNodeId)")
             }
         }
     }

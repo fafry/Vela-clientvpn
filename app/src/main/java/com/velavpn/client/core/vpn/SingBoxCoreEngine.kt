@@ -27,12 +27,17 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 import java.net.HttpURLConnection
+import java.net.InetSocketAddress
+import java.net.Proxy
 import java.net.URL
+import java.net.URLEncoder
+import java.util.Base64
 
 class SingBoxCoreEngine(
     private val context: Context,
@@ -162,12 +167,49 @@ class SingBoxCoreEngine(
     }
 
     override suspend fun measureDelay(configJson: String, testUrl: String): Long = withContext(Dispatchers.IO) {
+        val localProxy = VpnRuntimeState.localProxyConfig
+        if (localProxy != null && localProxy.hasHttp) {
+            return@withContext measureDelayViaHttpProxy(localProxy, testUrl)
+        }
+        if (localProxy != null && localProxy.hasSocks && !localProxy.hasAuth) {
+            return@withContext measureDelayViaUnauthSocks(localProxy.socksPort, testUrl)
+        }
+        // Fallback for TUN_ONLY or authenticated SOCKS-only sessions: ask sing-box Clash API directly.
+        queryClashApiDelay(testUrl)
+    }
+
+    private fun measureDelayViaHttpProxy(cfg: LocalProxyConfig, testUrl: String): Long {
         val start = System.nanoTime()
-        runCatching {
-            val proxy = java.net.Proxy(
-                java.net.Proxy.Type.SOCKS,
-                java.net.InetSocketAddress("127.0.0.1", 10808),
-            )
+        return runCatching {
+            val proxy = Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", cfg.httpPort))
+            val conn = (URL(testUrl).openConnection(proxy) as HttpURLConnection).apply {
+                connectTimeout = 3000
+                readTimeout = 3000
+                requestMethod = "GET"
+                instanceFollowRedirects = false
+                if (cfg.hasAuth) {
+                    val raw = "${cfg.username}:${cfg.password}".toByteArray(Charsets.UTF_8)
+                    val encoded = Base64.getEncoder().encodeToString(raw)
+                    setRequestProperty("Proxy-Authorization", "Basic $encoded")
+                }
+            }
+            try {
+                val code = conn.responseCode
+                if (code in 200..399) {
+                    ((System.nanoTime() - start) / 1_000_000L).coerceAtLeast(1L)
+                } else {
+                    -1L
+                }
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrDefault(-1L)
+    }
+
+    private fun measureDelayViaUnauthSocks(socksPort: Int, testUrl: String): Long {
+        val start = System.nanoTime()
+        return runCatching {
+            val proxy = Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", socksPort))
             val conn = (URL(testUrl).openConnection(proxy) as HttpURLConnection).apply {
                 connectTimeout = 3000
                 readTimeout = 3000
@@ -186,6 +228,31 @@ class SingBoxCoreEngine(
             }
         }.getOrDefault(-1L)
     }
+
+    private fun queryClashApiDelay(testUrl: String): Long = runCatching {
+        val encodedUrl = URLEncoder.encode(testUrl, "UTF-8")
+        val endpoint = "http://127.0.0.1:9090/proxies/proxy/delay?timeout=3000&url=$encodedUrl"
+        val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 3500
+            readTimeout = 3500
+            requestMethod = "GET"
+            VpnRuntimeState.clashApiSecret?.takeIf { it.isNotBlank() }?.let {
+                setRequestProperty("Authorization", "Bearer $it")
+            }
+        }
+        try {
+            if (conn.responseCode !in 200..299) return@runCatching -1L
+            val body = BoundedHttpReader.readHttpUrlConnectionTextLimited(
+                connection = conn,
+                maxBytes = BoundedHttpReader.CLASH_API_MAX_BYTES,
+                label = "clash-api/delay",
+            )
+            Json.parseToJsonElement(body).jsonObject["delay"]?.jsonPrimitive?.intOrNull
+                ?.takeIf { it > 0 }?.toLong() ?: -1L
+        } finally {
+            conn.disconnect()
+        }
+    }.getOrDefault(-1L)
 
     override fun onNetworkChanged() {
         emitLog("Network changed, resetting sing-box sockets")
@@ -235,30 +302,42 @@ class SingBoxCoreEngine(
             var baseDown = TrafficStats.getUidRxBytes(uid).coerceAtLeast(0L)
             var prevUp = 0L
             var prevDown = 0L
+            var lastSampleNanos = System.nanoTime()
             var clashActive = false
             while (isActive && commandServer != null) {
                 delay(1000L)
+                val nowNanos = System.nanoTime()
+                val elapsedMs = ((nowNanos - lastSampleNanos) / 1_000_000L).coerceAtLeast(100L)
+                lastSampleNanos = nowNanos
                 val clash = queryClashApiTotals()
                 val totalUp: Long
                 val totalDown: Long
+                val upBps: Long
+                val downBps: Long
                 if (clash != null) {
                     clashActive = true
                     totalUp = clash.first
                     totalDown = clash.second
+                    upBps = (((totalUp - prevUp).coerceAtLeast(0L)) * 1000.0 / elapsedMs).toLong()
+                    downBps = (((totalDown - prevDown).coerceAtLeast(0L)) * 1000.0 / elapsedMs).toLong()
                 } else if (!clashActive) {
                     val nowTx = TrafficStats.getUidTxBytes(uid).coerceAtLeast(0L)
                     val nowRx = TrafficStats.getUidRxBytes(uid).coerceAtLeast(0L)
                     totalUp = (nowTx - baseUp).coerceAtLeast(0L)
                     totalDown = (nowRx - baseDown).coerceAtLeast(0L)
+                    upBps = (((totalUp - prevUp).coerceAtLeast(0L)) * 1000.0 / elapsedMs).toLong()
+                    downBps = (((totalDown - prevDown).coerceAtLeast(0L)) * 1000.0 / elapsedMs).toLong()
                 } else {
                     totalUp = prevUp
                     totalDown = prevDown
+                    upBps = 0L
+                    downBps = 0L
                 }
                 val stats = CoreTrafficStats(
                     uplinkBytes = totalUp,
                     downlinkBytes = totalDown,
-                    uplinkBps = (totalUp - prevUp).coerceAtLeast(0L),
-                    downlinkBps = (totalDown - prevDown).coerceAtLeast(0L),
+                    uplinkBps = upBps,
+                    downlinkBps = downBps,
                 )
                 prevUp = totalUp
                 prevDown = totalDown
@@ -269,6 +348,8 @@ class SingBoxCoreEngine(
 
     private fun emitLog(msg: String) {
         VpnRuntimeState.appendLog(msg, LogSource.SING_BOX)
-        _logsFlow.tryEmit("${LogSource.SING_BOX.tag} $msg")
+        if (_logsFlow.subscriptionCount.value > 0) {
+            _logsFlow.tryEmit("${LogSource.SING_BOX.tag} $msg")
+        }
     }
 }

@@ -42,6 +42,8 @@ import com.velavpn.client.data.prefs.CoreStrategy
 import com.velavpn.client.data.prefs.GeoSource
 import com.velavpn.client.data.prefs.PingMode
 import com.velavpn.client.data.prefs.SplitTunnelMode
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.velavpn.client.core.vpn.VpnRuntimeState
 import com.velavpn.client.ui.InstalledAppItem
 import com.velavpn.client.ui.components.SettingsGroupCard
 import com.velavpn.client.ui.components.SettingsGroupHeader
@@ -263,12 +265,15 @@ fun SettingsScreen(
                             onTestUrlScheme = onTestUrlScheme,
                         )
 
-                        SettingsSubscreen.LOGS -> LogsSubscreen(
-                            logs = logs,
-                            lastCrashText = lastCrashText,
-                            onClearLogs = onClearLogs,
-                            onClearLastCrash = onClearLastCrash,
-                        )
+                        SettingsSubscreen.LOGS -> {
+                            val liveLogs by VpnRuntimeState.logs.collectAsStateWithLifecycle()
+                            LogsSubscreen(
+                                logs = liveLogs,
+                                lastCrashText = lastCrashText,
+                                onClearLogs = onClearLogs,
+                                onClearLastCrash = onClearLastCrash,
+                            )
+                        }
 
                         SettingsSubscreen.ABOUT -> AboutSubscreen(
                             autoCheckUpdatesEnabled = autoCheckUpdatesEnabled,

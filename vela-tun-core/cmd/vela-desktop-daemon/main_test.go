@@ -290,4 +290,62 @@ func TestIsPeerAuthorizedAndIPv6DefaultRoute(t *testing.T) {
 	if hasIPv6DefaultRoute([]string{"0.0.0.0/0"}) {
 		t.Fatal("IPv4-only allowedIPs should not enable IPv6 default route")
 	}
+
+	// Supplementary group authorization (e.g. usermod -aG velavpn <user>).
+	if !isPeerAuthorizedWithGroups(1000, 1000, 998, func(uid uint32) ([]string, error) {
+		return []string{"1000", "27", "998"}, nil
+	}) {
+		t.Fatal("supplementary velavpn group member must be authorized")
+	}
+	if isPeerAuthorizedWithGroups(1000, 1000, 998, func(uid uint32) ([]string, error) {
+		return []string{"1000", "27"}, nil
+	}) {
+		t.Fatal("non-member without supplementary velavpn group must be rejected")
+	}
+}
+
+func TestDesktopAwgRejectsInjectionAndInvalidHeaders(t *testing.T) {
+	key := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))
+	pub := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{9}, 32))
+	badI1, _ := json.Marshal(desktopAwgConfig{
+		Endpoint:   "203.0.113.10:51820",
+		PrivateKey: key,
+		PublicKey:  pub,
+		I1:         "<b 0x01>\nreplace_peers=true",
+	})
+	if _, err := parseAndValidateDesktopAwg(string(badI1)); err == nil {
+		t.Fatal("expected newline injection in I1 to be rejected")
+	}
+	h1 := uint32(123456)
+	h2 := uint32(123456)
+	dupH, _ := json.Marshal(desktopAwgConfig{
+		Endpoint:   "203.0.113.10:51820",
+		PrivateKey: key,
+		PublicKey:  pub,
+		H1:         &h1,
+		H2:         &h2,
+	})
+	if _, err := parseAndValidateDesktopAwg(string(dupH)); err == nil {
+		t.Fatal("expected duplicate H1/H2 to be rejected")
+	}
+	reservedH1 := uint32(2)
+	resH, _ := json.Marshal(desktopAwgConfig{
+		Endpoint:   "203.0.113.10:51820",
+		PrivateKey: key,
+		PublicKey:  pub,
+		H1:         &reservedH1,
+	})
+	if _, err := parseAndValidateDesktopAwg(string(resH)); err == nil {
+		t.Fatal("expected reserved H1 <= 4 to be rejected")
+	}
+	bigS1 := 65500
+	overS1, _ := json.Marshal(desktopAwgConfig{
+		Endpoint:   "203.0.113.10:51820",
+		PrivateKey: key,
+		PublicKey:  pub,
+		S1:         &bigS1,
+	})
+	if _, err := parseAndValidateDesktopAwg(string(overS1)); err == nil {
+		t.Fatal("expected oversized S1 to be rejected")
+	}
 }

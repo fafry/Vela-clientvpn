@@ -271,8 +271,8 @@ class V110Stage3Tests {
         server.start()
         val tempCache = createTempDirCompat("vela-upd-test")
         try {
-            val downloader = UpdateDownloader(prefsStore = FakePrefsHelper.noop())
             val client = OkHttpClient()
+            val downloader = UpdateDownloader(prefsStore = FakePrefsHelper.noop(), sharedOkHttpClient = client)
 
             // 1. Missing checksumAssetUrl -> fail-closed
             val noSums = AvailableUpdate("1.1.0", "Vela 1.1.0", "", "", "vela-arm64-v8a.apk", server.url("/a.apk").toString(), apkBytes.size.toLong(), null)

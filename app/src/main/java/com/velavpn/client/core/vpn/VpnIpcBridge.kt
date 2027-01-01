@@ -240,8 +240,7 @@ object VpnIpcBridge {
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return false
         return runCatching {
             am.runningAppProcesses?.any { proc ->
-                val name = proc.processName.orEmpty()
-                name == "$pkg:vpn" || name == "$pkg:xray" || name == "$pkg:singbox"
+                proc.processName.orEmpty() == "$pkg:vpn"
             } == true
         }.getOrDefault(false)
     }

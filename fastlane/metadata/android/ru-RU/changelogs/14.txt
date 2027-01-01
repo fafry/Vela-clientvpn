@@ -1,0 +1,4 @@
+• Быстрее vela-tun: zero-copy CounterConn, padding счётчиков, адаптивный GC, 16 KB ELF align и async ResetNetwork.
+• Стабильность: исправлен дедлок lifecycleMutex, утечка FD, failover race, Salamander BLAKE2b-256, WG/AWG парсер и авто-реконнект Kill Switch.
+• Скорость UI и БД: lazy prefs, вынесенные логи, виртуализация списков, O(1) ConnectionTracker, индексы Room v5 и общий OkHttp.
+• Desktop: общий internal/awg, Linux supplementary groups и sniffing UDP.
