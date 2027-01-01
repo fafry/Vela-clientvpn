@@ -133,7 +133,8 @@ object XrayConfigBuilder {
     }
 
     fun isMuxSupportedRawOutbound(obj: JsonObject): Boolean {
-        if (protocolOf(obj) == "hysteria2") return false
+        val proto = protocolOf(obj)
+        if (proto == "hysteria2" || proto == "hysteria") return false
         val settings = obj["settings"] as? JsonObject ?: return true
         val vnext = (settings["vnext"] as? JsonArray)?.firstOrNull() as? JsonObject ?: return true
         val users = (vnext["users"] as? JsonArray)?.firstOrNull() as? JsonObject ?: return true

@@ -25,7 +25,7 @@ pub fn redact_secrets(input: &str) -> String {
     static QUERY_RE: OnceLock<Regex> = OnceLock::new();
 
     let uri_re = URI_RE.get_or_init(|| {
-        Regex::new(r"(?i)\b(?:vless|vmess|trojan|hysteria2|hy2|ss|ssr|wg|awg|wireguard)://\S+")
+        Regex::new(r"(?i)\b(?:vless|vmess|trojan|hysteria2|hy2|ss|ssr|wg|awg|wireguard|amneziawg|vela|happ)://\S+")
             .expect("valid uri regex")
     });
     let uuid_re = UUID_RE.get_or_init(|| {
@@ -36,7 +36,7 @@ pub fn redact_secrets(input: &str) -> String {
         Regex::new(r"(?i)(bearer\s+)[A-Za-z0-9._\-+/=]+").expect("valid bearer regex")
     });
     let kv_re = KV_RE.get_or_init(|| {
-        Regex::new(r#"(?i)(password|passwd|secret|private[_-]?key|preshared[_-]?key|token|auth|uuid|pbk|sid|obfs-password)\s*([:=])\s*["']?([^\s"',;&}]+)["']?"#)
+        Regex::new(r#"(?i)(^|[^A-Za-z0-9_])(password|passwd|secret|private[_-]?key|preshared[_-]?key|token|auth|uuid|pbk|sid|obfs-password)(\\?["']?\s*[:=]\s*)(?:\\"(?:[^"\\]|\\\\|\\"|\\[^"\\])*\\"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s"',;&}\])]+)"#)
             .expect("valid kv regex")
     });
     let query_re = QUERY_RE.get_or_init(|| {
@@ -46,7 +46,7 @@ pub fn redact_secrets(input: &str) -> String {
     let s = uri_re.replace_all(input, "[REDACTED_URI]");
     let s = uuid_re.replace_all(&s, "[REDACTED_UUID]");
     let s = bearer_re.replace_all(&s, "${1}[REDACTED]");
-    let s = kv_re.replace_all(&s, "${1}${2}[REDACTED]");
+    let s = kv_re.replace_all(&s, "${1}${2}${3}[REDACTED]");
     query_re.replace_all(&s, "${1}?[REDACTED]").into_owned()
 }
 
@@ -458,13 +458,21 @@ mod tests {
 
     #[test]
     fn redacts_sensitive_tokens_and_uris() {
-        let raw = "ERR vless://11111111-2222-3333-4444-555555555555@example.com:443?pbk=PUB123#de token=abc999 https://sub.example.org/get?key=secret private_key=abcd";
+        let raw = r#"ERR vless://11111111-2222-3333-4444-555555555555@example.com:443?pbk=PUB123#de token=abc999 https://sub.example.org/get?key=secret private_key=abcd {"privateKey": "JSONPRIV", "auth": "HY2AUTH"} {\"token\":\"ESCSECRET\"} password="my secret pass" ssid=HomeWiFi amneziawg://wgblob vela://routing?data=xyz happ://crypt3/999"#;
         let clean = redact_secrets(raw);
         assert!(!clean.contains("11111111-2222"));
         assert!(!clean.contains("PUB123"));
         assert!(!clean.contains("abc999"));
         assert!(!clean.contains("secret"));
         assert!(!clean.contains("abcd"));
+        assert!(!clean.contains("JSONPRIV"));
+        assert!(!clean.contains("HY2AUTH"));
+        assert!(!clean.contains("ESCSECRET"));
+        assert!(!clean.contains("my secret pass"));
+        assert!(clean.contains("ssid=HomeWiFi"), "must not over-redact ssid: {clean}");
+        assert!(!clean.contains("wgblob"));
+        assert!(!clean.contains("xyz"));
+        assert!(!clean.contains("crypt3/999"));
     }
 
     #[test]

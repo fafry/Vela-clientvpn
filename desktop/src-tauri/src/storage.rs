@@ -56,8 +56,21 @@ impl Storage {
     }
 
     pub fn load(&self) -> PersistedState {
-        let Ok(raw) = fs::read_to_string(&self.state_path) else {
-            return PersistedState::default();
+        let raw = match fs::read_to_string(&self.state_path) {
+            Ok(s) => s,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return PersistedState::default(),
+            Err(_) => {
+                // Preserve unreadable state file before returning defaults so data is never silently lost.
+                let ts = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let backup_path = self
+                    .app_data_dir
+                    .join(format!("{STATE_FILE_NAME}.unreadable-{ts}.bak"));
+                let _ = fs::copy(&self.state_path, backup_path);
+                return PersistedState::default();
+            }
         };
         match serde_json::from_str(&raw) {
             Ok(state) => state,

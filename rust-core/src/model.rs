@@ -19,7 +19,7 @@ pub enum ProxyProtocol {
 }
 
 impl ProxyProtocol {
-    /// Mirrors Kotlin `spec.protocol.name.lowercase()`.
+    /// Mirrors Kotlin `spec.protocol.name.lowercase()` (used in backups and UI DTOs).
     pub fn as_xray_str(&self) -> &'static str {
         match self {
             ProxyProtocol::Vless => "vless",
@@ -30,6 +30,14 @@ impl ProxyProtocol {
             ProxyProtocol::Wireguard => "wireguard",
             ProxyProtocol::RawSingbox => "raw_singbox",
             ProxyProtocol::RawXray => "raw_xray",
+        }
+    }
+
+    /// Outbound `protocol` field expected by Xray-core JSON config (`"hysteria"` for Hysteria2).
+    pub fn as_xray_outbound_protocol(&self) -> &'static str {
+        match self {
+            ProxyProtocol::Hysteria2 => "hysteria",
+            other => other.as_xray_str(),
         }
     }
 }

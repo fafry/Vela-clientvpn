@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -43,6 +44,21 @@ func TestRedactSecrets(t *testing.T) {
 			name:      "uapi private key",
 			in:        "private_key=00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
 			forbidden: []string{"00112233445566778899aabbccddeeff"},
+		},
+		{
+			name:      "json quoted secrets",
+			in:        `{"privateKey": "JSONPRIVSECRET", "auth": "HY2AUTHSECRET", 'token': 'SINGLEQUOTETOKEN'}`,
+			forbidden: []string{"JSONPRIVSECRET", "HY2AUTHSECRET", "SINGLEQUOTETOKEN"},
+		},
+		{
+			name:      "amneziawg vela happ uris",
+			in:        "import amneziawg://secretblob vela://routing?data=abc happ://crypt3/xyz",
+			forbidden: []string{"secretblob", "abc", "crypt3/xyz"},
+		},
+		{
+			name:      "escaped json and quoted spaces",
+			in:        `{\"privateKey\":\"ESCAPEDSECRET\"} password="my secret pass"`,
+			forbidden: []string{"ESCAPEDSECRET", "my secret pass"},
 		},
 	}
 
@@ -287,6 +303,9 @@ func TestIsPeerAuthorizedAndIPv6DefaultRoute(t *testing.T) {
 	if !hasIPv6DefaultRoute([]string{"0.0.0.0/0", "::/0"}) {
 		t.Fatal("expected ::/0 to enable IPv6 default route")
 	}
+	if !hasIPv6DefaultRoute([]string{"::/1", "8000::/1"}) {
+		t.Fatal("expected ::/1 + 8000::/1 to enable IPv6 default route")
+	}
 	if hasIPv6DefaultRoute([]string{"0.0.0.0/0"}) {
 		t.Fatal("IPv4-only allowedIPs should not enable IPv6 default route")
 	}
@@ -347,5 +366,82 @@ func TestDesktopAwgRejectsInjectionAndInvalidHeaders(t *testing.T) {
 	})
 	if _, err := parseAndValidateDesktopAwg(string(overS1)); err == nil {
 		t.Fatal("expected oversized S1 to be rejected")
+	}
+}
+
+func TestExtractXrayServerHostsAndDnsPreset(t *testing.T) {
+	cfg := `{
+		"outbounds": [
+			{"protocol": "freedom", "settings": {"address": "ignored.example"}},
+			{"protocol": "vless", "settings": {"vnext": [{"address": "vless.example.com"}]}},
+			{"protocol": "trojan", "settings": {"servers": [{"address": "trojan.example.com"}]}},
+			{"protocol": "hysteria", "settings": {"address": "[2001:db8::1]:443", "port": 443}},
+			{"protocol": "wireguard", "settings": {"peers": [{"endpoint": "wg.example.com:51820"}]}}
+		]
+	}`
+	hosts := extractXrayServerHosts(cfg)
+	want := map[string]bool{
+		"vless.example.com":  false,
+		"trojan.example.com": false,
+		"2001:db8::1":        false,
+		"wg.example.com":     false,
+	}
+	for _, h := range hosts {
+		if h == "ignored.example" {
+			t.Fatalf("freedom outbound must be skipped, got %v", hosts)
+		}
+		if _, ok := want[h]; ok {
+			want[h] = true
+		}
+	}
+	for h, seen := range want {
+		if !seen {
+			t.Fatalf("missing extracted host %q in %v", h, hosts)
+		}
+	}
+
+	if got := resolveDesktopTunDNS("GOOGLE_DOH"); len(got) != 2 || got[0].String() != "8.8.8.8" || got[1].String() != "2001:4860:4860::8888" {
+		t.Fatalf("unexpected GOOGLE_DOH dns: %v", got)
+	}
+	if got := resolveDesktopTunDNS("QUAD9"); len(got) != 2 || got[0].String() != "9.9.9.9" {
+		t.Fatalf("unexpected QUAD9 dns: %v", got)
+	}
+	if got := resolveDesktopTunDNS("ADGUARD_DOQ"); len(got) != 2 || got[0].String() != "94.140.14.14" {
+		t.Fatalf("unexpected ADGUARD_DOQ dns: %v", got)
+	}
+	if got := resolveDesktopTunDNS(""); len(got) != 2 || got[0].String() != "1.1.1.1" || got[1].String() != "2606:4700:4700::1111" {
+		t.Fatalf("unexpected default dns: %v", got)
+	}
+}
+
+func TestPickPreferredEndpointAddrAndExcludePrefixes(t *testing.T) {
+	v6 := netip.MustParseAddr("2001:db8::10")
+	v4 := netip.MustParseAddr("203.0.113.10")
+
+	if got, ok := pickPreferredEndpointAddr([]netip.Addr{v6, v4}); !ok || got != v4 {
+		t.Fatalf("expected IPv4 preferred over IPv6, got %v (ok=%v)", got, ok)
+	}
+	if got, ok := pickPreferredEndpointAddr([]netip.Addr{v6}); !ok || got != v6 {
+		t.Fatalf("expected IPv6 fallback, got %v (ok=%v)", got, ok)
+	}
+	if _, ok := pickPreferredEndpointAddr(nil); ok {
+		t.Fatal("expected ok=false for empty slice")
+	}
+
+	exV4 := buildExcludePrefixes([]netip.Addr{v4, v6})
+	exV6 := buildExcludePrefixesV6([]netip.Addr{v4, v6})
+	foundV4, foundV6 := false, false
+	for _, p := range exV4 {
+		if p == netip.MustParsePrefix("203.0.113.10/32") {
+			foundV4 = true
+		}
+	}
+	for _, p := range exV6 {
+		if p == netip.MustParsePrefix("2001:db8::10/128") {
+			foundV6 = true
+		}
+	}
+	if !foundV4 || !foundV6 {
+		t.Fatalf("expected both /32 and /128 bypass excludes: v4=%v v6=%v", exV4, exV6)
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -345,5 +346,117 @@ func TestAmneziaWgLifecycleAndRedaction(t *testing.T) {
 	}
 	if got := redactAwgLog("preshared_key=cafebabe"); got != "awg: <REDACTED>" {
 		t.Fatalf("preshared_key was not redacted: %q", got)
+	}
+}
+
+func pickFreeUDPPort(t *testing.T) int {
+	t.Helper()
+	udpProbe, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	if err != nil {
+		t.Fatalf("ListenUDP probe: %v", err)
+	}
+	port := udpProbe.LocalAddr().(*net.UDPAddr).Port
+	_ = udpProbe.Close()
+	return port
+}
+
+func TestAmneziaWgConcurrentDistinctHeadersInProcess(t *testing.T) {
+	type awgParams struct {
+		name               string
+		jc, jmin, jmax     int
+		s1, s2             int
+		h1, h2, h3, h4     uint32
+	}
+	profiles := []awgParams{
+		{name: "A", jc: 3, jmin: 20, jmax: 40, s1: 15, s2: 25, h1: 111111111, h2: 211111111, h3: 311111111, h4: 411111111},
+		{name: "B", jc: 4, jmin: 30, jmax: 60, s1: 37, s2: 53, h1: 522222222, h2: 622222222, h3: 722222222, h4: 822222222},
+	}
+
+	quiet := &awgdevice.Logger{
+		Verbosef: func(string, ...any) {},
+		Errorf:   func(string, ...any) {},
+	}
+
+	// Simulate a live active AWG engine to verify MeasureDelayAmneziaWG is no longer blocked.
+	liveEng := NewVelaEngine()
+	awgActive.Store(liveEng)
+	defer awgActive.CompareAndSwap(liveEng, nil)
+
+	var wg sync.WaitGroup
+	errs := make(chan error, len(profiles))
+	for _, p := range profiles {
+		wg.Add(1)
+		go func(prof awgParams) {
+			defer wg.Done()
+			clientPriv, clientPub := genWgKeyPair(t)
+			serverPriv, serverPub := genWgKeyPair(t)
+			pskBytes := make([]byte, 32)
+			_, _ = rand.Read(pskBytes)
+			psk := base64.StdEncoding.EncodeToString(pskBytes)
+
+			port := pickFreeUDPPort(t)
+			serverPrivHex, _ := decodeWgKeyToHex(serverPriv, "privateKey")
+			clientPubHex, _ := decodeWgKeyToHex(clientPub, "publicKey")
+			pskHex, _ := decodeWgKeyToHex(psk, "presharedKey")
+
+			serverUapi := fmt.Sprintf(
+				"private_key=%s\nlisten_port=%d\nreplace_peers=true\njc=%d\njmin=%d\njmax=%d\ns1=%d\ns2=%d\nh1=%d\nh2=%d\nh3=%d\nh4=%d\npublic_key=%s\npreshared_key=%s\nreplace_allowed_ips=true\nallowed_ip=10.8.2.2/32\n",
+				serverPrivHex, port,
+				prof.jc, prof.jmin, prof.jmax, prof.s1, prof.s2,
+				prof.h1, prof.h2, prof.h3, prof.h4,
+				clientPubHex, pskHex,
+			)
+			serverDev := awgdevice.NewDevice(newDiscardTun(1360), awgconn.NewDefaultBind(), quiet)
+			defer serverDev.Close()
+			if err := serverDev.IpcSet(serverUapi); err != nil {
+				errs <- fmt.Errorf("profile %s server IpcSet: %w", prof.name, err)
+				return
+			}
+			if err := serverDev.Up(); err != nil {
+				errs <- fmt.Errorf("profile %s server Up: %w", prof.name, err)
+				return
+			}
+
+			clientCfg := &AmneziaWgConfig{
+				Endpoint:            net.JoinHostPort("127.0.0.1", strconv.Itoa(port)),
+				PrivateKey:          clientPriv,
+				PublicKey:           serverPub,
+				PresharedKey:        psk,
+				Addresses:           []string{"10.8.2.2/32"},
+				AllowedIPs:          []string{"0.0.0.0/0"},
+				MTU:                 1360,
+				PersistentKeepalive: 1,
+				Jc:                  intPtr(prof.jc),
+				Jmin:                intPtr(prof.jmin),
+				Jmax:                intPtr(prof.jmax),
+				S1:                  intPtr(prof.s1),
+				S2:                  intPtr(prof.s2),
+				H1:                  u32Ptr(prof.h1),
+				H2:                  u32Ptr(prof.h2),
+				H3:                  u32Ptr(prof.h3),
+				H4:                  u32Ptr(prof.h4),
+			}
+			clientJSON, _ := json.Marshal(clientCfg)
+			probeEng := NewVelaEngine()
+			rtt := probeEng.MeasureDelayAmneziaWG(string(clientJSON), 4000)
+			if rtt <= 0 {
+				errs <- fmt.Errorf("profile %s: expected positive RTT with concurrent distinct H1..H4 while awgActive is set, got %d", prof.name, rtt)
+				return
+			}
+			ipcText, err := serverDev.IpcGet()
+			if err != nil {
+				errs <- fmt.Errorf("profile %s server IpcGet: %w", prof.name, err)
+				return
+			}
+			_, _, hsSec := parseAwgIpcStats(ipcText)
+			if hsSec <= 0 {
+				errs <- fmt.Errorf("profile %s: expected server handshake timestamp > 0", prof.name)
+			}
+		}(p)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Error(err)
 	}
 }

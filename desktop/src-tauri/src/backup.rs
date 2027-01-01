@@ -275,11 +275,23 @@ pub fn export_backup_from_state(
         Vec::new()
     };
 
+    let manual_sub_ids: std::collections::HashSet<&str> = state
+        .subscriptions
+        .iter()
+        .filter(|s| s.url.is_none())
+        .map(|s| s.id.as_str())
+        .collect();
+
     let manual_nodes = state
         .servers
         .iter()
         .enumerate()
-        .filter(|(_, s)| s.subscription_id.is_none())
+        .filter(|(_, s)| {
+            s.subscription_id
+                .as_deref()
+                .map(|id| manual_sub_ids.contains(id))
+                .unwrap_or(true)
+        })
         .filter_map(|(idx, s)| {
             let spec_json = serde_json::to_string(&s.spec).ok()?;
             Some(BackupManualNodeDto {

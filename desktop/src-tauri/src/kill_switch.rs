@@ -158,15 +158,21 @@ impl KillSwitchManager {
 
     pub fn disable(&self) -> Result<(), String> {
         let _op = self.op_mu.lock().unwrap_or_else(|e| e.into_inner());
-        let backup_opt = self.get_backup_path().and_then(|p| {
-            fs::read_to_string(&p)
+        let is_active = *self.active.lock().unwrap_or_else(|e| e.into_inner());
+        let backup_path = self.get_backup_path();
+        let has_backup_file = backup_path.as_ref().map(|p| p.exists()).unwrap_or(false);
+        if !is_active && !has_backup_file {
+            return Ok(());
+        }
+        let backup_opt = backup_path.as_ref().and_then(|p| {
+            fs::read_to_string(p)
                 .ok()
                 .and_then(|raw| serde_json::from_str::<KillSwitchBackup>(&raw).ok())
         });
         let res = platform::disable(backup_opt.as_ref());
         // Only remove the policy backup and clear active state when firewall restore actually succeeded.
         if res.is_ok() {
-            if let Some(path) = self.get_backup_path() {
+            if let Some(path) = backup_path {
                 let _ = fs::remove_file(path);
             }
             *self.active.lock().unwrap_or_else(|e| e.into_inner()) = false;
@@ -281,26 +287,27 @@ mod platform {
                 &remote,
             ])?;
         }
-        run_netsh(&[
-            "advfirewall",
-            "firewall",
-            "add",
-            "rule",
-            "name=VelaKillSwitch_AllowVelaXray",
-            "dir=out",
-            "action=allow",
-            "interface=VelaXray",
-        ])?;
-        run_netsh(&[
-            "advfirewall",
-            "firewall",
-            "add",
-            "rule",
-            "name=VelaKillSwitch_AllowVelaAWG",
-            "dir=out",
-            "action=allow",
-            "interface=VelaAWG",
-        ])?;
+        let add_iface_rule = |name: &str, alias: &str| -> Result<(), String> {
+            let ps = format!(
+                "New-NetFirewallRule -Name '{name}' -DisplayName '{name}' -Direction Outbound -Action Allow -InterfaceAlias '{alias}' -ErrorAction Stop | Out-Null"
+            );
+            let out = Command::new("powershell.exe")
+                .args(["-NoProfile", "-NonInteractive", "-Command", &ps])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .map_err(|e| format!("PowerShell firewall rule failed: {e}"))?;
+            if !out.status.success() {
+                let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                return Err(if stderr.is_empty() {
+                    format!("Не удалось создать правило {name} для {alias}")
+                } else {
+                    format!("New-NetFirewallRule({alias}): {stderr}")
+                });
+            }
+            Ok(())
+        };
+        add_iface_rule("VelaKillSwitch_AllowVelaXray", "VelaXray")?;
+        add_iface_rule("VelaKillSwitch_AllowVelaAWG", "VelaAWG")?;
         run_netsh(&[
             "advfirewall",
             "set",
@@ -332,17 +339,28 @@ mod platform {
             .and_then(|b| b.public_policy.as_deref())
             .unwrap_or(DEFAULT_FALLBACK_POLICY);
 
-        let _ = run_netsh(&["advfirewall", "set", "domainprofile", "firewallpolicy", domain]);
-        let _ = run_netsh(&[
+        let mut errs = Vec::new();
+        if let Err(e) = run_netsh(&["advfirewall", "set", "domainprofile", "firewallpolicy", domain]) {
+            errs.push(e);
+        }
+        if let Err(e) = run_netsh(&[
             "advfirewall",
             "set",
             "privateprofile",
             "firewallpolicy",
             private,
-        ]);
-        let _ = run_netsh(&["advfirewall", "set", "publicprofile", "firewallpolicy", public]);
+        ]) {
+            errs.push(e);
+        }
+        if let Err(e) = run_netsh(&["advfirewall", "set", "publicprofile", "firewallpolicy", public]) {
+            errs.push(e);
+        }
         delete_all_rules();
-        Ok(())
+        if errs.is_empty() {
+            Ok(())
+        } else {
+            Err(errs.join("; "))
+        }
     }
 }
 
@@ -405,9 +423,18 @@ mod platform {
     }
 
     pub fn disable(_backup: Option<&KillSwitchBackup>) -> Result<(), String> {
-        let _ = Command::new("nft")
+        let out = Command::new("nft")
             .args(["delete", "table", "inet", "vela_killswitch"])
-            .output();
+            .output()
+            .map_err(|e| format!("nftables delete failed: {e}"))?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            let lower = err.to_ascii_lowercase();
+            if lower.contains("no such file") || lower.contains("does not exist") {
+                return Ok(());
+            }
+            return Err(format!("nftables disable error: {err}"));
+        }
         Ok(())
     }
 }

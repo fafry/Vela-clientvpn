@@ -97,7 +97,7 @@ fn parse_custom_dns(raw_url: &str) -> Option<ParsedDnsTarget> {
 }
 
 fn dns_strategy(ip_type: &str) -> &'static str {
-    match ip_type {
+    match ip_type.trim().to_ascii_uppercase().as_str() {
         IP_TYPE_IPV6 => "ipv6_only",
         IP_TYPE_IPV4_IPV6 => "prefer_ipv4",
         _ => "ipv4_only",
@@ -688,7 +688,7 @@ fn build_proxy_outbound(spec: &ProxyOutboundSpec, options: &SingBoxBuildOptionsD
     Value::Object(obj)
 }
 
-fn find_raw_singbox_proxy_tag(root: &Map<String, Value>) -> String {
+fn find_raw_singbox_proxy_tag_opt(root: &Map<String, Value>) -> Option<String> {
     let pick_from = |key: &str| {
         root.get(key).and_then(Value::as_array).and_then(|arr| {
             arr.iter()
@@ -709,8 +709,26 @@ fn find_raw_singbox_proxy_tag(root: &Map<String, Value>) -> String {
     };
     pick_from("outbounds")
         .or_else(|| pick_from("endpoints"))
-        .unwrap_or(PROXY_TAG)
-        .to_string()
+        .map(str::to_string)
+}
+
+fn find_raw_singbox_direct_tag_opt(root: &Map<String, Value>) -> Option<String> {
+    root.get("outbounds")
+        .and_then(Value::as_array)
+        .and_then(|arr| {
+            arr.iter()
+                .filter_map(Value::as_object)
+                .find(|m| {
+                    m.get("type")
+                        .and_then(Value::as_str)
+                        .map(|s| s.eq_ignore_ascii_case("direct"))
+                        .unwrap_or(false)
+                })
+                .and_then(|m| m.get("tag").and_then(Value::as_str))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .map(str::to_string)
 }
 
 fn apply_vela_overlay_to_raw_singbox(
@@ -725,7 +743,10 @@ fn apply_vela_overlay_to_raw_singbox(
             c
         }
     };
-    let proxy_tag = find_raw_singbox_proxy_tag(root);
+    let proxy_tag_opt = find_raw_singbox_proxy_tag_opt(root);
+    let proxy_tag = proxy_tag_opt
+        .clone()
+        .unwrap_or_else(|| PROXY_TAG.to_string());
 
     // Ensure direct-out & block-out exist (or reuse existing tags).
     let mut outbounds = root
@@ -895,7 +916,8 @@ fn apply_vela_overlay_to_raw_singbox(
                             p.clone()
                         }),
                     );
-                    entry.insert("download_detour".to_string(), json!(direct_tag));
+                    let detour_tag = proxy_tag_opt.as_deref().unwrap_or(direct_tag.as_str());
+                    entry.insert("download_detour".to_string(), json!(detour_tag));
                 }
             } else {
                 entry.insert("type".to_string(), json!("remote"));
@@ -907,12 +929,150 @@ fn apply_vela_overlay_to_raw_singbox(
                     format!("https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/{tag}.srs")
                 };
                 entry.insert("url".to_string(), json!(default_url));
-                entry.insert("download_detour".to_string(), json!(direct_tag));
+                let detour_tag = proxy_tag_opt.as_deref().unwrap_or(direct_tag.as_str());
+                entry.insert("download_detour".to_string(), json!(detour_tag));
             }
             entry.insert("format".to_string(), json!("binary"));
             rule_sets.push(Value::Object(entry));
         }
         route.insert("rule_set".to_string(), Value::Array(rule_sets));
+    }
+}
+
+fn collect_bootstrap_dns_tags(root: &Map<String, Value>) -> std::collections::HashSet<String> {
+    let mut tags = std::collections::HashSet::new();
+    let mut has_explicit_resolver = false;
+    let add_resolver = |val: Option<&Value>,
+                        out: &mut std::collections::HashSet<String>,
+                        explicit: &mut bool| match val {
+        Some(Value::String(s)) if !s.trim().is_empty() => {
+            out.insert(s.trim().to_string());
+            *explicit = true;
+        }
+        Some(Value::Object(m)) => {
+            if let Some(s) = m.get("server").and_then(Value::as_str).map(str::trim) {
+                if !s.is_empty() {
+                    out.insert(s.to_string());
+                    *explicit = true;
+                }
+            }
+        }
+        _ => {}
+    };
+    if let Some(route) = root.get("route").and_then(Value::as_object) {
+        add_resolver(
+            route.get("default_domain_resolver"),
+            &mut tags,
+            &mut has_explicit_resolver,
+        );
+    }
+    for key in ["outbounds", "endpoints"] {
+        if let Some(arr) = root.get(key).and_then(Value::as_array) {
+            for item in arr.iter().filter_map(Value::as_object) {
+                add_resolver(
+                    item.get("domain_resolver"),
+                    &mut tags,
+                    &mut has_explicit_resolver,
+                );
+            }
+        }
+    }
+    if let Some(servers) = root
+        .get("dns")
+        .and_then(Value::as_object)
+        .and_then(|d| d.get("servers"))
+        .and_then(Value::as_array)
+    {
+        for srv in servers.iter().filter_map(Value::as_object) {
+            let mut dummy = false;
+            add_resolver(srv.get("domain_resolver"), &mut tags, &mut dummy);
+            add_resolver(srv.get("address_resolver"), &mut tags, &mut dummy);
+        }
+        if !has_explicit_resolver {
+            if let Some(first) = servers.first().and_then(Value::as_object) {
+                if let Some(t) = first.get("tag").and_then(Value::as_str).map(str::trim) {
+                    if !t.is_empty() {
+                        tags.insert(t.to_string());
+                    }
+                }
+            }
+        }
+    }
+    tags
+}
+
+fn sanitize_raw_singbox_dns(root: &mut Map<String, Value>, ip_type: &str) {
+    let proxy_tag_opt = find_raw_singbox_proxy_tag_opt(root);
+    let direct_tag_lower = find_raw_singbox_direct_tag_opt(root).map(|s| s.to_ascii_lowercase());
+    let bootstrap_tags = collect_bootstrap_dns_tags(root);
+    let Some(dns_obj) = root.get_mut("dns").and_then(Value::as_object_mut) else {
+        return;
+    };
+    dns_obj.remove("client_subnet");
+    dns_obj.insert("strategy".to_string(), json!(dns_strategy(ip_type)));
+    let Some(proxy_tag) = proxy_tag_opt else {
+        // Avoid emitting a dangling detour tag if raw config lacks a concrete proxy outbound.
+        return;
+    };
+    if let Some(servers) = dns_obj.get_mut("servers").and_then(Value::as_array_mut) {
+        for srv in servers.iter_mut() {
+            let Some(m) = srv.as_object_mut() else {
+                continue;
+            };
+            m.remove("client_subnet");
+            let tag = m
+                .get("tag")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            // Never detour bootstrap resolvers through the proxy (prevents circular DNS deadlocks).
+            if !tag.is_empty() && bootstrap_tags.contains(&tag) {
+                continue;
+            }
+            let srv_type = m
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let address = m
+                .get("address")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            let detour = m
+                .get("detour")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            let detours_direct = detour.is_empty()
+                || detour == "direct"
+                || direct_tag_lower
+                    .as_deref()
+                    .map(|d| d == detour)
+                    .unwrap_or(false);
+            let is_legacy_unsafe =
+                srv_type.is_empty() && (address == "local" || address.starts_with("udp://"));
+            let is_unsafe_local = srv_type == "local"
+                || (srv_type == "udp" && detours_direct)
+                || (is_legacy_unsafe && detours_direct);
+            if is_unsafe_local {
+                let resolved_tag = if tag.is_empty() {
+                    "remote-dns".to_string()
+                } else {
+                    tag
+                };
+                let mut safe = Map::new();
+                safe.insert("tag".to_string(), json!(resolved_tag));
+                safe.insert("type".to_string(), json!("https"));
+                safe.insert("server".to_string(), json!("1.1.1.1"));
+                safe.insert("server_port".to_string(), json!(443));
+                safe.insert("detour".to_string(), json!(proxy_tag));
+                *m = safe;
+            }
+        }
     }
 }
 
@@ -937,31 +1097,31 @@ pub fn build_singbox_config(
         );
     }
     if spec.protocol == ProxyProtocol::RawSingbox {
-        if let Some(raw) = &spec.raw_full_config_json {
-            if !raw.trim().is_empty() {
-                let Value::Object(mut root) = serde_json::from_str::<Value>(raw)
-                    .map_err(|e| format!("Invalid sing-box configuration JSON: {e}"))?
-                else {
-                    return Err("Invalid sing-box configuration JSON: expected object".to_string());
-                };
-                // Always replace inbounds and clash_api with safe loopback-only settings
-                // so untrusted subscriptions cannot bind listeners on 0.0.0.0.
-                root.insert(
-                    "inbounds".to_string(),
-                    Value::Array(build_safe_inbounds(options)),
-                );
-                inject_clash_api_into_experimental(&mut root, options.clash_api_secret.as_deref());
-                if let Some(dns_obj) = root.get_mut("dns").and_then(Value::as_object_mut) {
-                    dns_obj.remove("client_subnet");
-                }
-                if options.apply_routing_to_raw_json {
-                    apply_vela_overlay_to_raw_singbox(&mut root, options);
-                }
-                ensure_raw_ipv6_block(&mut root, &options.ip_type);
-                return serde_json::to_string_pretty(&Value::Object(root))
-                    .map_err(|e| e.to_string());
-            }
+        let Some(raw) = spec
+            .raw_full_config_json
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+        else {
+            return Err("Raw sing-box configuration JSON is missing".to_string());
+        };
+        let Value::Object(mut root) = serde_json::from_str::<Value>(raw)
+            .map_err(|e| format!("Invalid sing-box configuration JSON: {e}"))?
+        else {
+            return Err("Invalid sing-box configuration JSON: expected object".to_string());
+        };
+        // Always replace inbounds and clash_api with safe loopback-only settings
+        // so untrusted subscriptions cannot bind listeners on 0.0.0.0.
+        root.insert(
+            "inbounds".to_string(),
+            Value::Array(build_safe_inbounds(options)),
+        );
+        inject_clash_api_into_experimental(&mut root, options.clash_api_secret.as_deref());
+        sanitize_raw_singbox_dns(&mut root, &options.ip_type);
+        if options.apply_routing_to_raw_json {
+            apply_vela_overlay_to_raw_singbox(&mut root, options);
         }
+        ensure_raw_ipv6_block(&mut root, &options.ip_type);
+        return serde_json::to_string_pretty(&Value::Object(root)).map_err(|e| e.to_string());
     }
 
     let effective_preset = if options.routing_profiles_enabled {
@@ -1029,18 +1189,25 @@ pub fn build_singbox_config(
     // ---- DNS ----
     let mut dns = Map::new();
     let mut servers: Vec<Value> = Vec::new();
-    let local_dns_server = if effective_preset == PRESET_BYPASS && country == "ru" {
-        "77.88.8.8"
+    // Use domestic bootstrap in RU bypass mode (where Cloudflare:443 may be blocked),
+    // and encrypted IP-literal DoH otherwise.
+    if effective_preset == PRESET_BYPASS && country == "ru" {
+        servers.push(json!({
+            "tag": "local-dns",
+            "type": "udp",
+            "server": "77.88.8.8",
+            "server_port": 53,
+            "detour": DIRECT_TAG
+        }));
     } else {
-        "1.1.1.1"
-    };
-    servers.push(json!({
-        "tag": "local-dns",
-        "type": "udp",
-        "server": local_dns_server,
-        "server_port": 53,
-        "detour": DIRECT_TAG
-    }));
+        servers.push(json!({
+            "tag": "local-dns",
+            "type": "https",
+            "server": "1.1.1.1",
+            "server_port": 443,
+            "detour": DIRECT_TAG
+        }));
+    }
     {
         let mut remote = Map::new();
         remote.insert("tag".to_string(), json!("remote-dns"));
@@ -1090,7 +1257,7 @@ pub fn build_singbox_config(
     if effective_preset == PRESET_ADBLOCK {
         dns_rules.push(json!({
             "rule_set": ["geosite-category-ads-all"],
-            "server": "remote-dns"
+            "action": "reject"
         }));
     }
     if options.fake_ip_enabled {
@@ -1199,7 +1366,7 @@ pub fn build_singbox_config(
                             p.clone()
                         }),
                     );
-                    entry.insert("download_detour".to_string(), json!(DIRECT_TAG));
+                    entry.insert("download_detour".to_string(), json!(PROXY_TAG));
                 }
             } else {
                 entry.insert("type".to_string(), json!("remote"));
@@ -1211,7 +1378,7 @@ pub fn build_singbox_config(
                     format!("https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/{tag}.srs")
                 };
                 entry.insert("url".to_string(), json!(default_url));
-                entry.insert("download_detour".to_string(), json!(DIRECT_TAG));
+                entry.insert("download_detour".to_string(), json!(PROXY_TAG));
             }
             entry.insert("format".to_string(), json!("binary"));
             rule_set_json.push(Value::Object(entry));

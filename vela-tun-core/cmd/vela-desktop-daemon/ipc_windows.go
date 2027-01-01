@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
@@ -16,7 +17,12 @@ import (
 )
 
 // Restrict pipe access to LocalSystem (SY), Administrators (BA), and Interactive Users (IU).
-const windowsPipeSDDL = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)"
+const (
+	windowsPipeSDDL          = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)"
+	maxWindowsIPCConcurrency = 16
+	windowsIPCIOTimeoutMs    = 30000
+	maxFirstPipeRetries      = 5
+)
 
 // configureWindowsServiceDllDir ensures wintun.dll is resolved strictly from
 // the daemon executable directory (e.g. C:\ProgramData\VelaVPN\service\).
@@ -44,18 +50,70 @@ func configureWindowsServiceDllDir(emitter *jsonEmitter) {
 }
 
 type pipeConn struct {
-	h windows.Handle
+	h         windows.Handle
+	stopEvent windows.Handle
+}
+
+func (p *pipeConn) waitOverlapped(ov *windows.Overlapped) (uint32, error) {
+	events := [2]windows.Handle{p.stopEvent, ov.HEvent}
+	res, err := windows.WaitForMultipleObjects(events[:], false, windowsIPCIOTimeoutMs)
+	if err != nil {
+		_ = windows.CancelIoEx(p.h, ov)
+		var dummy uint32
+		_ = windows.GetOverlappedResult(p.h, ov, &dummy, true)
+		return 0, err
+	}
+	if res == windows.WAIT_OBJECT_0 || res == uint32(windows.WAIT_TIMEOUT) {
+		_ = windows.CancelIoEx(p.h, ov)
+		var dummy uint32
+		_ = windows.GetOverlappedResult(p.h, ov, &dummy, true)
+		if res == uint32(windows.WAIT_TIMEOUT) {
+			return 0, fmt.Errorf("windows IPC pipe I/O timeout")
+		}
+		return 0, fmt.Errorf("windows IPC service stopping")
+	}
+	var n uint32
+	if rErr := windows.GetOverlappedResult(p.h, ov, &n, false); rErr != nil {
+		return 0, rErr
+	}
+	return n, nil
 }
 
 func (p *pipeConn) Read(b []byte) (int, error) {
+	if len(b) == 0 {
+		return 0, nil
+	}
+	ev, err := windows.CreateEvent(nil, 1, 0, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer windows.CloseHandle(ev)
+
+	ov := windows.Overlapped{HEvent: ev}
 	var n uint32
-	err := windows.ReadFile(p.h, b, &n, nil)
+	err = windows.ReadFile(p.h, b, &n, &ov)
+	if err == windows.ERROR_IO_PENDING {
+		n, err = p.waitOverlapped(&ov)
+	}
 	return int(n), err
 }
 
 func (p *pipeConn) Write(b []byte) (int, error) {
+	if len(b) == 0 {
+		return 0, nil
+	}
+	ev, err := windows.CreateEvent(nil, 1, 0, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer windows.CloseHandle(ev)
+
+	ov := windows.Overlapped{HEvent: ev}
 	var n uint32
-	err := windows.WriteFile(p.h, b, &n, nil)
+	err = windows.WriteFile(p.h, b, &n, &ov)
+	if err == windows.ERROR_IO_PENDING {
+		n, err = p.waitOverlapped(&ov)
+	}
 	return int(n), err
 }
 
@@ -73,7 +131,7 @@ func createSecureNamedPipe(firstInstance bool) (windows.Handle, error) {
 		SecurityDescriptor: sd,
 		InheritHandle:      0,
 	}
-	openMode := uint32(windows.PIPE_ACCESS_DUPLEX)
+	openMode := uint32(windows.PIPE_ACCESS_DUPLEX | windows.FILE_FLAG_OVERLAPPED)
 	if firstInstance {
 		openMode |= windows.FILE_FLAG_FIRST_PIPE_INSTANCE
 	}
@@ -95,7 +153,44 @@ func createSecureNamedPipe(firstInstance bool) (windows.Handle, error) {
 
 func serveWindowsPipeLoop(stopCh <-chan struct{}, ctrl *serviceController, emitter *jsonEmitter) {
 	emitter.log("info", "Windows IPC pipe listening on "+windowsPipePath)
+
+	stopEvent, err := windows.CreateEvent(nil, 1, 0, nil)
+	if err != nil {
+		emitter.log("error", "CreateEvent(stop) failed: "+err.Error())
+		ctrl.stopActive()
+		return
+	}
+	defer windows.CloseHandle(stopEvent)
+
+	connectEvent, err := windows.CreateEvent(nil, 1, 0, nil)
+	if err != nil {
+		emitter.log("error", "CreateEvent(connect) failed: "+err.Error())
+		ctrl.stopActive()
+		return
+	}
+	defer windows.CloseHandle(connectEvent)
+
+	sem := make(chan struct{}, maxWindowsIPCConcurrency)
+	var wg sync.WaitGroup
+	loopDone := make(chan struct{})
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		select {
+		case <-stopCh:
+			_ = windows.SetEvent(stopEvent)
+		case <-loopDone:
+		}
+	}()
+	defer func() {
+		close(loopDone)
+		_ = windows.SetEvent(stopEvent)
+		wg.Wait()
+	}()
+
+	events := [2]windows.Handle{stopEvent, connectEvent}
 	first := true
+	firstFailures := 0
 	for {
 		select {
 		case <-stopCh:
@@ -108,29 +203,85 @@ func serveWindowsPipeLoop(stopCh <-chan struct{}, ctrl *serviceController, emitt
 		if err != nil {
 			emitter.log("error", "pipe error: "+err.Error())
 			if first {
-				// Fail loudly or back off if another process squatted the pipe name.
-				time.Sleep(time.Second)
+				firstFailures++
+				if firstFailures >= maxFirstPipeRetries {
+					emitter.log("error", "giving up after repeated first-instance pipe conflicts")
+					ctrl.stopActive()
+					return
+				}
+				select {
+				case <-stopCh:
+					ctrl.stopActive()
+					return
+				case <-time.After(time.Second):
+				}
 			} else {
-				time.Sleep(500 * time.Millisecond)
+				select {
+				case <-stopCh:
+					ctrl.stopActive()
+					return
+				case <-time.After(500 * time.Millisecond):
+				}
 			}
 			continue
 		}
 		first = false
 
-		err = windows.ConnectNamedPipe(h, nil)
-		if err != nil && err != windows.ERROR_PIPE_CONNECTED {
+		_ = windows.ResetEvent(connectEvent)
+		ov := windows.Overlapped{HEvent: connectEvent}
+		err = windows.ConnectNamedPipe(h, &ov)
+		connected := false
+		switch err {
+		case nil, windows.ERROR_PIPE_CONNECTED:
+			connected = true
+		case windows.ERROR_IO_PENDING:
+			waitRes, wErr := windows.WaitForMultipleObjects(events[:], false, windows.INFINITE)
+			if wErr != nil {
+				_ = windows.CancelIoEx(h, &ov)
+				var dummy uint32
+				_ = windows.GetOverlappedResult(h, &ov, &dummy, true)
+				_ = windows.CloseHandle(h)
+				continue
+			}
+			if waitRes == windows.WAIT_OBJECT_0 {
+				// Stop signaled while waiting for a client.
+				_ = windows.CancelIoEx(h, &ov)
+				var dummy uint32
+				_ = windows.GetOverlappedResult(h, &ov, &dummy, true)
+				_ = windows.CloseHandle(h)
+				ctrl.stopActive()
+				return
+			}
+			if waitRes == windows.WAIT_OBJECT_0+1 {
+				var dummy uint32
+				if rErr := windows.GetOverlappedResult(h, &ov, &dummy, false); rErr == nil || rErr == windows.ERROR_PIPE_CONNECTED {
+					connected = true
+				}
+			}
+		default:
+			_ = windows.CloseHandle(h)
+			continue
+		}
+		if !connected {
 			_ = windows.CloseHandle(h)
 			continue
 		}
 
-		go func(handle windows.Handle) {
-			defer func() {
-				_ = windows.FlushFileBuffers(handle)
-				_ = windows.DisconnectNamedPipe(handle)
-				_ = windows.CloseHandle(handle)
-			}()
-			serveIPCConnection(&pipeConn{h: handle}, ctrl)
-		}(h)
+		select {
+		case sem <- struct{}{}:
+			wg.Add(1)
+			go func(handle windows.Handle) {
+				defer func() {
+					_ = windows.CloseHandle(handle)
+					<-sem
+					wg.Done()
+				}()
+				serveIPCConnection(&pipeConn{h: handle, stopEvent: stopEvent}, ctrl)
+			}(h)
+		default:
+			emitter.log("warning", "Windows IPC concurrency limit reached; dropping connection")
+			_ = windows.CloseHandle(h)
+		}
 	}
 }
 
@@ -144,23 +295,42 @@ func (s *velaWindowsService) Execute(args []string, r <-chan svc.ChangeRequest, 
 	status <- svc.Status{State: svc.StartPending, CheckPoint: 1, WaitHint: 5000}
 
 	stopCh := make(chan struct{})
-	go serveWindowsPipeLoop(stopCh, s.ctrl, s.emitter)
+	doneCh := make(chan struct{})
+	go func() {
+		defer close(doneCh)
+		serveWindowsPipeLoop(stopCh, s.ctrl, s.emitter)
+	}()
 
 	status <- svc.Status{State: svc.Running, Accepts: accepted}
 
-	for req := range r {
-		switch req.Cmd {
-		case svc.Interrogate:
-			status <- req.CurrentStatus
-		case svc.Stop, svc.Shutdown:
+	for {
+		select {
+		case <-doneCh:
 			status <- svc.Status{State: svc.StopPending}
-			close(stopCh)
 			s.ctrl.stopActive()
 			status <- svc.Status{State: svc.Stopped}
-			return false, 0
+			return true, 1
+		case req, ok := <-r:
+			if !ok {
+				close(stopCh)
+				<-doneCh
+				s.ctrl.stopActive()
+				status <- svc.Status{State: svc.Stopped}
+				return false, 0
+			}
+			switch req.Cmd {
+			case svc.Interrogate:
+				status <- req.CurrentStatus
+			case svc.Stop, svc.Shutdown:
+				status <- svc.Status{State: svc.StopPending}
+				close(stopCh)
+				<-doneCh
+				s.ctrl.stopActive()
+				status <- svc.Status{State: svc.Stopped}
+				return false, 0
+			}
 		}
 	}
-	return false, 0
 }
 
 func runServiceMode(assetDir string, memLimitMB int, emitter *jsonEmitter) error {
@@ -173,17 +343,17 @@ func runServiceMode(assetDir string, memLimitMB int, emitter *jsonEmitter) error
 	}
 
 	stopCh := make(chan struct{})
+	var stopOnce sync.Once
 	sigCh := make(chan os.Signal, 2)
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(sigCh)
 
 	go func() {
 		<-sigCh
-		close(stopCh)
-		ctrl.stopActive()
-		os.Exit(0)
+		stopOnce.Do(func() { close(stopCh) })
 	}()
 
 	serveWindowsPipeLoop(stopCh, ctrl, emitter)
+	stopOnce.Do(func() { close(stopCh) })
 	return nil
 }

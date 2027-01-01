@@ -898,7 +898,7 @@ object ConfigBuilder {
                 }
             }
             ProxyProtocol.RAW_SINGBOX, ProxyProtocol.RAW_XRAY -> buildJsonObject {
-                put("type", "direct"); put("tag", PROXY_TAG)
+                put("type", "block"); put("tag", PROXY_TAG)
             }
         }
     }

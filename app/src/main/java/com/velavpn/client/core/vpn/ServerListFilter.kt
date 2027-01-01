@@ -48,7 +48,9 @@ object ServerListFilter {
                 node.protocol.equals("AMNEZIAWG", ignoreCase = true)
         ServerProtocolFilter.RAW ->
             node.protocol.equals("RAW_XRAY", ignoreCase = true) ||
-                node.protocol.equals("RAW_SINGBOX", ignoreCase = true)
+                node.protocol.equals("RAW_SINGBOX", ignoreCase = true) ||
+                node.rawFormat.equals("XRAY", ignoreCase = true) ||
+                node.rawFormat.equals("SING_BOX", ignoreCase = true)
     }
 
     fun matchesQuery(

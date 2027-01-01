@@ -71,9 +71,10 @@ fn build_entry_outbound(
     entry_spec: &ProxyOutboundSpec,
     options: &XrayBuildOptionsDto,
 ) -> Result<Value, String> {
-    let mut outbound = if entry_spec.protocol == ProxyProtocol::RawXray
-        && has_raw_json(&entry_spec.raw_full_config_json)
-    {
+    let mut outbound = if entry_spec.protocol == ProxyProtocol::RawXray {
+        if !has_raw_json(&entry_spec.raw_full_config_json) {
+            return Err("Raw Xray configuration JSON is missing".to_string());
+        }
         let raw = entry_spec.raw_full_config_json.as_deref().unwrap_or("[]");
         extract_primary_raw_proxy_outbound(raw, options)?
     } else {
@@ -102,8 +103,16 @@ fn build_entry_outbound(
     }
 
     // TLS fragmentation: the entry hop dials the device socket directly, so it
-    // must be handed over to the fragment outbound.
-    if options.tls_fragment_enabled {
+    // must be handed over to the fragment outbound (except QUIC/UDP Hysteria2).
+    let built_proto = outbound
+        .get("protocol")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let is_hy2 = entry_spec.protocol == ProxyProtocol::Hysteria2
+        || built_proto == "hysteria"
+        || built_proto == "hysteria2";
+    if options.tls_fragment_enabled && !is_hy2 {
         let sec = outbound
             .get("streamSettings")
             .and_then(|s| s.get("security"))
@@ -131,9 +140,10 @@ fn build_exit_outbound(
     exit_spec: &ProxyOutboundSpec,
     options: &XrayBuildOptionsDto,
 ) -> Result<Value, String> {
-    let mut outbound = if exit_spec.protocol == ProxyProtocol::RawXray
-        && has_raw_json(&exit_spec.raw_full_config_json)
-    {
+    let mut outbound = if exit_spec.protocol == ProxyProtocol::RawXray {
+        if !has_raw_json(&exit_spec.raw_full_config_json) {
+            return Err("Raw Xray configuration JSON is missing".to_string());
+        }
         let raw = exit_spec.raw_full_config_json.as_deref().unwrap_or("[]");
         // `extract_primary_raw_proxy_outbound` never attaches mux for Vision / Hy2.
         extract_primary_raw_proxy_outbound(raw, options)?
@@ -157,6 +167,28 @@ fn build_exit_outbound(
             "WireGuard cannot be used as an Xray chain exit hop (cannot route through entry-proxy)"
                 .to_string(),
         );
+    }
+    // Xray rejects Hysteria2 udpHop behind dialerProxy ("udphop requires being at the outermost level").
+    if built_proto == "hysteria"
+        || built_proto == "hysteria2"
+        || exit_spec.protocol == ProxyProtocol::Hysteria2
+    {
+        if let Some(quic_params) = outbound
+            .get_mut("streamSettings")
+            .and_then(|s| s.get_mut("finalmask"))
+            .and_then(|f| f.get_mut("quicParams"))
+            .and_then(Value::as_object_mut)
+        {
+            quic_params.remove("udpHop");
+        }
+        if let Some(hy_settings) = outbound
+            .get_mut("streamSettings")
+            .and_then(|s| s.get_mut("hysteriaSettings"))
+            .and_then(Value::as_object_mut)
+        {
+            hy_settings.remove("udphop");
+            hy_settings.remove("udpHop");
+        }
     }
     set_dialer_proxy(&mut outbound, ENTRY_TAG);
 

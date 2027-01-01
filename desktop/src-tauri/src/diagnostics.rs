@@ -47,10 +47,10 @@ pub fn sanitize_report_text(raw: &str) -> String {
     static KV_SEC_RE: OnceLock<Regex> = OnceLock::new();
     static HTTP_RE: OnceLock<Regex> = OnceLock::new();
 
-    const SENSITIVE_KEYS: &str = "password|passwd|secret|secretKey|secret_key|token|auth|pbk|sid|spx|privateKey|private_key|presharedkey|presharedKey|preshared_key|pre_shared_key|peer_public_key|publickey|key|hwid|passphrase";
+    const SENSITIVE_KEYS: &str = "password|passwd|secret|secretKey|secret_key|token|access_token|refresh_token|auth|pbk|sid|spx|shortId|short_id|privateKey|private_key|presharedkey|presharedKey|preshared_key|pre_shared_key|peer_public_key|publickey|public_key|encryption_key|encryptionKey|api_key|apiKey|key|hwid|passphrase|obfs-password|cookie|set-cookie";
 
     let uri_re = URI_RE.get_or_init(|| {
-        Regex::new(r"\b(?i)((?:vless|vmess|trojan|ss|hy2|hysteria2|wg|wireguard|amneziawg|awg|vela|happ)://)[^\s\x22'<>)\],;]+")
+        Regex::new(r"\b(?i)((?:vless|vmess|trojan|ss|ssr|socks|socks4|socks5|hy2|hysteria2|wg|wireguard|amneziawg|awg|vela|happ)://)[^\s\x22'<>)\],;]+")
             .expect("uri regex")
     });
     let auth_re = AUTH_RE.get_or_init(|| {
@@ -78,11 +78,12 @@ pub fn sanitize_report_text(raw: &str) -> String {
         .expect("kv secret regex")
     });
     let http_re = HTTP_RE.get_or_init(|| {
-        Regex::new(r"\b(?i)(https?://)([^/\s\x22'<>?#]+)(/[^\s\x22'<>)]*|\?[^\s\x22'<>)]*)")
+        Regex::new(r"\b(?i)(https?://)(?:[^/@\s\x22'<>?#]+@)?([^/\s\x22'<>?#]+)(/[^\s\x22'<>)]*|\?[^\s\x22'<>)]*)?")
             .expect("http url regex")
     });
 
     let out = uri_re.replace_all(raw, format!("${{1}}{REDACTED}"));
+    let out = crate::models::redact_secrets(&out);
     let out = auth_re.replace_all(&out, format!("${{1}}{REDACTED}"));
     let out = uuid_re.replace_all(&out, REDACTED);
     let out = json_sec_re.replace_all(&out, format!("${{1}}\"{REDACTED}\""));

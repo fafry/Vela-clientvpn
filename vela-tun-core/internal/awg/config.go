@@ -23,8 +23,8 @@ const (
 )
 
 var (
-	secretKVRe = regexp.MustCompile(`(?i)(private[_-]?key|preshared[_-]?key|secret|password|passwd|token)\s*([:=])\s*["']?([^\s"',;&}]+)["']?`)
-	uriRe      = regexp.MustCompile(`(?i)\b(?:awg|wg|wireguard|vless|vmess|trojan|hysteria2|hy2|ss)://\S+`)
+	secretKVRe = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9_])(private[_-]?key|preshared[_-]?key|secret|password|passwd|token)(\\?["']?\s*[:=]\s*)(?:\\"(?:[^"\\]|\\\\|\\"|\\[^"\\])*\\"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s"',;&}\])]+)`)
+	uriRe      = regexp.MustCompile(`(?i)\b(?:awg|wg|wireguard|amneziawg|vela|happ|vless|vmess|trojan|hysteria2|hy2|ss)://\S+`)
 	uuidRe     = regexp.MustCompile(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b`)
 )
 
@@ -378,6 +378,6 @@ func RedactLog(msg string) string {
 	}
 	s := uriRe.ReplaceAllString(msg, "[REDACTED_URI]")
 	s = uuidRe.ReplaceAllString(s, "[REDACTED_UUID]")
-	s = secretKVRe.ReplaceAllString(s, "${1}${2}[REDACTED]")
+	s = secretKVRe.ReplaceAllString(s, "${1}${2}${3}[REDACTED]")
 	return s
 }

@@ -58,10 +58,9 @@ const (
 
 var (
 	// awgActive tracks whether an engine currently owns a live AmneziaWG device.
-	// amneziawg-go v1.0.4 stores H1..H4 magic headers as package-level globals, so
-	// stateless delay probes must never run concurrently with a live AWG tunnel.
-	awgActive  atomic.Pointer[VelaEngine]
-	awgProbeMu sync.Mutex
+	// With per-device H1..H4 and lookup maps in third_party/amneziawg-go,
+	// live delay probes safely run concurrently with an active AWG tunnel.
+	awgActive atomic.Pointer[VelaEngine]
 )
 
 func toInternalAwgConfig(cfg *AmneziaWgConfig) *awg.Config {
@@ -365,15 +364,12 @@ func (e *VelaEngine) StartAmneziaWG(
 
 	bind := newProtectingBind(e)
 	dev := awgdevice.NewDevice(tunDev, bind, newAwgLogger(e))
-	awgProbeMu.Lock()
 	if err := dev.IpcSet(uapi); err != nil {
-		awgProbeMu.Unlock()
 		dev.Close()
 		return errors.New("velatun/awg: failed to apply AmneziaWG configuration")
 	}
 
 	if err := claimActiveEngine(e); err != nil {
-		awgProbeMu.Unlock()
 		dev.Close()
 		return err
 	}
@@ -381,11 +377,9 @@ func (e *VelaEngine) StartAmneziaWG(
 	if err := dev.Up(); err != nil {
 		awgActive.CompareAndSwap(e, nil)
 		releaseActiveEngine(e)
-		awgProbeMu.Unlock()
 		dev.Close()
 		return fmt.Errorf("velatun/awg: failed to bring up device: %w", err)
 	}
-	awgProbeMu.Unlock()
 
 	e.mu.Lock()
 	e.awgDevice = dev
@@ -442,16 +436,6 @@ func (e *VelaEngine) refreshAwgStatsLockedOrCached() {
 // touching lifecycleMu or interfering with an active AmneziaWG tunnel.
 func (e *VelaEngine) MeasureDelayAmneziaWG(awgConfigJson string, timeoutMs int32) int32 {
 	if e == nil {
-		return -1
-	}
-	// amneziawg-go v1.0.4 uses global H1..H4 magic headers; never mutate them
-	// while an active AmneziaWG tunnel is running.
-	if awgActive.Load() != nil {
-		return -1
-	}
-	awgProbeMu.Lock()
-	defer awgProbeMu.Unlock()
-	if awgActive.Load() != nil {
 		return -1
 	}
 

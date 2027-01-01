@@ -29,7 +29,9 @@ import (
 
 const (
 	desktopTunAddrV4 = "172.19.0.1/30"
+	desktopTunAddrV6 = "fdfe:dcba:9876::1/126"
 	desktopTunDNSV4  = "1.1.1.1"
+	desktopTunDNSV6  = "2606:4700:4700::1111"
 	desktopTunMTU    = 1420
 )
 
@@ -39,7 +41,7 @@ type desktopTunSession struct {
 	nativeTun    tun.Tun
 	stack        tun.Stack
 	cancel       context.CancelFunc
-	bypassRoutes []netip.Addr
+	bypassRoutes []bypassRouteEntry
 	gateway      netip.Addr
 	rxBytes      atomic.Uint64
 	txBytes      atomic.Uint64
@@ -102,6 +104,14 @@ func extractXrayServerHosts(configJSON string) []string {
 						add(addr)
 					}
 				}
+			}
+		}
+		if addr, ok := settings["address"].(string); ok {
+			trimmed := strings.TrimSpace(addr)
+			if h, _, err := net.SplitHostPort(trimmed); err == nil {
+				add(h)
+			} else {
+				add(trimmed)
 			}
 		}
 		if peers, ok := settings["peers"].([]any); ok {
@@ -212,6 +222,39 @@ func buildExcludePrefixes(bypassIPs []netip.Addr) []netip.Prefix {
 	return prefixes
 }
 
+func resolveDesktopTunDNS(preset string) []netip.Addr {
+	switch strings.ToUpper(strings.TrimSpace(preset)) {
+	case "GOOGLE", "GOOGLE_DOH":
+		return []netip.Addr{netip.MustParseAddr("8.8.8.8"), netip.MustParseAddr("2001:4860:4860::8888")}
+	case "QUAD9", "QUAD9_DOH":
+		return []netip.Addr{netip.MustParseAddr("9.9.9.9"), netip.MustParseAddr("2620:fe::fe")}
+	case "ADGUARD", "ADGUARD_DOH", "ADGUARD_DOQ":
+		return []netip.Addr{netip.MustParseAddr("94.140.14.14"), netip.MustParseAddr("2a10:50c0::ad1:ff")}
+	default:
+		return []netip.Addr{netip.MustParseAddr(desktopTunDNSV4), netip.MustParseAddr(desktopTunDNSV6)}
+	}
+}
+
+func buildExcludePrefixesV6(bypassIPs []netip.Addr) []netip.Prefix {
+	defaults := []string{
+		"::1/128",
+		"fc00::/7",
+		"fe80::/10",
+	}
+	prefixes := make([]netip.Prefix, 0, len(defaults)+len(bypassIPs))
+	for _, d := range defaults {
+		if p, err := netip.ParsePrefix(d); err == nil {
+			prefixes = append(prefixes, p)
+		}
+	}
+	for _, ip := range bypassIPs {
+		if ip.Is6() {
+			prefixes = append(prefixes, netip.PrefixFrom(ip, 128))
+		}
+	}
+	return prefixes
+}
+
 var desktopStartInstanceMu sync.Mutex
 
 func startXrayTun(configJSON string, meta desktopMetadata, emitter *jsonEmitter) (activeSession, error) {
@@ -219,25 +262,41 @@ func startXrayTun(configJSON string, meta desktopMetadata, emitter *jsonEmitter)
 
 	// Collect server IPs before TUN alters the routing table.
 	hosts := extractXrayServerHosts(configJSON)
-	bypassIPs := resolveIPv4Addrs(ctx, hosts)
+	bypassIPs := resolveAllIPAddrs(ctx, hosts)
+	seenBypass := make(map[netip.Addr]struct{}, len(bypassIPs))
+	for _, ip := range bypassIPs {
+		seenBypass[ip] = struct{}{}
+	}
 	for _, rawIP := range meta.BypassAddresses {
-		if addr, err := netip.ParseAddr(strings.TrimSpace(rawIP)); err == nil && addr.Is4() {
-			bypassIPs = append(bypassIPs, addr)
+		if addr, err := netip.ParseAddr(strings.TrimSpace(rawIP)); err == nil {
+			addr = addr.Unmap()
+			if !addr.IsLoopback() && !addr.IsUnspecified() {
+				if _, exists := seenBypass[addr]; !exists {
+					seenBypass[addr] = struct{}{}
+					bypassIPs = append(bypassIPs, addr)
+				}
+			}
 		}
 	}
 
-	gateway, _ := getDefaultGatewayV4()
-	addedBypass := make([]netip.Addr, 0, len(bypassIPs))
-	if gateway.IsValid() {
-		for _, ip := range bypassIPs {
-			if err := addHostBypassRoute(ip, gateway); err == nil {
-				addedBypass = append(addedBypass, ip)
+	gateway4, _ := getDefaultGatewayV4()
+	gateway6, gw6IfRef, _ := getDefaultGatewayV6WithInterface()
+	enableIPv6 := gateway6.IsValid()
+	addedBypass := make([]bypassRouteEntry, 0, len(bypassIPs))
+	for _, ip := range bypassIPs {
+		if ip.Is4() && gateway4.IsValid() {
+			if err := addHostBypassRouteWithInterface(ip, gateway4, ""); err == nil {
+				addedBypass = append(addedBypass, bypassRouteEntry{ip: ip})
+			}
+		} else if ip.Is6() && gateway6.IsValid() {
+			if err := addHostBypassRouteWithInterface(ip, gateway6, gw6IfRef); err == nil {
+				addedBypass = append(addedBypass, bypassRouteEntry{ip: ip, ifRef: gw6IfRef})
 			}
 		}
 	}
 	cleanupRoutes := func() {
-		for _, ip := range addedBypass {
-			_ = removeHostBypassRoute(ip)
+		for _, entry := range addedBypass {
+			_ = removeHostBypassRouteWithInterface(entry.ip, entry.ifRef)
 		}
 	}
 
@@ -255,17 +314,28 @@ func startXrayTun(configJSON string, meta desktopMetadata, emitter *jsonEmitter)
 		return nil, fmt.Errorf("start xray instance: %w", err)
 	}
 
-	tunPrefix := netip.MustParsePrefix(desktopTunAddrV4)
-	dnsAddr := netip.MustParseAddr(desktopTunDNSV4)
+	tunPrefixV4 := netip.MustParsePrefix(desktopTunAddrV4)
+	allDNS := resolveDesktopTunDNS(meta.DnsPreset)
+	dnsAddrs := make([]netip.Addr, 0, len(allDNS))
+	for _, d := range allDNS {
+		if d.Is4() || enableIPv6 {
+			dnsAddrs = append(dnsAddrs, d)
+		}
+	}
+	// StrictRoute remains false until nativeTun.Start() is wired with a valid InterfaceMonitor.
 	tunOpts := tun.Options{
 		Name:                     desktopTunInterfaceName(),
-		Inet4Address:             []netip.Prefix{tunPrefix},
+		Inet4Address:             []netip.Prefix{tunPrefixV4},
 		MTU:                      desktopTunMTU,
 		AutoRoute:                true,
 		StrictRoute:              false,
-		DNSAddress:               []netip.Addr{dnsAddr},
+		DNSAddress:               dnsAddrs,
 		Inet4RouteExcludeAddress: buildExcludePrefixes(bypassIPs),
 		Logger:                   singlogger.NOP(),
+	}
+	if enableIPv6 {
+		tunOpts.Inet6Address = []netip.Prefix{netip.MustParsePrefix(desktopTunAddrV6)}
+		tunOpts.Inet6RouteExcludeAddress = buildExcludePrefixesV6(bypassIPs)
 	}
 
 	nativeTun, err := tun.New(tunOpts)
@@ -281,7 +351,7 @@ func startXrayTun(configJSON string, meta desktopMetadata, emitter *jsonEmitter)
 		nativeTun:    nativeTun,
 		cancel:       cancel,
 		bypassRoutes: addedBypass,
-		gateway:      gateway,
+		gateway:      gateway4,
 		emitter:      emitter,
 	}
 
@@ -364,8 +434,8 @@ func (s *desktopTunSession) Stop() error {
 			errs = append(errs, err)
 		}
 	}
-	for _, ip := range bypass {
-		_ = removeHostBypassRoute(ip)
+	for _, entry := range bypass {
+		_ = removeHostBypassRouteWithInterface(entry.ip, entry.ifRef)
 	}
 	return errors.Join(errs...)
 }

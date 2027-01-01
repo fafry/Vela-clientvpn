@@ -11,6 +11,10 @@ require (
 	golang.org/x/sys v0.50.0
 )
 
+// Local patch: isolate AmneziaWG H1..H4 magic headers and packet-size/junk maps
+// per Device instance so concurrent tunnels and live delay probes never race.
+replace github.com/amnezia-vpn/amneziawg-go => ./third_party/amneziawg-go
+
 require (
 	github.com/andybalholm/brotli v1.0.6 // indirect
 	github.com/apernet/quic-go v0.59.1-0.20260217092621-db4786c77a22 // indirect

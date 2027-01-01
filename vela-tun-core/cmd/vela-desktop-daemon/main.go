@@ -30,8 +30,8 @@ const (
 
 var (
 	uuidPattern   = regexp.MustCompile(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b`)
-	uriPattern    = regexp.MustCompile(`(?i)\b(?:vless|vmess|trojan|hysteria2|hy2|ss|ssr|wg|awg|wireguard)://\S+`)
-	secretKVRe    = regexp.MustCompile(`(?i)(password|passwd|secret|private[_-]?key|preshared[_-]?key|token|auth|uuid|pbk|sid|obfs-password)\s*([:=])\s*["']?([^\s"',;&}]+)["']?`)
+	uriPattern    = regexp.MustCompile(`(?i)\b(?:vless|vmess|trojan|hysteria2|hy2|ss|ssr|wg|awg|wireguard|amneziawg|vela|happ)://\S+`)
+	secretKVRe    = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9_])(password|passwd|secret|private[_-]?key|preshared[_-]?key|token|auth|uuid|pbk|sid|obfs-password)(\\?["']?\s*[:=]\s*)(?:\\"(?:[^"\\]|\\\\|\\"|\\[^"\\])*\\"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s"',;&}\])]+)`)
 	bearerRe      = regexp.MustCompile(`(?i)(bearer\s+)[A-Za-z0-9._\-+/=]+`)
 	urlQueryToken = regexp.MustCompile(`(?i)(https?://[^\s"'<>]+)\?([^\s"'<>]+)`)
 )
@@ -146,7 +146,7 @@ func redactSecrets(input string) string {
 	s := uriPattern.ReplaceAllString(input, "[REDACTED_URI]")
 	s = uuidPattern.ReplaceAllString(s, "[REDACTED_UUID]")
 	s = bearerRe.ReplaceAllString(s, "${1}[REDACTED]")
-	s = secretKVRe.ReplaceAllString(s, "${1}${2}[REDACTED]")
+	s = secretKVRe.ReplaceAllString(s, "${1}${2}${3}[REDACTED]")
 	s = urlQueryToken.ReplaceAllString(s, "${1}?[REDACTED]")
 	return s
 }

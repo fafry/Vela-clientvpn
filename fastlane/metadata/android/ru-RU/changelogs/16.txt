@@ -1,0 +1,4 @@
+• Per-device H1..H4 в amneziawg-go: устранён deadlock/гонки ASecMux, разблокирован конкурентный пинг AWG.
+• Полный Xray Hysteria2 outbound (salamander, brutal, udpHop interval, pinSHA256) и защита DoH/SRS/raw DNS в sing-box.
+• Desktop: фиксы IPv6-маршрутов TUN/AWG, overlapped Windows IPC с таймаутом, op_mu в CoreRunner, фикс Windows Kill Switch, безопасная установка службы, фиксы backup/storage и маскировки секретов.
+• Android: fail-closed raw fallback, фильтр RAW.

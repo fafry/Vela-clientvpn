@@ -848,6 +848,50 @@ func TestValidateGeneratedWireGuardConfig(t *testing.T) {
 	}
 }
 
+func TestValidateGeneratedHysteria2Config(t *testing.T) {
+	cfg := `{
+		"outbounds": [
+			{
+				"protocol": "hysteria",
+				"tag": "proxy",
+				"settings": {
+					"version": 2,
+					"address": "hy.example.com",
+					"port": 443
+				},
+				"streamSettings": {
+					"network": "hysteria",
+					"security": "tls",
+					"tlsSettings": {
+						"serverName": "sni.example.com",
+						"alpn": ["h3"],
+						"pinnedPeerCertSha256": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+					},
+					"hysteriaSettings": {
+						"version": 2,
+						"auth": "secret-auth-password"
+					},
+					"finalmask": {
+						"udp": [
+							{ "type": "salamander", "settings": { "password": "obfs-pass" } }
+						],
+						"quicParams": {
+							"congestion": "brutal",
+							"brutalUp": "50 mbps",
+							"brutalDown": "200 mbps",
+							"udpHop": { "ports": "20000-40000" }
+						}
+					}
+				}
+			},
+			{ "protocol": "freedom", "tag": "direct" }
+		]
+	}`
+	if _, err := core.LoadConfig("json", strings.NewReader(cfg)); err != nil {
+		t.Fatalf("LoadConfig failed for generated Hysteria2 config: %v", err)
+	}
+}
+
 type accessEventCallback struct {
 	mu    sync.Mutex
 	logs  []string

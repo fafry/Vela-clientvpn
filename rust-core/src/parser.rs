@@ -1496,7 +1496,10 @@ fn parse_clash_yaml_nodes(yaml: &str) -> Vec<ProxyOutboundSpec> {
                     tls_enabled: true,
                     sni: Some(get("sni").unwrap_or(server.as_str()).to_string()),
                     insecure: is_truthy(get("skip-cert-verify")),
-                    hy2_obfs_type: get("obfs").map(str::to_string),
+                    hy2_obfs_type: get("obfs")
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("none"))
+                        .map(str::to_string),
                     hy2_obfs_password: get("obfs-password").map(str::to_string),
                     hy2_up_mbps: parse_mbps(get("up")),
                     hy2_down_mbps: parse_mbps(get("down")),

@@ -149,7 +149,8 @@ jobs:
           with open(os.path.join(gomod_dir, "go.mod"), "r", encoding="utf-8") as f:
               parent_mod = f.read()
           patched_mod = re.sub(r"(?m)^module\s+\S+", "module vela_tun_bind_host", parent_mod)
-          patched_mod += f"\n\nrequire vela-tun-core v0.0.0\n\nreplace vela-tun-core => {gomod_dir}\n"
+          patched_mod = re.sub(r"(?m)^(\s*(?:replace\s+)?\S+(?:\s+\S+)?\s*=>\s*)\./(\S+)", lambda m: f'{m.group(1)}"{gomod_dir}/{m.group(2)}"', patched_mod)
+          patched_mod += f'\n\nrequire vela-tun-core v0.0.0\n\nreplace vela-tun-core => "{gomod_dir}"\n'
           with open(os.path.join(build_work, "src", "go.mod"), "w", encoding="utf-8") as f:
               f.write(patched_mod)
           PYEOF

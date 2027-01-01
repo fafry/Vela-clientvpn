@@ -26,38 +26,62 @@ func getDefaultGatewayV4() (netip.Addr, error) {
 	return netip.Addr{}, fmt.Errorf("default IPv4 gateway not found")
 }
 
-func getDefaultGatewayV6() (netip.Addr, error) {
+type bypassRouteEntry struct {
+	ip    netip.Addr
+	ifRef string
+}
+
+func getDefaultGatewayV6WithInterface() (netip.Addr, string, error) {
 	out, err := exec.Command("netsh", "interface", "ipv6", "show", "route").Output()
 	if err != nil {
-		return netip.Addr{}, err
+		return netip.Addr{}, "", err
 	}
 	for _, line := range strings.Split(string(out), "\n") {
 		fields := strings.Fields(line)
 		// Columns: Publish | Type | Met | Prefix | Idx | Gateway/Interface
 		if len(fields) >= 6 && fields[3] == "::/0" {
 			if addr, pErr := netip.ParseAddr(fields[5]); pErr == nil && addr.Is6() && !addr.IsUnspecified() {
-				return addr, nil
+				return addr, fields[4], nil
 			}
 		}
 	}
-	return netip.Addr{}, fmt.Errorf("default IPv6 gateway not found")
+	return netip.Addr{}, "", fmt.Errorf("default IPv6 gateway not found")
+}
+
+func getDefaultGatewayV6() (netip.Addr, error) {
+	gw, _, err := getDefaultGatewayV6WithInterface()
+	return gw, err
 }
 
 func addHostBypassRoute(destIP, gateway netip.Addr) error {
+	return addHostBypassRouteWithInterface(destIP, gateway, "")
+}
+
+func addHostBypassRouteWithInterface(destIP, gateway netip.Addr, ifRef string) error {
 	if destIP.Is4() && gateway.Is4() {
 		return exec.Command("route", "add", destIP.String(), "mask", "255.255.255.255", gateway.String(), "metric", "1").Run()
 	}
 	if destIP.Is6() && gateway.Is6() {
-		return exec.Command("netsh", "interface", "ipv6", "add", "route", destIP.String()+"/128", gateway.String(), "metric=1", "store=active").Run()
+		if ifRef == "" {
+			return fmt.Errorf("missing interface index for IPv6 bypass route")
+		}
+		return exec.Command("netsh", "interface", "ipv6", "add", "route", destIP.String()+"/128", ifRef, gateway.String(), "metric=1", "store=active").Run()
 	}
 	return fmt.Errorf("bypass route address family mismatch")
 }
 
 func removeHostBypassRoute(destIP netip.Addr) error {
+	return removeHostBypassRouteWithInterface(destIP, "")
+}
+
+func removeHostBypassRouteWithInterface(destIP netip.Addr, ifRef string) error {
 	if destIP.Is4() {
 		return exec.Command("route", "delete", destIP.String()).Run()
 	}
 	if destIP.Is6() {
+		if ifRef != "" {
+			return exec.Command("netsh", "interface", "ipv6", "delete", "route", destIP.String()+"/128", ifRef).Run()
+		}
 		return exec.Command("netsh", "interface", "ipv6", "delete", "route", destIP.String()+"/128").Run()
 	}
 	return nil
@@ -129,12 +153,12 @@ func configureAwgInterface(ifName string, addresses, dns []string, mtu int, enab
 	}
 	if enableIPv6 {
 		if err := exec.Command("netsh", "interface", "ipv6", "add", "route", "::/1", ifName, "::", "metric=5", "store=active").Run(); err != nil {
-			_ = teardownAwgInterface(ifName, false)
+			_ = teardownAwgInterface(ifName, true)
 			return fmt.Errorf("add route ::/1: %w", err)
 		}
 		if err := exec.Command("netsh", "interface", "ipv6", "add", "route", "8000::/1", ifName, "::", "metric=5", "store=active").Run(); err != nil {
 			_ = exec.Command("netsh", "interface", "ipv6", "delete", "route", "::/1", ifName).Run()
-			_ = teardownAwgInterface(ifName, false)
+			_ = teardownAwgInterface(ifName, true)
 			return fmt.Errorf("add route 8000::/1: %w", err)
 		}
 	}

@@ -28,40 +28,74 @@ func getDefaultGatewayV4() (netip.Addr, error) {
 	return netip.Addr{}, fmt.Errorf("default IPv4 gateway not found")
 }
 
-func getDefaultGatewayV6() (netip.Addr, error) {
+type bypassRouteEntry struct {
+	ip    netip.Addr
+	ifRef string
+}
+
+func getDefaultGatewayV6WithInterface() (netip.Addr, string, error) {
 	out, err := exec.Command("ip", "-6", "route", "show", "default").Output()
 	if err != nil {
-		return netip.Addr{}, err
+		return netip.Addr{}, "", err
 	}
 	for _, line := range strings.Split(string(out), "\n") {
 		fields := strings.Fields(line)
+		var gw netip.Addr
+		var dev string
 		for i := 0; i < len(fields)-1; i++ {
-			if fields[i] == "via" {
+			if fields[i] == "via" && !gw.IsValid() {
 				if addr, pErr := netip.ParseAddr(fields[i+1]); pErr == nil && addr.Is6() {
-					return addr, nil
+					gw = addr
 				}
 			}
+			if fields[i] == "dev" && dev == "" {
+				dev = fields[i+1]
+			}
+		}
+		if gw.IsValid() {
+			return gw, dev, nil
 		}
 	}
-	return netip.Addr{}, fmt.Errorf("default IPv6 gateway not found")
+	return netip.Addr{}, "", fmt.Errorf("default IPv6 gateway not found")
+}
+
+func getDefaultGatewayV6() (netip.Addr, error) {
+	gw, _, err := getDefaultGatewayV6WithInterface()
+	return gw, err
 }
 
 func addHostBypassRoute(destIP, gateway netip.Addr) error {
+	return addHostBypassRouteWithInterface(destIP, gateway, "")
+}
+
+func addHostBypassRouteWithInterface(destIP, gateway netip.Addr, ifRef string) error {
 	if destIP.Is4() && gateway.Is4() {
 		return exec.Command("ip", "route", "replace", destIP.String()+"/32", "via", gateway.String()).Run()
 	}
 	if destIP.Is6() && gateway.Is6() {
-		return exec.Command("ip", "-6", "route", "replace", destIP.String()+"/128", "via", gateway.String()).Run()
+		args := []string{"-6", "route", "replace", destIP.String() + "/128", "via", gateway.String()}
+		if ifRef != "" {
+			args = append(args, "dev", ifRef)
+		}
+		return exec.Command("ip", args...).Run()
 	}
 	return fmt.Errorf("bypass route address family mismatch")
 }
 
 func removeHostBypassRoute(destIP netip.Addr) error {
+	return removeHostBypassRouteWithInterface(destIP, "")
+}
+
+func removeHostBypassRouteWithInterface(destIP netip.Addr, ifRef string) error {
 	if destIP.Is4() {
 		return exec.Command("ip", "route", "del", destIP.String()+"/32").Run()
 	}
 	if destIP.Is6() {
-		return exec.Command("ip", "-6", "route", "del", destIP.String()+"/128").Run()
+		args := []string{"-6", "route", "del", destIP.String() + "/128"}
+		if ifRef != "" {
+			args = append(args, "dev", ifRef)
+		}
+		return exec.Command("ip", args...).Run()
 	}
 	return nil
 }

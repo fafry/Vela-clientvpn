@@ -50,7 +50,7 @@ type desktopAwgSession struct {
 	mu           sync.Mutex
 	dev          *awgdevice.Device
 	ifName       string
-	bypassRoutes []netip.Addr
+	bypassRoutes []bypassRouteEntry
 	defaultRoute bool
 	enableIPv6   bool
 	stopped      bool
@@ -60,13 +60,54 @@ func hasIPv6DefaultRoute(allowedIPs []string) bool {
 	if len(allowedIPs) == 0 {
 		return true
 	}
+	var hasLowHalf, hasHighHalf bool
 	for _, raw := range allowedIPs {
-		trimmed := strings.TrimSpace(raw)
-		if trimmed == "::/0" {
+		p, err := netip.ParsePrefix(strings.TrimSpace(raw))
+		if err != nil || !p.Addr().Is6() {
+			continue
+		}
+		if p.Bits() == 0 {
 			return true
 		}
+		if p.Bits() == 1 {
+			if p.Addr().As16()[0]&0x80 == 0 {
+				hasLowHalf = true
+			} else {
+				hasHighHalf = true
+			}
+		}
 	}
-	return false
+	return hasLowHalf && hasHighHalf
+}
+
+func pickPreferredEndpointAddr(addrs []netip.Addr) (netip.Addr, bool) {
+	return pickPreferredEndpointAddrForGateways(addrs, true, true)
+}
+
+func pickPreferredEndpointAddrForGateways(addrs []netip.Addr, hasV4GW, hasV6GW bool) (netip.Addr, bool) {
+	if len(addrs) == 0 {
+		return netip.Addr{}, false
+	}
+	if hasV4GW {
+		for _, a := range addrs {
+			if a.Is4() {
+				return a, true
+			}
+		}
+	}
+	if hasV6GW {
+		for _, a := range addrs {
+			if a.Is6() {
+				return a, true
+			}
+		}
+	}
+	for _, a := range addrs {
+		if a.Is4() {
+			return a, true
+		}
+	}
+	return addrs[0], true
 }
 
 func startDesktopAwg(rawJSON string, emitter *jsonEmitter) (activeSession, error) {
@@ -79,14 +120,27 @@ func startDesktopAwg(rawJSON string, emitter *jsonEmitter) (activeSession, error
 		mtu = desktopAwgDefaultMTU
 	}
 
-	host, portStr, _ := net.SplitHostPort(strings.TrimSpace(cfg.Endpoint))
+	host, portStr, err := net.SplitHostPort(strings.TrimSpace(cfg.Endpoint))
+	if err != nil {
+		return nil, fmt.Errorf("awg: invalid endpoint %q: %w", cfg.Endpoint, err)
+	}
+	if strings.TrimSpace(host) == "" || strings.TrimSpace(portStr) == "" {
+		return nil, fmt.Errorf("awg: invalid endpoint %q: empty host or port", cfg.Endpoint)
+	}
+	host = strings.Trim(strings.TrimSpace(host), "[]")
+
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	addrs := resolveAllIPAddrs(ctx, []string{host})
 	cancel()
 
+	gw4, gw4Err := getDefaultGatewayV4()
+	gw6, gw6IfRef, gw6Err := getDefaultGatewayV6WithInterface()
+
 	resolvedEndpoint := strings.TrimSpace(cfg.Endpoint)
-	if len(addrs) > 0 {
-		resolvedEndpoint = net.JoinHostPort(addrs[0].String(), portStr)
+	if chosen, ok := pickPreferredEndpointAddrForGateways(addrs, gw4Err == nil && gw4.IsValid(), gw6Err == nil && gw6.IsValid()); ok {
+		resolvedEndpoint = net.JoinHostPort(chosen.String(), portStr)
+	} else if _, ipErr := netip.ParseAddr(host); ipErr != nil {
+		return nil, fmt.Errorf("awg: failed to resolve endpoint host %q", host)
 	}
 
 	uapi, err := buildDesktopAwgUapi(cfg, resolvedEndpoint)
@@ -129,7 +183,11 @@ func startDesktopAwg(rawJSON string, emitter *jsonEmitter) (activeSession, error
 			break
 		}
 	}
-	enableIPv6 := hasV6Addr && hasIPv6DefaultRoute(cfg.AllowedIPs)
+	wantsIPv6Route := hasIPv6DefaultRoute(cfg.AllowedIPs)
+	enableIPv6 := hasV6Addr && wantsIPv6Route
+	if wantsIPv6Route && !hasV6Addr {
+		emitter.log("warning", "awg: ::/0 requested with IPv4-only tunnel address; IPv6 tunnel routing disabled to prevent blackhole")
+	}
 
 	sess := &desktopAwgSession{
 		dev:        dev,
@@ -139,16 +197,18 @@ func startDesktopAwg(rawJSON string, emitter *jsonEmitter) (activeSession, error
 
 	// Add explicit bypass routes for ALL resolved IPv4 and IPv6 endpoint addresses
 	// before installing split default routes.
-	gw4, gw4Err := getDefaultGatewayV4()
-	gw6, gw6Err := getDefaultGatewayV6()
 	for _, ep := range addrs {
 		if ep.Is4() && gw4Err == nil && gw4.IsValid() {
-			if addHostBypassRoute(ep, gw4) == nil {
-				sess.bypassRoutes = append(sess.bypassRoutes, ep)
+			if bErr := addHostBypassRouteWithInterface(ep, gw4, ""); bErr == nil {
+				sess.bypassRoutes = append(sess.bypassRoutes, bypassRouteEntry{ip: ep})
+			} else {
+				emitter.log("warning", fmt.Sprintf("awg: failed to add IPv4 bypass route for %s: %v", ep, bErr))
 			}
 		} else if ep.Is6() && gw6Err == nil && gw6.IsValid() {
-			if addHostBypassRoute(ep, gw6) == nil {
-				sess.bypassRoutes = append(sess.bypassRoutes, ep)
+			if bErr := addHostBypassRouteWithInterface(ep, gw6, gw6IfRef); bErr == nil {
+				sess.bypassRoutes = append(sess.bypassRoutes, bypassRouteEntry{ip: ep, ifRef: gw6IfRef})
+			} else {
+				emitter.log("warning", fmt.Sprintf("awg: failed to add IPv6 bypass route for %s: %v", ep, bErr))
 			}
 		}
 	}
@@ -198,7 +258,7 @@ func (s *desktopAwgSession) Stop() error {
 		_ = teardownAwgInterface(ifName, enableIPv6)
 	}
 	for _, ep := range bypass {
-		_ = removeHostBypassRoute(ep)
+		_ = removeHostBypassRouteWithInterface(ep.ip, ep.ifRef)
 	}
 	if dev != nil {
 		dev.Close()

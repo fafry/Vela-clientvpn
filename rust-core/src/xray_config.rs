@@ -1122,11 +1122,14 @@ pub fn build_xray_config(
 ) -> Result<String, String> {
     validate_proxy_credentials(options)?;
     if spec.protocol == ProxyProtocol::RawXray {
-        if let Some(raw) = spec.raw_full_config_json.as_deref() {
-            if !raw.trim().is_empty() {
-                return normalize_xray_json(raw, options);
-            }
-        }
+        let Some(raw) = spec
+            .raw_full_config_json
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+        else {
+            return Err("Raw Xray configuration JSON is missing".to_string());
+        };
+        return normalize_xray_json(raw, options);
     }
     let mut config = build_standard_config(spec, options)?;
     if !options.geo_files_available {
@@ -1188,7 +1191,10 @@ pub(crate) fn proxy_outbound(
     options: &XrayBuildOptionsDto,
 ) -> Result<Value, String> {
     let mut obj = Map::new();
-    obj.insert("protocol".into(), json!(spec.protocol.as_xray_str()));
+    obj.insert(
+        "protocol".into(),
+        json!(spec.protocol.as_xray_outbound_protocol()),
+    );
     obj.insert("tag".into(), json!("proxy"));
     obj.insert("settings".into(), proxy_settings(spec));
     if spec.protocol != ProxyProtocol::Wireguard {
@@ -1262,6 +1268,11 @@ fn proxy_settings(spec: &ProxyOutboundSpec) -> Value {
                 }]),
             );
         }
+        ProxyProtocol::Hysteria2 => {
+            settings.insert("version".into(), json!(2));
+            settings.insert("address".into(), json!(spec.host));
+            settings.insert("port".into(), json!(spec.port));
+        }
         ProxyProtocol::Wireguard => {
             let endpoint = if spec.host.contains(':') && !spec.host.starts_with('[') {
                 format!("[{}]:{}", spec.host, spec.port)
@@ -1311,16 +1322,21 @@ fn stream_settings(
     options: &XrayBuildOptionsDto,
 ) -> Result<Value, String> {
     let mut obj = Map::new();
-    let network = map_network(&spec.network);
+    let is_hy2 = spec.protocol == ProxyProtocol::Hysteria2;
+    let network = if is_hy2 {
+        "hysteria".to_string()
+    } else {
+        map_network(&spec.network)
+    };
     obj.insert("network".into(), json!(network));
 
-    let reality = non_blank(&spec.reality_public_key).is_some();
+    let reality = !is_hy2 && non_blank(&spec.reality_public_key).is_some();
 
     obj.insert(
         "security".into(),
         json!(if reality {
             "reality"
-        } else if spec.tls_enabled {
+        } else if spec.tls_enabled || is_hy2 {
             "tls"
         } else {
             "none"
@@ -1343,13 +1359,63 @@ fn stream_settings(
         );
     }
 
-    if spec.tls_enabled && !reality {
+    if (spec.tls_enabled || is_hy2) && !reality {
         let mut tls = Map::new();
         tls.insert("serverName".into(), json!(server_name));
-        let pcs = non_blank(&spec.pinned_peer_cert_sha256);
+        let pcs = non_blank(&spec.pinned_peer_cert_sha256).or_else(|| {
+            if is_hy2 {
+                non_blank(&spec.hy2_pin_sha256)
+            } else {
+                None
+            }
+        });
         let vcn = non_blank(&spec.verify_peer_cert_by_name);
-        if let Some(p) = pcs {
-            tls.insert("pinnedPeerCertSha256".into(), json!(p));
+        if let Some(p) = &pcs {
+            let mut normalized_pins = Vec::new();
+            for part in p.split(',') {
+                let raw_part = part.trim();
+                if raw_part.is_empty() {
+                    continue;
+                }
+                let stripped = raw_part
+                    .strip_prefix("sha256/")
+                    .or_else(|| raw_part.strip_prefix("SHA256/"))
+                    .unwrap_or(raw_part);
+                let compact: String = stripped
+                    .chars()
+                    .filter(|c| *c != ':' && !c.is_whitespace())
+                    .collect();
+                if compact.len() == 64 && compact.chars().all(|c| c.is_ascii_hexdigit()) {
+                    normalized_pins.push(compact.to_ascii_lowercase());
+                } else {
+                    use base64::Engine as _;
+                    let decoded = base64::engine::general_purpose::STANDARD
+                        .decode(compact.as_bytes())
+                        .or_else(|_| {
+                            base64::engine::general_purpose::STANDARD_NO_PAD
+                                .decode(compact.as_bytes())
+                        });
+                    if let Ok(bytes) = decoded {
+                        if bytes.len() == 32 {
+                            let hex_str: String =
+                                bytes.iter().map(|b| format!("{b:02x}")).collect();
+                            normalized_pins.push(hex_str);
+                            continue;
+                        }
+                    }
+                    return Err(
+                        "Некорректный pinSHA256 сертификата: ожидается 64 hex-символа или base64 SHA-256 (32 байта)."
+                            .to_string(),
+                    );
+                }
+            }
+            if normalized_pins.is_empty() {
+                return Err("Пустое значение pinSHA256 сертификата.".to_string());
+            }
+            tls.insert(
+                "pinnedPeerCertSha256".into(),
+                json!(normalized_pins.join(",")),
+            );
         }
         if let Some(v) = vcn {
             tls.insert("verifyPeerCertByName".into(), json!(v));
@@ -1362,11 +1428,71 @@ fn stream_settings(
         }
         if !spec.alpn.is_empty() {
             tls.insert("alpn".into(), json!(spec.alpn));
+        } else if is_hy2 {
+            tls.insert("alpn".into(), json!(["h3"]));
         }
         if let Some(fp) = non_blank(&spec.fingerprint) {
             tls.insert("fingerprint".into(), json!(fp));
         }
         obj.insert("tlsSettings".into(), Value::Object(tls));
+    }
+
+    if is_hy2 {
+        obj.insert(
+            "hysteriaSettings".into(),
+            json!({
+                "version": 2,
+                "auth": spec.uuid_or_password
+            }),
+        );
+        let mut finalmask = Map::new();
+        if let Some(obfs_type) = non_blank(&spec.hy2_obfs_type) {
+            if obfs_type.eq_ignore_ascii_case("salamander") {
+                let obfs_pw = non_blank(&spec.hy2_obfs_password).ok_or_else(|| {
+                    "Hysteria2 salamander obfs требует непустой пароль (hy2_obfs_password)."
+                        .to_string()
+                })?;
+                if obfs_pw.len() < 4 {
+                    return Err(
+                        "Hysteria2 salamander obfs пароль должен быть не короче 4 байт."
+                            .to_string(),
+                    );
+                }
+                finalmask.insert(
+                    "udp".into(),
+                    json!([{
+                        "type": "salamander",
+                        "settings": { "password": obfs_pw }
+                    }]),
+                );
+            } else {
+                return Err(format!(
+                    "Неподдерживаемый тип обфускации Hysteria2 для Xray: {obfs_type}"
+                ));
+            }
+        }
+        let mut quic_params = Map::new();
+        let up_mbps = spec.hy2_up_mbps.filter(|v| *v > 0);
+        let down_mbps = spec.hy2_down_mbps.filter(|v| *v > 0);
+        if up_mbps.is_some() || down_mbps.is_some() {
+            quic_params.insert("congestion".into(), json!("brutal"));
+            if let Some(u) = up_mbps {
+                quic_params.insert("brutalUp".into(), json!(format!("{u} mbps")));
+            }
+            if let Some(d) = down_mbps {
+                quic_params.insert("brutalDown".into(), json!(format!("{d} mbps")));
+            }
+        }
+        if let Some(hop) = non_blank(&spec.hy2_port_hopping) {
+            // Explicit interval prevents int64 overflow panic in xray-core v1.260327.0 udphop/conn.go.
+            quic_params.insert("udpHop".into(), json!({ "ports": hop, "interval": "30" }));
+        }
+        if !quic_params.is_empty() {
+            finalmask.insert("quicParams".into(), Value::Object(quic_params));
+        }
+        if !finalmask.is_empty() {
+            obj.insert("finalmask".into(), Value::Object(finalmask));
+        }
     }
 
     match network.as_str() {

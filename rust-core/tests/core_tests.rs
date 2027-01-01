@@ -8,7 +8,9 @@ use vela_core::domain::extract_root_domain;
 use vela_core::flags::{parse_subscription_headers, resolve_country_flag};
 use vela_core::jni_bridge::envelope_guard;
 use vela_core::logs::{parse_singbox_connections, parse_xray_log_line};
-use vela_core::model::{ProxyProtocol, SingBoxBuildOptionsDto, XrayBuildOptionsDto};
+use vela_core::model::{
+    ProxyOutboundSpec, ProxyProtocol, SingBoxBuildOptionsDto, XrayBuildOptionsDto,
+};
 use vela_core::parser::{parse_subscription_body, parse_uri};
 use vela_core::routing::{classify_pattern, parse_routing_profile};
 
@@ -1149,6 +1151,210 @@ fn t18_dns_presets_doq_and_fakeip() {
     assert_eq!(dns_rules[0]["server"], json!("local-dns"));
     assert_eq!(dns_rules[1]["server"], json!("fakeip-dns"));
     assert_eq!(sb_doq_dual["route"]["rules"][0]["action"], json!("sniff"));
+}
+
+#[test]
+fn t20_xray_hysteria2_and_singbox_dns_srs_hardening() {
+    // 1. Xray Hysteria2 outbound uses protocol="hysteria", version=2, hysteriaSettings, finalmask.
+    let hy2 = ProxyOutboundSpec {
+        protocol: ProxyProtocol::Hysteria2,
+        name: "Hy2".into(),
+        host: "hy.example.com".into(),
+        port: 443,
+        uuid_or_password: "secret-auth-password".into(),
+        tls_enabled: true,
+        sni: Some("sni.example.com".into()),
+        hy2_obfs_type: Some("salamander".into()),
+        hy2_obfs_password: Some("obfs-pass".into()),
+        hy2_up_mbps: Some(50),
+        hy2_down_mbps: Some(200),
+        hy2_port_hopping: Some("20000-40000".into()),
+        hy2_pin_sha256: Some(
+            "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff".into(),
+        ),
+        ..Default::default()
+    };
+    let xr_json = build_xray_config(&hy2, &XrayBuildOptionsDto::default()).expect("xray hy2");
+    let xr = parse(&xr_json);
+    let ob = &xr["outbounds"][0];
+    assert_eq!(ob["protocol"], json!("hysteria"));
+    assert_eq!(ob["settings"]["version"], json!(2));
+    assert_eq!(ob["settings"]["address"], json!("hy.example.com"));
+    assert_eq!(ob["settings"]["port"], json!(443));
+    let ss = &ob["streamSettings"];
+    assert_eq!(ss["network"], json!("hysteria"));
+    assert_eq!(ss["security"], json!("tls"));
+    assert_eq!(ss["tlsSettings"]["alpn"], json!(["h3"]));
+    assert_eq!(ss["hysteriaSettings"]["version"], json!(2));
+    assert_eq!(
+        ss["hysteriaSettings"]["auth"],
+        json!("secret-auth-password")
+    );
+    assert_eq!(ss["finalmask"]["udp"][0]["type"], json!("salamander"));
+    assert_eq!(ss["finalmask"]["quicParams"]["congestion"], json!("brutal"));
+    assert_eq!(
+        ss["finalmask"]["quicParams"]["udpHop"]["ports"],
+        json!("20000-40000")
+    );
+    assert_eq!(
+        ss["finalmask"]["quicParams"]["udpHop"]["interval"],
+        json!("30")
+    );
+    assert!(ob.get("mux").is_none());
+    // Backup / UI protocol string must stay "hysteria2" for Android compatibility.
+    assert_eq!(hy2.protocol.as_xray_str(), "hysteria2");
+    assert_eq!(hy2.protocol.as_xray_outbound_protocol(), "hysteria");
+
+    // 1b. Invalid Hy2 obfs password / unknown obfs / bad pinSHA256 are rejected explicitly.
+    let mut bad_obfs = hy2.clone();
+    bad_obfs.hy2_obfs_password = Some("ab".into());
+    assert!(build_xray_config(&bad_obfs, &XrayBuildOptionsDto::default()).is_err());
+    let mut bad_obfs_type = hy2.clone();
+    bad_obfs_type.hy2_obfs_type = Some("unknown".into());
+    assert!(build_xray_config(&bad_obfs_type, &XrayBuildOptionsDto::default()).is_err());
+    let mut bad_pin = hy2.clone();
+    bad_pin.hy2_pin_sha256 = Some("not-a-hex-pin".into());
+    assert!(build_xray_config(&bad_pin, &XrayBuildOptionsDto::default()).is_err());
+
+    // 1c. Chain builder skips TLS fragment on Hy2 entry and strips udpHop on Hy2 exit.
+    let chain_opts = XrayBuildOptionsDto {
+        tls_fragment_enabled: true,
+        ..Default::default()
+    };
+    let chain = parse(&build_xray_chain_config(&hy2, &hy2, &chain_opts).expect("hy2 chain"));
+    let entry_ob = chain["outbounds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["tag"] == "entry-proxy")
+        .unwrap();
+    assert!(entry_ob["streamSettings"]["sockopt"]
+        .get("dialerProxy")
+        .is_none());
+    let exit_ob = chain["outbounds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["tag"] == "proxy")
+        .unwrap();
+    assert_eq!(
+        exit_ob["streamSettings"]["sockopt"]["dialerProxy"],
+        json!("entry-proxy")
+    );
+    assert!(exit_ob["streamSettings"]["finalmask"]["quicParams"]
+        .get("udpHop")
+        .is_none());
+
+    // 2. sing-box uses encrypted DoH bootstrap (non-RU-bypass) & domestic UDP in RU bypass.
+    let sb_opts = SingBoxBuildOptionsDto {
+        routing_profiles_enabled: true,
+        preset: "ADBLOCK".into(),
+        ..Default::default()
+    };
+    let sb = parse(&build_singbox_config(&hy2, &sb_opts).expect("sb adblock"));
+    let local_dns = sb["dns"]["servers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["tag"] == "local-dns")
+        .unwrap();
+    assert_eq!(local_dns["type"], json!("https"));
+    assert_eq!(local_dns["server_port"], json!(443));
+    let adblock_dns_rule = sb["dns"]["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| {
+            r["rule_set"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|v| v == "geosite-category-ads-all"))
+        })
+        .unwrap();
+    assert_eq!(adblock_dns_rule["action"], json!("reject"));
+    for rs in sb["route"]["rule_set"].as_array().unwrap() {
+        assert_eq!(rs["download_detour"], json!("proxy-out"));
+    }
+
+    let sb_ru = parse(
+        &build_singbox_config(
+            &hy2,
+            &SingBoxBuildOptionsDto {
+                routing_profiles_enabled: true,
+                preset: "BYPASS_LOCAL_AND_COUNTRY".into(),
+                bypass_country_code: "ru".into(),
+                ..Default::default()
+            },
+        )
+        .expect("sb ru bypass"),
+    );
+    let ru_local_dns = sb_ru["dns"]["servers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["tag"] == "local-dns")
+        .unwrap();
+    assert_eq!(ru_local_dns["type"], json!("udp"));
+    assert_eq!(ru_local_dns["server"], json!("77.88.8.8"));
+
+    // 3. raw_singbox sanitizes client_subnet, preserves bootstrap DNS, catches legacy udp://.
+    let raw_sb = json!({
+        "dns": {
+            "client_subnet": "1.2.3.4/24",
+            "servers": [
+                { "tag": "bootstrap-dns", "type": "local", "client_subnet": "1.2.3.4/24" },
+                { "tag": "bad-local", "type": "local", "client_subnet": "1.2.3.4/24" },
+                { "tag": "bad-udp", "type": "udp", "server": "8.8.8.8", "detour": "freedom" },
+                { "tag": "legacy-udp", "address": "udp://8.8.4.4" }
+            ]
+        },
+        "route": { "default_domain_resolver": "bootstrap-dns" },
+        "outbounds": [
+            { "type": "vless", "tag": "main-vless", "server": "v.example.com", "server_port": 443 },
+            { "type": "direct", "tag": "freedom" }
+        ]
+    });
+    let raw_spec = ProxyOutboundSpec {
+        protocol: ProxyProtocol::RawSingbox,
+        name: "Raw".into(),
+        raw_full_config_json: Some(raw_sb.to_string()),
+        ..Default::default()
+    };
+    let sanitized = parse(
+        &build_singbox_config(
+            &raw_spec,
+            &SingBoxBuildOptionsDto {
+                ip_type: "ipv4".into(),
+                ..Default::default()
+            },
+        )
+        .expect("sanitized raw sb"),
+    );
+    assert!(sanitized["dns"].get("client_subnet").is_none());
+    assert_eq!(sanitized["dns"]["strategy"], json!("ipv4_only"));
+    for srv in sanitized["dns"]["servers"].as_array().unwrap() {
+        assert!(srv.get("client_subnet").is_none());
+        if srv["tag"] == "bootstrap-dns" {
+            assert_eq!(srv["type"], json!("local"));
+        } else {
+            assert_eq!(srv["type"], json!("https"));
+            assert_eq!(srv["detour"], json!("main-vless"));
+        }
+    }
+
+    // 4. RawXray / RawSingbox / chain RawXray without raw JSON fail explicitly.
+    let bad_raw_xr = ProxyOutboundSpec {
+        protocol: ProxyProtocol::RawXray,
+        name: "EmptyRaw".into(),
+        ..Default::default()
+    };
+    assert!(build_xray_config(&bad_raw_xr, &XrayBuildOptionsDto::default()).is_err());
+    assert!(build_xray_chain_config(&bad_raw_xr, &hy2, &XrayBuildOptionsDto::default()).is_err());
+    let bad_raw_sb = ProxyOutboundSpec {
+        protocol: ProxyProtocol::RawSingbox,
+        name: "EmptyRawSb".into(),
+        ..Default::default()
+    };
+    assert!(build_singbox_config(&bad_raw_sb, &SingBoxBuildOptionsDto::default()).is_err());
 }
 
 #[test]

@@ -138,8 +138,10 @@ try {
     }
 
     # Write build-local go.mod referencing parent vela-tun-core module
+    $goModDirPosix = $GoModDir.Replace('\', '/')
     $parentModRaw = [System.IO.File]::ReadAllText((Join-Path $GoModDir "go.mod"), [System.Text.Encoding]::UTF8)
-    $parentModPatched = ($parentModRaw -replace "(?m)^module\s+\S+", "module vela_tun_bind_host") + "`n`nrequire vela-tun-core v0.0.0`n`nreplace vela-tun-core => $($GoModDir.Replace('\', '/'))`n"
+    $parentModPatched = ($parentModRaw -replace "(?m)^module\s+\S+", "module vela_tun_bind_host") -replace "(?m)^(\s*(?:replace\s+)?\S+(?:\s+\S+)?\s*=>\s*)\./(\S+)", "`${1}`"$goModDirPosix/`${2}`""
+    $parentModPatched = $parentModPatched + "`n`nrequire vela-tun-core v0.0.0`n`nreplace vela-tun-core => `"$goModDirPosix`"`n"
     [System.IO.File]::WriteAllText((Join-Path $srcRoot "go.mod"), $parentModPatched, $utf8NoBom)
     Copy-Item -Path (Join-Path $GoModDir "go.sum") -Destination (Join-Path $srcRoot "go.sum") -Force
 

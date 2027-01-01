@@ -90,6 +90,7 @@ pub fn build_wintun_candidates(
         push_unique(res.join("binaries").join(WINDOWS_WINTUN_NAME));
     }
 
+    #[cfg(debug_assertions)]
     if let Some(exe) = exe_path {
         if let Some(p2) = exe
             .parent()
@@ -244,7 +245,7 @@ try {{
   }}
 
   Get-CimInstance Win32_Process -Filter "Name='{WINDOWS_SERVICE_EXE_NAME}'" -ErrorAction SilentlyContinue |
-    Where-Object {{ $_.ExecutablePath -and $_.ExecutablePath.StartsWith($ServiceDir, [System.StringComparison]::OrdinalIgnoreCase) }} |
+    Where-Object {{ $_.ExecutablePath -and $_.ExecutablePath.StartsWith("$ServiceDir\", [System.StringComparison]::OrdinalIgnoreCase) }} |
     ForEach-Object {{
       Write-Log "Terminating stale service process PID=$($_.ProcessId)"
       Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
@@ -254,16 +255,25 @@ try {{
   if (-not (Test-Path -LiteralPath $ServiceDir -PathType Container)) {{
     New-Item -ItemType Directory -Path $ServiceDir -Force | Out-Null
   }}
+  $item = Get-Item -LiteralPath $ServiceDir -Force
+  if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {{
+    throw "Service directory is a reparse point/junction: $ServiceDir"
+  }}
 
-  Copy-Item -LiteralPath $DaemonSrc -Destination $DaemonDst -Force
-  Copy-Item -LiteralPath $WintunSrc -Destination $WintunDst -Force
-  Write-Log "Copied daemon and wintun.dll to $ServiceDir"
-
-  # Well-known SIDs work on any Windows UI language: SYSTEM (S-1-5-18), Administrators (S-1-5-32-544), Users (S-1-5-32-545)
+  # Lock down directory ACLs BEFORE copying binaries (well-known SIDs work on any Windows UI language).
   $acl = Invoke-Native 'icacls.exe' "`"$ServiceDir`" /inheritance:r /grant:r `"*S-1-5-18:(OI)(CI)F`" `"*S-1-5-32-544:(OI)(CI)F`" `"*S-1-5-32-545:(OI)(CI)RX`""
   if ($acl.Code -ne 0) {{
     throw "icacls завершился с ошибкой $($acl.Code): $($acl.Stderr) $($acl.Stdout)"
   }}
+
+  Copy-Item -LiteralPath $DaemonSrc -Destination $DaemonDst -Force
+  Copy-Item -LiteralPath $WintunSrc -Destination $WintunDst -Force
+  $null = Invoke-Native 'icacls.exe' "`"$ServiceDir`" /reset /T"
+  $acl2 = Invoke-Native 'icacls.exe' "`"$ServiceDir`" /inheritance:r /grant:r `"*S-1-5-18:(OI)(CI)F`" `"*S-1-5-32-544:(OI)(CI)F`" `"*S-1-5-32-545:(OI)(CI)RX`""
+  if ($acl2.Code -ne 0) {{
+    throw "icacls (post-copy) завершился с ошибкой $($acl2.Code): $($acl2.Stderr) $($acl2.Stdout)"
+  }}
+  Write-Log "Copied daemon and wintun.dll to $ServiceDir"
 
   $create = Invoke-Native 'sc.exe' $ScCreateArgs
   if ($create.Code -ne 0) {{
@@ -638,16 +648,15 @@ fn run_elevated_powershell_script(script_path: &Path, script_body: &str) -> (Opt
 
 pub fn build_linux_install_command(daemon_path: &str) -> String {
     let sanitized = daemon_path.replace(['\r', '\n'], "");
-    let escaped_exec = sanitized
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"")
-        .replace('%', "%%");
+    let src_esc = sanitized.replace('\'', "'\\''");
+    let install_dir = "/usr/local/lib/vela-vpn";
+    let install_bin = "/usr/local/lib/vela-vpn/vela-desktop-daemon";
     let unit = format!(
-        "[Unit]\nDescription=Vela VPN TUN Service\nAfter=network-online.target\n\n[Service]\nExecStart=\"{escaped_exec}\" --service\nGroup=velavpn\nRestart=on-failure\nRuntimeDirectory=vela-vpn\nRuntimeDirectoryMode=0750\n\n[Install]\nWantedBy=multi-user.target\n"
+        "[Unit]\nDescription=Vela VPN TUN Service\nAfter=network-online.target\n\n[Service]\nExecStart=\"{install_bin}\" --service\nGroup=velavpn\nRestart=on-failure\nRuntimeDirectory=vela-vpn\nRuntimeDirectoryMode=0750\n\n[Install]\nWantedBy=multi-user.target\n"
     );
     let unit_esc = unit.replace('\'', "'\\''");
     format!(
-        "set -e; (getent group velavpn >/dev/null || groupadd --system velavpn); if [ -n \"$PKEXEC_UID\" ]; then u=$(id -un \"$PKEXEC_UID\" 2>/dev/null || true); [ -n \"$u\" ] && usermod -aG velavpn \"$u\" || true; fi; printf %s '{unit_esc}' > /etc/systemd/system/vela-vpn.service && systemctl daemon-reload && systemctl enable --now vela-vpn.service"
+        "set -e; install -d -o root -g root -m 0755 '{install_dir}'; install -o root -g root -m 0755 '{src_esc}' '{install_bin}'; (getent group velavpn >/dev/null || groupadd --system velavpn); if [ -n \"$PKEXEC_UID\" ]; then u=$(id -un \"$PKEXEC_UID\" 2>/dev/null || true); [ -n \"$u\" ] && usermod -aG velavpn \"$u\" || true; fi; printf %s '{unit_esc}' > /etc/systemd/system/vela-vpn.service && systemctl daemon-reload && systemctl enable --now vela-vpn.service"
     )
 }
 

@@ -1182,6 +1182,10 @@ class VelaVpnService : VpnService() {
     }
 
     private suspend fun runActiveTunnelProbe(): Boolean {
+        if (VpnRuntimeState.isAmneziaWgDirectL3) {
+            // Avoid opening a duplicate AWG peer with the active tunnel's own keypair/endpoint.
+            return true
+        }
         return if (activeCoreType == CoreType.XRAY &&
             !activeHasLocalProxy &&
             !lastConfigJson.isNullOrBlank()

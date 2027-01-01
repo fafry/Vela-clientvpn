@@ -1100,7 +1100,7 @@ object ProxyUriParser {
                     tlsEnabled = true,
                     sni = m["sni"] ?: server,
                     insecure = isTruthy(m["skip-cert-verify"]),
-                    hy2ObfsType = m["obfs"],
+                    hy2ObfsType = m["obfs"]?.trim()?.takeIf { it.isNotEmpty() && !it.equals("none", ignoreCase = true) },
                     hy2ObfsPassword = m["obfs-password"],
                     hy2UpMbps = parseMbps(m["up"]),
                     hy2DownMbps = parseMbps(m["down"]),

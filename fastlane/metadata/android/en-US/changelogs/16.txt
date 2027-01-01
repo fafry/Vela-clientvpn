@@ -1,0 +1,4 @@
+• Per-device H1..H4 & lookup maps in amneziawg-go: fixes ASecMux deadlock/races and enables concurrent AWG delay probes.
+• Full Xray Hysteria2 outbound (salamander, brutal, udpHop interval, pinSHA256) and hardened sing-box DoH/SRS/raw DNS.
+• Desktop: IPv6 TUN/AWG route fixes, overlapped Windows IPC with timeout, CoreRunner op_mu, Windows Kill Switch fix, safer service install, backup/storage fixes, stricter secret redaction.
+• Android: fail-closed raw fallback, RAW filter fix.

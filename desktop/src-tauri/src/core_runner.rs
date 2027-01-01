@@ -192,6 +192,7 @@ pub struct CoreRunner {
     storage: Storage,
     pub system_proxy: Arc<SystemProxyManager>,
     pub kill_switch: Arc<KillSwitchManager>,
+    op_mu: tokio::sync::Mutex<()>,
     process: tokio::sync::Mutex<Option<RunningProcess>>,
     snapshot: Arc<Mutex<VpnSnapshot>>,
     stats: Arc<Mutex<StatsState>>,
@@ -207,6 +208,7 @@ impl CoreRunner {
             storage,
             system_proxy,
             kill_switch: ks,
+            op_mu: tokio::sync::Mutex::new(()),
             process: tokio::sync::Mutex::new(None),
             snapshot: Arc::new(Mutex::new(VpnSnapshot::default())),
             stats: Arc::new(Mutex::new(StatsState::default())),
@@ -454,7 +456,8 @@ impl CoreRunner {
         settings: &DesktopSettings,
         active_profile: Option<&crate::routing::RoutingProfile>,
     ) -> Result<VpnSnapshot, String> {
-        self.stop(app).await;
+        let _op_guard = self.op_mu.lock().await;
+        self.stop_inner(app).await;
 
         let (config_json, mode_arg, proto_arg, mode_label) =
             Self::build_payload(server, chain_exit, settings, active_profile)?;
@@ -509,6 +512,21 @@ impl CoreRunner {
                 };
                 match service_client::send_ipc(&req) {
                     Ok(resp) if resp.ok => {
+                        if *self
+                            .run_generation
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            != generation
+                        {
+                            let _ = service_client::send_ipc(&IpcRequest {
+                                id: "stop-stale",
+                                method: "stop",
+                                mode: None,
+                                protocol: None,
+                                config: None,
+                            });
+                            return Err("Запуск отменён".to_string());
+                        }
                         *self
                             .using_service_ipc
                             .lock()
@@ -736,6 +754,19 @@ impl CoreRunner {
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
 
+        if *self
+            .run_generation
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            != generation
+        {
+            drop(stdin);
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            let _ = std::fs::remove_file(&config_path);
+            return Err("Запуск отменён".to_string());
+        }
+
         {
             let mut proc_guard = self.process.lock().await;
             *proc_guard = Some(RunningProcess {
@@ -914,6 +945,22 @@ impl CoreRunner {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
 
+        if *self
+            .run_generation
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            != generation
+        {
+            let proc_opt = self.process.lock().await.take();
+            if let Some(mut proc) = proc_opt {
+                drop(proc.stdin.take());
+                let _ = proc.child.kill().await;
+                let _ = proc.child.wait().await;
+                let _ = std::fs::remove_file(&proc.config_path);
+            }
+            return Err("Запуск отменён".to_string());
+        }
+
         let mut proxy_applied = false;
         let mut ks_applied = false;
 
@@ -966,6 +1013,7 @@ impl CoreRunner {
     }
 
     pub async fn toggle_pause(&self, app: Option<&AppHandle>) -> Result<VpnSnapshot, String> {
+        let _op_guard = self.op_mu.lock().await;
         let current = self.snapshot();
         if current.active_network_mode == Some(NetworkMode::Tun) {
             return Err("В TUN-режиме используйте полное отключение вместо паузы".to_string());
@@ -1009,6 +1057,11 @@ impl CoreRunner {
     }
 
     pub async fn stop(&self, app: Option<&AppHandle>) {
+        let _op_guard = self.op_mu.lock().await;
+        self.stop_inner(app).await;
+    }
+
+    async fn stop_inner(&self, app: Option<&AppHandle>) {
         {
             let mut g = self
                 .run_generation
@@ -1083,10 +1136,22 @@ impl CoreRunner {
 
     /// Synchronous emergency cleanup invoked on app exit / tray quit.
     pub fn force_cleanup_sync(&self) {
-        let was_ipc = *self
-            .using_service_ipc
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        {
+            let mut g = self
+                .run_generation
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            *g += 1;
+        }
+        let was_ipc = {
+            let mut flag = self
+                .using_service_ipc
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let v = *flag;
+            *flag = false;
+            v
+        };
         if was_ipc {
             let _ = service_client::send_ipc(&IpcRequest {
                 id: "stop-exit",
@@ -1098,12 +1163,19 @@ impl CoreRunner {
         }
         let _ = self.kill_switch.disable();
         let _ = self.system_proxy.disable();
-        if let Ok(mut guard) = self.process.try_lock() {
-            if let Some(mut proc) = guard.take() {
-                drop(proc.stdin.take());
-                let _ = proc.child.start_kill();
-                let _ = std::fs::remove_file(&proc.config_path);
+        // Wait briefly if an async start/stop currently holds `process`.
+        let mut proc_opt = None;
+        for _ in 0..20 {
+            if let Ok(mut guard) = self.process.try_lock() {
+                proc_opt = guard.take();
+                break;
             }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        if let Some(mut proc) = proc_opt {
+            drop(proc.stdin.take());
+            let _ = proc.child.start_kill();
+            let _ = std::fs::remove_file(&proc.config_path);
         }
     }
 
