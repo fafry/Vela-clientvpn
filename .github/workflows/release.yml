@@ -487,7 +487,7 @@ jobs:
         run: chmod +x gradlew
 
       - name: Run unit tests, lint, and assemble signed release APKs
-        run: ./gradlew testDebugUnitTest lintDebug assembleRelease --no-daemon
+        run: ./gradlew testDebugUnitTest lintDebug assembleRelease -Dorg.gradle.jvmargs="-Xmx4096m -Dfile.encoding=UTF-8" --no-daemon
 
       - name: Clean up temporary keystore files
         if: always()
