@@ -28,6 +28,8 @@ pub struct IpcRequest<'a> {
     pub protocol: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub config: Option<&'a str>,
+    #[serde(rename = "killSwitch", skip_serializing_if = "Option::is_none")]
+    pub kill_switch: Option<bool>,
 }
 
 #[derive(Deserialize, Debug, Default)]
@@ -36,6 +38,8 @@ pub struct IpcResponse {
     pub error: Option<String>,
     pub version: Option<String>,
     pub running: Option<bool>,
+    #[serde(rename = "killSwitchApplied")]
+    pub kill_switch_applied: Option<bool>,
     #[serde(rename = "rxBytes")]
     pub rx_bytes: Option<u64>,
     #[serde(rename = "txBytes")]
@@ -459,6 +463,73 @@ pub fn parse_install_error(log_text: &str, launcher_err: Option<&str>, exit_code
     }
 }
 
+#[cfg(windows)]
+fn verify_windows_pipe_server_is_privileged(pipe: &std::fs::File) -> Result<(), String> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{LocalFree, HANDLE};
+    use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT};
+    use windows_sys::Win32::Security::{
+        CreateWellKnownSid, EqualSid, WinBuiltinAdministratorsSid, WinLocalSystemSid,
+        OWNER_SECURITY_INFORMATION, PSID, PSECURITY_DESCRIPTOR,
+    };
+
+    let handle = pipe.as_raw_handle() as HANDLE;
+    let mut owner_sid: PSID = std::ptr::null_mut();
+    let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+    // Query pipe object owner directly via READ_CONTROL (no OpenProcess, no ACCESS_DENIED bypass).
+    let status = unsafe {
+        GetSecurityInfo(
+            handle,
+            SE_KERNEL_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            &mut owner_sid,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut sd,
+        )
+    };
+    if status != 0 || owner_sid.is_null() || sd.is_null() {
+        if !sd.is_null() {
+            unsafe { LocalFree(sd as _) };
+        }
+        return Err(format!(
+            "Не удалось проверить владельца IPC-канала (Win32 error {status})"
+        ));
+    }
+
+    let mut sys_sid = [0u8; 68];
+    let mut sys_len = sys_sid.len() as u32;
+    let mut admin_sid = [0u8; 68];
+    let mut admin_len = admin_sid.len() as u32;
+    let sids_ok = unsafe {
+        CreateWellKnownSid(
+            WinLocalSystemSid,
+            std::ptr::null_mut(),
+            sys_sid.as_mut_ptr().cast(),
+            &mut sys_len,
+        ) != 0
+            && CreateWellKnownSid(
+                WinBuiltinAdministratorsSid,
+                std::ptr::null_mut(),
+                admin_sid.as_mut_ptr().cast(),
+                &mut admin_len,
+            ) != 0
+    };
+    let is_privileged = sids_ok
+        && unsafe {
+            EqualSid(owner_sid, sys_sid.as_mut_ptr().cast()) != 0
+                || EqualSid(owner_sid, admin_sid.as_mut_ptr().cast()) != 0
+        };
+    unsafe { LocalFree(sd as _) };
+
+    if is_privileged {
+        Ok(())
+    } else {
+        Err("Отклонён неавторизованный IPC-сервер: владелец канала должен быть LocalSystem или Administrators".to_string())
+    }
+}
+
 pub fn send_ipc(req: &IpcRequest<'_>) -> Result<IpcResponse, String> {
     let mut payload =
         serde_json::to_vec(req).map_err(|e| format!("failed to encode IPC request: {e}"))?;
@@ -471,7 +542,7 @@ pub fn send_ipc(req: &IpcRequest<'_>) -> Result<IpcResponse, String> {
         use std::time::Duration;
 
         let timeout = match req.method {
-            "start" | "stop" => Duration::from_secs(15),
+            "start" | "stop" | "killswitch_enable" | "killswitch_disable" => Duration::from_secs(15),
             _ => Duration::from_secs(5),
         };
         let (tx, rx) = mpsc::channel();
@@ -482,6 +553,7 @@ pub fn send_ipc(req: &IpcRequest<'_>) -> Result<IpcResponse, String> {
                     .write(true)
                     .open(WINDOWS_PIPE_PATH)
                     .map_err(|e| format!("IPC pipe unavailable: {e}"))?;
+                verify_windows_pipe_server_is_privileged(&pipe)?;
                 pipe.write_all(&payload)
                     .map_err(|e| format!("IPC write failed: {e}"))?;
                 let mut reader = BufReader::new(pipe);
@@ -527,6 +599,7 @@ pub fn get_service_status_with_resources(resource_dir: Option<&Path>) -> Service
         mode: None,
         protocol: None,
         config: None,
+        kill_switch: None,
     }) {
         Ok(resp) if resp.ok => (true, resp.version),
         _ => (false, None),
@@ -606,16 +679,62 @@ fn platform_service_state() -> (bool, bool) {
 
 #[cfg(windows)]
 fn run_elevated_powershell_script(script_path: &Path, script_body: &str) -> (Option<i32>, String) {
+    use std::fs::OpenOptions;
+    use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::process::CommandExt;
     use std::process::Command;
 
-    // Write UTF-8 with BOM so Windows PowerShell 5.1 reads Cyrillic paths and messages properly.
+    const FILE_SHARE_READ: u32 = 0x0000_0001;
+
+    // Write UTF-8 with BOM exclusively into our per-run temp dir, then immediately acquire
+    // a read-only handle (FILE_SHARE_READ only — blocks writes and deletes while allowing
+    // PowerShell `-File` to read cleanly) and verify the file bytes before launching UAC.
     let mut bytes = vec![0xEF, 0xBB, 0xBF];
     bytes.extend_from_slice(script_body.as_bytes());
-    if let Err(e) = std::fs::write(script_path, bytes) {
+    let mut write_file = match OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(script_path)
+    {
+        Ok(f) => f,
+        Err(e) => {
+            return (
+                Some(1),
+                format!("Не удалось создать временный скрипт установки: {e}"),
+            );
+        }
+    };
+    if let Err(e) = write_file.write_all(&bytes).and_then(|_| write_file.flush()) {
+        drop(write_file);
+        let _ = std::fs::remove_file(script_path);
         return (
             Some(1),
-            format!("Не удалось создать временный скрипт установки: {e}"),
+            format!("Не удалось записать временный скрипт установки: {e}"),
+        );
+    }
+    drop(write_file);
+    let mut read_lock = match OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(script_path)
+    {
+        Ok(f) => f,
+        Err(e) => {
+            let _ = std::fs::remove_file(script_path);
+            return (
+                Some(1),
+                format!("Не удалось заблокировать временный скрипт установки: {e}"),
+            );
+        }
+    };
+    let mut verify_buf = Vec::with_capacity(bytes.len());
+    if std::io::Read::read_to_end(&mut read_lock, &mut verify_buf).is_err() || verify_buf != bytes {
+        drop(read_lock);
+        let _ = std::fs::remove_file(script_path);
+        return (
+            Some(1),
+            "Обнаружена попытка подмены временного скрипта установки".to_string(),
         );
     }
 
@@ -629,7 +748,8 @@ fn run_elevated_powershell_script(script_path: &Path, script_body: &str) -> (Opt
         .creation_flags(CREATE_NO_WINDOW)
         .output();
 
-    // Ensure the temporary script is deleted even if UAC was cancelled before execution.
+    // Release the read-lock handle and delete the temporary script.
+    drop(read_lock);
     let _ = std::fs::remove_file(script_path);
 
     match output {
@@ -680,11 +800,12 @@ pub fn install_tun_service_with_resources(
                 format!("Не найден wintun.dll по путям: {checked}")
             })?;
 
-        let temp_dir = std::env::temp_dir();
         let run_id = uuid::Uuid::new_v4();
-        let script_path = temp_dir.join(format!("vela-install-service-{run_id}.ps1"));
-        let log_path = temp_dir.join(format!("vela-service-install-{run_id}.log"));
-        let _ = std::fs::remove_file(&log_path);
+        let run_dir = std::env::temp_dir().join(format!("vela-uac-{run_id}"));
+        std::fs::create_dir(&run_dir)
+            .map_err(|e| format!("Не удалось создать защищённую временную папку: {e}"))?;
+        let script_path = run_dir.join("vela-install-service.ps1");
+        let log_path = run_dir.join("vela-service-install.log");
 
         let script_body = build_windows_install_script(
             &daemon.to_string_lossy(),
@@ -696,7 +817,7 @@ pub fn install_tun_service_with_resources(
 
         let (exit_code, launcher_err) = run_elevated_powershell_script(&script_path, &script_body);
         let log_text = std::fs::read_to_string(&log_path).unwrap_or_default();
-        let _ = std::fs::remove_file(&log_path);
+        let _ = std::fs::remove_dir_all(&run_dir);
 
         if exit_code != Some(0) {
             return Err(parse_install_error(
@@ -751,11 +872,12 @@ pub fn uninstall_tun_service_with_resources(
 ) -> Result<ServiceStatus, String> {
     #[cfg(windows)]
     {
-        let temp_dir = std::env::temp_dir();
         let run_id = uuid::Uuid::new_v4();
-        let script_path = temp_dir.join(format!("vela-uninstall-service-{run_id}.ps1"));
-        let log_path = temp_dir.join(format!("vela-service-uninstall-{run_id}.log"));
-        let _ = std::fs::remove_file(&log_path);
+        let run_dir = std::env::temp_dir().join(format!("vela-uac-{run_id}"));
+        std::fs::create_dir(&run_dir)
+            .map_err(|e| format!("Не удалось создать защищённую временную папку: {e}"))?;
+        let script_path = run_dir.join("vela-uninstall-service.ps1");
+        let log_path = run_dir.join("vela-service-uninstall.log");
 
         let script_body = build_windows_uninstall_script(
             WINDOWS_SERVICE_DIR,
@@ -765,7 +887,7 @@ pub fn uninstall_tun_service_with_resources(
 
         let (exit_code, launcher_err) = run_elevated_powershell_script(&script_path, &script_body);
         let log_text = std::fs::read_to_string(&log_path).unwrap_or_default();
-        let _ = std::fs::remove_file(&log_path);
+        let _ = std::fs::remove_dir_all(&run_dir);
         if exit_code != Some(0) {
             return Err(parse_install_error(
                 &log_text,

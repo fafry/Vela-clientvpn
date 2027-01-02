@@ -1124,6 +1124,14 @@ pub fn build_singbox_config(
         return serde_json::to_string_pretty(&Value::Object(root)).map_err(|e| e.to_string());
     }
 
+    if spec.protocol == ProxyProtocol::Hysteria2 && spec.insecure && !is_blank(&spec.hy2_pin_sha256)
+    {
+        return Err(
+            "sing-box не поддерживает leaf-пиннинг сертификата pinSHA256 (только certificate_public_key_sha256). Используйте ядро Xray для этого узла."
+                .to_string(),
+        );
+    }
+
     let effective_preset = if options.routing_profiles_enabled {
         options.preset.clone()
     } else {

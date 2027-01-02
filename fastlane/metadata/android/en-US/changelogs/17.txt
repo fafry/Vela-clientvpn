@@ -1,0 +1,4 @@
+• Privileged Desktop Kill Switch inside vela-desktop-daemon with crash recovery, opMu serialization, and resolved-IP-only allowlists.
+• Hardened Windows IPC pipe client (GetSecurityInfo owner SID check) and TOCTOU-free UAC script launch.
+• Async Desktop backup import/export (spawn_blocking) with size limits.
+• Propagate rust-core config errors instead of falling back to Kotlin builders; route pinned insecure Hysteria2 (pinSHA256) to Xray-core.

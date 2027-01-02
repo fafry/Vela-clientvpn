@@ -286,6 +286,19 @@ pub fn build_singbox_chain_config(
     if entry_spec.protocol == ProxyProtocol::Wireguard {
         endpoints.push(build_wireguard_endpoint(entry_spec, ENTRY_TAG, None));
     } else {
+        if entry_spec.protocol == ProxyProtocol::Hysteria2
+            && entry_spec.insecure
+            && entry_spec
+                .hy2_pin_sha256
+                .as_deref()
+                .map(|s| !s.trim().is_empty())
+                .unwrap_or(false)
+        {
+            return Err(
+                "sing-box не поддерживает leaf-пиннинг сертификата pinSHA256. Используйте ядро Xray для входного узла."
+                    .to_string(),
+            );
+        }
         let mut entry_outbound = build_proxy_outbound_with_tag(entry_spec, options, ENTRY_TAG);
         if !entry_outbound.is_object() {
             return Err("entry outbound is not a JSON object".to_string());

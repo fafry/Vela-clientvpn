@@ -509,6 +509,7 @@ impl CoreRunner {
                     mode: Some(mode_arg),
                     protocol: Some(proto_arg),
                     config: Some(&config_json),
+                    kill_switch: Some(settings.kill_switch_enabled),
                 };
                 match service_client::send_ipc(&req) {
                     Ok(resp) if resp.ok => {
@@ -524,6 +525,7 @@ impl CoreRunner {
                                 mode: None,
                                 protocol: None,
                                 config: None,
+                                kill_switch: None,
                             });
                             return Err("Запуск отменён".to_string());
                         }
@@ -531,9 +533,11 @@ impl CoreRunner {
                             .using_service_ipc
                             .lock()
                             .unwrap_or_else(|e| e.into_inner()) = true;
-                        let mut ks_applied = false;
+                        let mut ks_applied = resp.kill_switch_applied.unwrap_or(false);
                         if settings.kill_switch_enabled {
-                            if self.kill_switch.enable(Some(&server.host)).is_ok() {
+                            if ks_applied {
+                                self.push_log(app, "info", "security", "Kill Switch активирован привилегированной службой");
+                            } else if self.kill_switch.enable(Some(&server.host)).is_ok() {
                                 ks_applied = true;
                                 self.push_log(app, "info", "security", "Kill Switch активирован");
                             } else {
@@ -541,7 +545,7 @@ impl CoreRunner {
                                     app,
                                     "warning",
                                     "security",
-                                    "Не удалось включить Kill Switch",
+                                    "Не удалось включить Kill Switch (проверьте версию/права службы)",
                                 );
                             }
                         }
@@ -571,6 +575,7 @@ impl CoreRunner {
                                         mode: None,
                                         protocol: None,
                                         config: None,
+                                        kill_switch: None,
                                     })
                                 })
                                 .await;
@@ -1086,6 +1091,7 @@ impl CoreRunner {
                 mode: None,
                 protocol: None,
                 config: None,
+                kill_switch: None,
             });
         }
 
@@ -1159,6 +1165,7 @@ impl CoreRunner {
                 mode: None,
                 protocol: None,
                 config: None,
+                kill_switch: None,
             });
         }
         let _ = self.kill_switch.disable();

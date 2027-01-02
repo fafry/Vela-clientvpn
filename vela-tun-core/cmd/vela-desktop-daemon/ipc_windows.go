@@ -336,6 +336,11 @@ func (s *velaWindowsService) Execute(args []string, r <-chan svc.ChangeRequest, 
 func runServiceMode(assetDir string, memLimitMB int, emitter *jsonEmitter) error {
 	configureWindowsServiceDllDir(emitter)
 	ctrl := newServiceController(assetDir, memLimitMB, emitter)
+	if ctrl.ks != nil {
+		if rErr := ctrl.ks.Disable(); rErr != nil {
+			emitter.log("warning", "stale kill switch recovery failed: "+redactSecrets(rErr.Error()))
+		}
+	}
 
 	isSvc, err := svc.IsWindowsService()
 	if err == nil && isSvc {

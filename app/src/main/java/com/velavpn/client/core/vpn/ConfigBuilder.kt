@@ -1,6 +1,7 @@
 package com.velavpn.client.core.vpn
 
 import com.velavpn.client.core.nativebridge.RustCoreBridge
+import com.velavpn.client.core.nativebridge.RustCoreBridge.NativeCallOutcome
 import com.velavpn.client.core.subscription.ProxyOutboundSpec
 import com.velavpn.client.core.subscription.ProxyProtocol
 import com.velavpn.client.data.db.RoutingAction
@@ -117,8 +118,15 @@ object ConfigBuilder {
         spec: ProxyOutboundSpec,
         options: BuildConfigOptions = BuildConfigOptions(),
     ): String {
-        RustCoreBridge.buildSingBoxConfigOrNull(spec, options)?.let {
-            return ensureClashApiSecret(ensureLoopbackProxies(it, options))
+        when (val outcome = RustCoreBridge.buildSingBoxConfigOutcome(spec, options)) {
+            is NativeCallOutcome.Success -> {
+                val cfg = outcome.value
+                if (!cfg.isNullOrBlank()) {
+                    return ensureClashApiSecret(ensureLoopbackProxies(cfg, options))
+                }
+            }
+            is NativeCallOutcome.Failure -> throw IllegalArgumentException(outcome.error)
+            null -> Unit
         }
         if (spec.protocol == ProxyProtocol.RAW_SINGBOX && !spec.rawFullConfigJson.isNullOrBlank()) {
             val raw = spec.rawFullConfigJson!!
@@ -731,8 +739,15 @@ object ConfigBuilder {
         exitSpec: ProxyOutboundSpec,
         options: BuildConfigOptions = BuildConfigOptions(),
     ): String {
-        RustCoreBridge.buildSingBoxChainConfigOrNull(entrySpec, exitSpec, options)?.let {
-            return ensureClashApiSecret(ensureLoopbackProxies(it, options))
+        when (val outcome = RustCoreBridge.buildSingBoxChainConfigOutcome(entrySpec, exitSpec, options)) {
+            is NativeCallOutcome.Success -> {
+                val cfg = outcome.value
+                if (!cfg.isNullOrBlank()) {
+                    return ensureClashApiSecret(ensureLoopbackProxies(cfg, options))
+                }
+            }
+            is NativeCallOutcome.Failure -> throw IllegalArgumentException(outcome.error)
+            null -> Unit
         }
         val shellSpec = if (exitSpec.protocol == ProxyProtocol.RAW_SINGBOX) {
             exitSpec.copy(protocol = ProxyProtocol.VLESS, rawFullConfigJson = null)
@@ -912,6 +927,14 @@ object ConfigBuilder {
     }
 
     private fun JsonObjectBuilder.putTls(spec: ProxyOutboundSpec) {
+        if (spec.protocol == ProxyProtocol.HYSTERIA2 &&
+            spec.insecure &&
+            !spec.hy2PinSha256.isNullOrBlank()
+        ) {
+            throw IllegalArgumentException(
+                "sing-box не поддерживает leaf-пиннинг сертификата pinSHA256. Используйте ядро Xray."
+            )
+        }
         val hasReality = !spec.realityPublicKey.isNullOrBlank()
         if (!spec.tlsEnabled && !hasReality) return
         putJsonObject("tls") {

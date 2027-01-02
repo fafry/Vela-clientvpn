@@ -42,6 +42,7 @@ type desktopTunSession struct {
 	stack        tun.Stack
 	cancel       context.CancelFunc
 	bypassRoutes []bypassRouteEntry
+	resolvedIPs  []netip.Addr
 	gateway      netip.Addr
 	rxBytes      atomic.Uint64
 	txBytes      atomic.Uint64
@@ -351,6 +352,7 @@ func startXrayTun(configJSON string, meta desktopMetadata, emitter *jsonEmitter)
 		nativeTun:    nativeTun,
 		cancel:       cancel,
 		bypassRoutes: addedBypass,
+		resolvedIPs:  bypassIPs,
 		gateway:      gateway4,
 		emitter:      emitter,
 	}
@@ -395,6 +397,23 @@ func (s *desktopTunSession) getInstance() *core.Instance {
 
 func (s *desktopTunSession) Stats() (uint64, uint64) {
 	return s.rxBytes.Load(), s.txBytes.Load()
+}
+
+func (s *desktopTunSession) BypassIPs() []netip.Addr {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.resolvedIPs) > 0 {
+		out := make([]netip.Addr, len(s.resolvedIPs))
+		copy(out, s.resolvedIPs)
+		return out
+	}
+	out := make([]netip.Addr, 0, len(s.bypassRoutes))
+	for _, r := range s.bypassRoutes {
+		if r.ip.IsValid() {
+			out = append(out, r.ip)
+		}
+	}
+	return out
 }
 
 func (s *desktopTunSession) Stop() error {

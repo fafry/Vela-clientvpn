@@ -843,23 +843,34 @@ pub fn import_routing_profile(
 }
 
 #[tauri::command]
-pub fn export_backup_json(
+pub async fn export_backup_json(
     state: State<'_, AppState>,
     include_subscription_urls: bool,
     password: Option<String>,
 ) -> Result<String, String> {
     let data = state.data.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    backup::export_backup_from_state(&data, include_subscription_urls, password.as_deref())
+    tokio::task::spawn_blocking(move || {
+        backup::export_backup_from_state(&data, include_subscription_urls, password.as_deref())
+    })
+    .await
+    .map_err(|e| format!("Ошибка фонового экспорта резервной копии: {e}"))?
 }
 
 #[tauri::command]
-pub fn import_backup_json(
+pub async fn import_backup_json(
     app: AppHandle,
     state: State<'_, AppState>,
     raw_json: String,
     password: Option<String>,
 ) -> Result<(AppSnapshot, backup::BackupImportSummary), String> {
-    let dto = backup::decode_backup_dto(&raw_json, password.as_deref())?;
+    if raw_json.len() > 24 * 1024 * 1024 {
+        return Err("Файл резервной копии превышает допустимый размер (24 МБ)".to_string());
+    }
+    let dto = tokio::task::spawn_blocking(move || {
+        backup::decode_backup_dto(&raw_json, password.as_deref())
+    })
+    .await
+    .map_err(|e| format!("Ошибка фонового импорта резервной копии: {e}"))??;
     let summary = {
         let mut data = state.data.lock().unwrap_or_else(|e| e.into_inner());
         backup::apply_backup_to_state(&mut data, dto)
@@ -881,6 +892,9 @@ pub fn import_backup_json(
 
 #[tauri::command]
 pub fn is_backup_encrypted(raw_json: String) -> bool {
+    if raw_json.len() > 24 * 1024 * 1024 {
+        return false;
+    }
     backup::is_encrypted_backup(&raw_json)
 }
 

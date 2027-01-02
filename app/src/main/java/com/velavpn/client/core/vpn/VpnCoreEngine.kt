@@ -111,7 +111,21 @@ object CoreSelector {
         spec: ProxyOutboundSpec,
         strategy: CoreStrategy,
         rawFormat: String? = null,
-    ): CoreSelectionResult = selectCore(spec.protocol, strategy, rawFormat)
+    ): CoreSelectionResult {
+        // sing-box lacks leaf pinSHA256; route pinned insecure Hysteria2 nodes to Xray-core.
+        if (spec.protocol == ProxyProtocol.HYSTERIA2 &&
+            spec.insecure &&
+            !spec.hy2PinSha256.isNullOrBlank()
+        ) {
+            return CoreSelectionResult(
+                core = CoreType.XRAY,
+                forcedReason = if (strategy == CoreStrategy.PREFER_SINGBOX) {
+                    "Pinned Hysteria 2 (pinSHA256) forced to Xray-core"
+                } else null,
+            )
+        }
+        return selectCore(spec.protocol, strategy, rawFormat)
+    }
 
     fun selectChainCore(
         entrySpec: ProxyOutboundSpec,
@@ -120,12 +134,29 @@ object CoreSelector {
         entryRawFormat: String? = null,
         exitRawFormat: String? = null,
     ): CoreSelectionResult {
-        val entryNeedsSingBox = entrySpec.protocol == ProxyProtocol.HYSTERIA2 ||
+        val entryPinnedHy2 = entrySpec.protocol == ProxyProtocol.HYSTERIA2 &&
+            entrySpec.insecure && !entrySpec.hy2PinSha256.isNullOrBlank()
+        val exitPinnedHy2 = exitSpec.protocol == ProxyProtocol.HYSTERIA2 &&
+            exitSpec.insecure && !exitSpec.hy2PinSha256.isNullOrBlank()
+        val entryNeedsSingBox = (entrySpec.protocol == ProxyProtocol.HYSTERIA2 && !entryPinnedHy2) ||
             entrySpec.protocol == ProxyProtocol.RAW_SINGBOX ||
             entryRawFormat.equals("SING_BOX", ignoreCase = true)
-        val exitNeedsSingBox = exitSpec.protocol == ProxyProtocol.HYSTERIA2 ||
+        val exitNeedsSingBox = (exitSpec.protocol == ProxyProtocol.HYSTERIA2 && !exitPinnedHy2) ||
             exitSpec.protocol == ProxyProtocol.RAW_SINGBOX ||
             exitRawFormat.equals("SING_BOX", ignoreCase = true)
+        if (entryPinnedHy2 || exitPinnedHy2) {
+            if (entryNeedsSingBox || exitNeedsSingBox) {
+                throw IllegalArgumentException(
+                    "Цепочка сочетает pinned Hysteria 2 (pinSHA256, требует Xray) и узел, требующий sing-box"
+                )
+            }
+            return CoreSelectionResult(
+                core = CoreType.XRAY,
+                forcedReason = if (strategy == CoreStrategy.PREFER_SINGBOX) {
+                    "Chain uses pinned Hysteria 2 (pinSHA256, forced to Xray-core)"
+                } else null,
+            )
+        }
         if (entryNeedsSingBox || exitNeedsSingBox) {
             return CoreSelectionResult(
                 core = CoreType.SING_BOX,

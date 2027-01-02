@@ -1,6 +1,7 @@
 package com.velavpn.client.core.vpn
 
 import com.velavpn.client.core.nativebridge.RustCoreBridge
+import com.velavpn.client.core.nativebridge.RustCoreBridge.NativeCallOutcome
 import com.velavpn.client.core.subscription.ProxyOutboundSpec
 import com.velavpn.client.core.subscription.ProxyProtocol
 import com.velavpn.client.data.db.RoutingAction
@@ -173,9 +174,16 @@ object XrayConfigBuilder {
         spec: ProxyOutboundSpec,
         options: XrayBuildOptions = XrayBuildOptions(),
     ): String {
-        RustCoreBridge.buildXrayConfigOrNull(spec, options)?.let {
-            val cleaned = if (spec.protocol == ProxyProtocol.RAW_XRAY) stripUntrustedInbounds(it, options) else it
-            return if (!options.geoFilesAvailable) stripGeoRulesFromJson(cleaned) else cleaned
+        when (val outcome = RustCoreBridge.buildXrayConfigOutcome(spec, options)) {
+            is NativeCallOutcome.Success -> {
+                val cfg = outcome.value
+                if (!cfg.isNullOrBlank()) {
+                    val cleaned = if (spec.protocol == ProxyProtocol.RAW_XRAY) stripUntrustedInbounds(cfg, options) else cfg
+                    return if (!options.geoFilesAvailable) stripGeoRulesFromJson(cleaned) else cleaned
+                }
+            }
+            is NativeCallOutcome.Failure -> throw IllegalArgumentException(outcome.error)
+            null -> Unit
         }
         if (spec.protocol == ProxyProtocol.RAW_XRAY) {
             val raw = spec.rawFullConfigJson
@@ -193,8 +201,15 @@ object XrayConfigBuilder {
         exitSpec: ProxyOutboundSpec,
         options: XrayBuildOptions = XrayBuildOptions(),
     ): String {
-        RustCoreBridge.buildXrayChainConfigOrNull(entrySpec, exitSpec, options)?.let {
-            return if (!options.geoFilesAvailable) stripGeoRulesFromJson(it) else it
+        when (val outcome = RustCoreBridge.buildXrayChainConfigOutcome(entrySpec, exitSpec, options)) {
+            is NativeCallOutcome.Success -> {
+                val cfg = outcome.value
+                if (!cfg.isNullOrBlank()) {
+                    return if (!options.geoFilesAvailable) stripGeoRulesFromJson(cfg) else cfg
+                }
+            }
+            is NativeCallOutcome.Failure -> throw IllegalArgumentException(outcome.error)
+            null -> Unit
         }
         val entryRaw = if (entrySpec.protocol == ProxyProtocol.RAW_XRAY && !entrySpec.rawFullConfigJson.isNullOrBlank()) {
             val parsed = runCatching { json.parseToJsonElement(entrySpec.rawFullConfigJson) }.getOrNull()

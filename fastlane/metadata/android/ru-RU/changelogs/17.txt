@@ -1,0 +1,4 @@
+• Привилегированный Desktop Kill Switch внутри vela-desktop-daemon с восстановлением после сбоя, opMu и allowlist только по IP сессии.
+• Проверка владельца Windows IPC-канала (GetSecurityInfo) и защита UAC-скрипта от TOCTOU.
+• Асинхронный import/export резервных копий на Desktop (spawn_blocking) с лимитами размера.
+• Проброс ошибок rust-core вместо тихого Kotlin-fallback; pinned Hysteria2 (pinSHA256) направляется в Xray-core.

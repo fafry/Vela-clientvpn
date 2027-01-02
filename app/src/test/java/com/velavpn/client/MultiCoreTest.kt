@@ -94,9 +94,18 @@ class MultiCoreTest {
         assertEquals("20000-20500", hy2.hy2PortHopping)
         assertEquals("deadbeef", hy2.hy2PinSha256)
 
+        // Pinned insecure Hy2 must route to Xray-core and be rejected by sing-box (no silent pin drop).
+        assertEquals(CoreType.XRAY, CoreSelector.selectCore(hy2, CoreStrategy.PREFER_SINGBOX).core)
+        try {
+            ConfigBuilder.buildSingBoxConfigJson(hy2)
+            org.junit.Assert.fail("Expected sing-box to reject insecure Hy2 with leaf pinSHA256")
+        } catch (_: IllegalArgumentException) {
+            // expected
+        }
+
         // Verify ConfigBuilder renders Hysteria 2 Brutal limits + port hopping + obfs
         val sbJson = ConfigBuilder.buildSingBoxConfigJson(
-            hy2,
+            hy2.copy(hy2PinSha256 = null, insecure = false),
             BuildConfigOptions(hy2DefaultUpMbps = 40, hy2DefaultDownMbps = 120),
         )
         val sbRoot = json.parseToJsonElement(sbJson).jsonObject

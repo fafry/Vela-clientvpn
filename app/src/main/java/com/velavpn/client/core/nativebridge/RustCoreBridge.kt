@@ -541,19 +541,44 @@ object RustCoreBridge {
         }
     }
 
-    fun buildXrayConfigOrNull(
+    fun buildXrayConfigOutcome(
         spec: ProxyOutboundSpec,
         options: XrayBuildOptions,
-    ): String? {
+    ): NativeCallOutcome<String?>? {
         if (!isNativeAvailable) return null
         return try {
             val nodeJson = json.encodeToString(spec)
             val optionsJson = json.encodeToString(NativeXrayBuildOptionsDto.serializer(), options.toDto())
-            val outcome = decodeEnvelope(
+            decodeEnvelope(
                 nativeBuildXrayConfig(nodeJson, optionsJson),
                 String.serializer(),
-            ) ?: return null
-            (outcome as? NativeCallOutcome.Success)?.value?.takeIf { it.isNotBlank() }
+            )
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun buildXrayConfigOrNull(
+        spec: ProxyOutboundSpec,
+        options: XrayBuildOptions,
+    ): String? {
+        return (buildXrayConfigOutcome(spec, options) as? NativeCallOutcome.Success)
+            ?.value
+            ?.takeIf { it.isNotBlank() }
+    }
+
+    fun buildSingBoxConfigOutcome(
+        spec: ProxyOutboundSpec,
+        options: BuildConfigOptions,
+    ): NativeCallOutcome<String?>? {
+        if (!isNativeAvailable) return null
+        return try {
+            val nodeJson = json.encodeToString(spec)
+            val optionsJson = json.encodeToString(NativeSingBoxBuildOptionsDto.serializer(), options.toDto())
+            decodeEnvelope(
+                nativeBuildSingBoxConfig(nodeJson, optionsJson),
+                String.serializer(),
+            )
         } catch (_: Throwable) {
             null
         }
@@ -563,18 +588,9 @@ object RustCoreBridge {
         spec: ProxyOutboundSpec,
         options: BuildConfigOptions,
     ): String? {
-        if (!isNativeAvailable) return null
-        return try {
-            val nodeJson = json.encodeToString(spec)
-            val optionsJson = json.encodeToString(NativeSingBoxBuildOptionsDto.serializer(), options.toDto())
-            val outcome = decodeEnvelope(
-                nativeBuildSingBoxConfig(nodeJson, optionsJson),
-                String.serializer(),
-            ) ?: return null
-            (outcome as? NativeCallOutcome.Success)?.value?.takeIf { it.isNotBlank() }
-        } catch (_: Throwable) {
-            null
-        }
+        return (buildSingBoxConfigOutcome(spec, options) as? NativeCallOutcome.Success)
+            ?.value
+            ?.takeIf { it.isNotBlank() }
     }
 
     fun parseXrayLogLineOutcome(
@@ -624,21 +640,49 @@ object RustCoreBridge {
         }
     }
 
-    fun buildXrayChainConfigOrNull(
+    fun buildXrayChainConfigOutcome(
         entrySpec: ProxyOutboundSpec,
         exitSpec: ProxyOutboundSpec,
         options: XrayBuildOptions,
-    ): String? {
+    ): NativeCallOutcome<String?>? {
         if (!isNativeAvailable) return null
         return try {
             val entryJson = json.encodeToString(entrySpec)
             val exitJson = json.encodeToString(exitSpec)
             val optionsJson = json.encodeToString(NativeXrayBuildOptionsDto.serializer(), options.toDto())
-            val outcome = decodeEnvelope(
+            decodeEnvelope(
                 nativeBuildXrayChainConfig(entryJson, exitJson, optionsJson),
                 String.serializer(),
-            ) ?: return null
-            (outcome as? NativeCallOutcome.Success)?.value?.takeIf { it.isNotBlank() }
+            )
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun buildXrayChainConfigOrNull(
+        entrySpec: ProxyOutboundSpec,
+        exitSpec: ProxyOutboundSpec,
+        options: XrayBuildOptions,
+    ): String? {
+        return (buildXrayChainConfigOutcome(entrySpec, exitSpec, options) as? NativeCallOutcome.Success)
+            ?.value
+            ?.takeIf { it.isNotBlank() }
+    }
+
+    fun buildSingBoxChainConfigOutcome(
+        entrySpec: ProxyOutboundSpec,
+        exitSpec: ProxyOutboundSpec,
+        options: BuildConfigOptions,
+    ): NativeCallOutcome<String?>? {
+        if (!isNativeAvailable) return null
+        return try {
+            val entryJson = json.encodeToString(entrySpec)
+            val exitJson = json.encodeToString(exitSpec)
+            val optionsJson = json.encodeToString(NativeSingBoxBuildOptionsDto.serializer(), options.toDto())
+            decodeEnvelope(
+                nativeBuildSingBoxChainConfig(entryJson, exitJson, optionsJson),
+                String.serializer(),
+            )
         } catch (_: Throwable) {
             null
         }
@@ -649,19 +693,9 @@ object RustCoreBridge {
         exitSpec: ProxyOutboundSpec,
         options: BuildConfigOptions,
     ): String? {
-        if (!isNativeAvailable) return null
-        return try {
-            val entryJson = json.encodeToString(entrySpec)
-            val exitJson = json.encodeToString(exitSpec)
-            val optionsJson = json.encodeToString(NativeSingBoxBuildOptionsDto.serializer(), options.toDto())
-            val outcome = decodeEnvelope(
-                nativeBuildSingBoxChainConfig(entryJson, exitJson, optionsJson),
-                String.serializer(),
-            ) ?: return null
-            (outcome as? NativeCallOutcome.Success)?.value?.takeIf { it.isNotBlank() }
-        } catch (_: Throwable) {
-            null
-        }
+        return (buildSingBoxChainConfigOutcome(entrySpec, exitSpec, options) as? NativeCallOutcome.Success)
+            ?.value
+            ?.takeIf { it.isNotBlank() }
     }
 
     fun parseRoutingProfileOutcome(input: String): NativeCallOutcome<NativeParsedRoutingProfileDto?>? {

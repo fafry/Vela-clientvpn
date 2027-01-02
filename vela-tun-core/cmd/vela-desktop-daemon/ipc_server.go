@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -21,26 +22,33 @@ const (
 
 // ipcRequest represents a single line-delimited JSON-RPC command sent to the service.
 type ipcRequest struct {
-	ID       string `json:"id,omitempty"`
-	Method   string `json:"method"`
-	Mode     string `json:"mode,omitempty"`
-	Protocol string `json:"protocol,omitempty"`
-	Config   string `json:"config,omitempty"`
+	ID         string   `json:"id,omitempty"`
+	Method     string   `json:"method"`
+	Mode       string   `json:"mode,omitempty"`
+	Protocol   string   `json:"protocol,omitempty"`
+	Config     string   `json:"config,omitempty"`
+	KillSwitch bool     `json:"killSwitch,omitempty"`
+	ServerIPs  []string `json:"serverIps,omitempty"`
 }
 
 // ipcResponse represents a single line-delimited JSON-RPC response from the service.
 type ipcResponse struct {
-	ID       string `json:"id,omitempty"`
-	OK       bool   `json:"ok"`
-	Error    string `json:"error,omitempty"`
-	Version  string `json:"version,omitempty"`
-	Running  bool   `json:"running"`
-	Mode     string `json:"mode,omitempty"`
-	Protocol string `json:"protocol,omitempty"`
-	RxBytes  uint64 `json:"rxBytes,omitempty"`
-	TxBytes  uint64 `json:"txBytes,omitempty"`
-	RxBps    uint64 `json:"rxBps,omitempty"`
-	TxBps    uint64 `json:"txBps,omitempty"`
+	ID                string `json:"id,omitempty"`
+	OK                bool   `json:"ok"`
+	Error             string `json:"error,omitempty"`
+	Version           string `json:"version,omitempty"`
+	Running           bool   `json:"running"`
+	Mode              string `json:"mode,omitempty"`
+	Protocol          string `json:"protocol,omitempty"`
+	KillSwitchApplied bool   `json:"killSwitchApplied,omitempty"`
+	RxBytes           uint64 `json:"rxBytes,omitempty"`
+	TxBytes           uint64 `json:"txBytes,omitempty"`
+	RxBps             uint64 `json:"rxBps,omitempty"`
+	TxBps             uint64 `json:"txBps,omitempty"`
+}
+
+type bypassReporter interface {
+	BypassIPs() []netip.Addr
 }
 
 type serviceController struct {
@@ -54,6 +62,7 @@ type serviceController struct {
 	memLimitMB int
 	tracker    statsTracker
 	emitter    *jsonEmitter
+	ks         *daemonKillSwitch
 	starter    func(mode, protocol, configJSON, assetDir string, memLimitMB int, emitter *jsonEmitter) (activeSession, string, error)
 }
 
@@ -63,6 +72,7 @@ func newServiceController(assetDir string, memLimitMB int, emitter *jsonEmitter)
 		assetDir:   assetDir,
 		memLimitMB: memLimitMB,
 		emitter:    emitter,
+		ks:         newDaemonKillSwitch(),
 		starter:    startSession,
 	}
 }
@@ -184,6 +194,58 @@ func (c *serviceController) handleRequest(req ipcRequest) ipcResponse {
 		resp.Mode = mode
 		resp.Protocol = proto
 		resp.Version = version
+		if req.KillSwitch && mode == "tun" && c.ks != nil {
+			var ips []netip.Addr
+			if br, ok := sess.(bypassReporter); ok {
+				ips = br.BypassIPs()
+			}
+			// Never accept client-supplied serverIps (prevents arbitrary firewall allowlists).
+			if ksErr := c.ks.Enable(ips); ksErr != nil {
+				c.emitter.log("warning", "kill switch enable failed: "+redactSecrets(ksErr.Error()))
+			} else {
+				resp.KillSwitchApplied = true
+				c.emitter.log("info", "Kill Switch enabled by privileged service")
+			}
+		}
+		return resp
+
+	case "killswitch_enable":
+		c.opMu.Lock()
+		defer c.opMu.Unlock()
+		c.mu.Lock()
+		sess := c.session
+		mode := c.mode
+		c.mu.Unlock()
+		if sess == nil || mode != "tun" {
+			resp.Error = "kill switch requires an active TUN session"
+			return resp
+		}
+		var ips []netip.Addr
+		if br, ok := sess.(bypassReporter); ok {
+			ips = append(ips, br.BypassIPs()...)
+		}
+		if c.ks == nil {
+			resp.Error = "kill switch controller unavailable"
+			return resp
+		}
+		if err := c.ks.Enable(ips); err != nil {
+			resp.Error = redactSecrets(err.Error())
+			return resp
+		}
+		resp.OK = true
+		resp.KillSwitchApplied = true
+		return resp
+
+	case "killswitch_disable":
+		c.opMu.Lock()
+		defer c.opMu.Unlock()
+		if c.ks != nil {
+			if err := c.ks.Disable(); err != nil {
+				resp.Error = redactSecrets(err.Error())
+				return resp
+			}
+		}
+		resp.OK = true
 		return resp
 
 	case "stop":
@@ -213,6 +275,12 @@ func (c *serviceController) stopActiveUnlocked() {
 	c.mu.Unlock()
 	if sess != nil {
 		_ = sess.Stop()
+	}
+	// Restore firewall only after the tunnel session has stopped to avoid teardown leaks.
+	if c.ks != nil {
+		if err := c.ks.Disable(); err != nil && c.emitter != nil {
+			c.emitter.log("warning", "kill switch rollback failed: "+redactSecrets(err.Error()))
+		}
 	}
 }
 

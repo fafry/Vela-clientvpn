@@ -29,6 +29,11 @@ func lookupServiceGroupGid() int {
 
 func runServiceMode(assetDir string, memLimitMB int, emitter *jsonEmitter) error {
 	ctrl := newServiceController(assetDir, memLimitMB, emitter)
+	if ctrl.ks != nil {
+		if rErr := ctrl.ks.Disable(); rErr != nil {
+			emitter.log("warning", "stale kill switch recovery failed: "+redactSecrets(rErr.Error()))
+		}
+	}
 	allowedGid := lookupServiceGroupGid()
 
 	dir := filepath.Dir(linuxSocketPath)

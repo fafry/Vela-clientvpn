@@ -13,6 +13,8 @@ pub const ENCRYPTED_KDF: &str = "PBKDF2WithHmacSHA256";
 pub const DEFAULT_KDF_ITERATIONS: u32 = 150_000;
 pub const MIN_KDF_ITERATIONS: u32 = 100_000;
 pub const MAX_KDF_ITERATIONS: u32 = 2_000_000;
+const MAX_BACKUP_BYTES: usize = 16 * 1024 * 1024;
+const MAX_CIPHERTEXT_B64_BYTES: usize = 24 * 1024 * 1024;
 const SALT_BYTES: usize = 16;
 const IV_BYTES: usize = 12;
 const MIN_SCHEMA_VERSION: u32 = 1;
@@ -201,6 +203,9 @@ pub fn decrypt_backup(raw_json: &str, password: &str) -> Result<String, String> 
     if password.is_empty() {
         return Err("Введите пароль для расшифровки резервной копии".to_string());
     }
+    if raw_json.len() > MAX_CIPHERTEXT_B64_BYTES {
+        return Err("Файл резервной копии превышает допустимый размер (24 МБ)".to_string());
+    }
     let env: VelaEncryptedBackupDto = serde_json::from_str(raw_json)
         .map_err(|_| "Повреждённый зашифрованный файл резервной копии".to_string())?;
     if env.format != ENCRYPTED_FORMAT {
@@ -217,6 +222,9 @@ pub fn decrypt_backup(raw_json: &str, password: &str) -> Result<String, String> 
             "Небезопасное число итераций KDF: {} (допустимо {}..={})",
             env.iterations, MIN_KDF_ITERATIONS, MAX_KDF_ITERATIONS
         ));
+    }
+    if env.ciphertext.len() > MAX_CIPHERTEXT_B64_BYTES {
+        return Err("Зашифрованные данные превышают допустимый размер".to_string());
     }
 
     let salt = STANDARD
@@ -368,12 +376,21 @@ pub fn export_backup_from_state(
 }
 
 pub fn decode_backup_dto(raw_json: &str, password: Option<&str>) -> Result<VelaBackupDto, String> {
+    if raw_json.len() > MAX_CIPHERTEXT_B64_BYTES {
+        return Err("Файл резервной копии превышает допустимый размер (24 МБ)".to_string());
+    }
     let plain = if is_encrypted_backup(raw_json) {
         let pwd = password.unwrap_or("");
         decrypt_backup(raw_json, pwd)?
     } else {
+        if raw_json.len() > MAX_BACKUP_BYTES {
+            return Err("Незашифрованная резервная копия превышает допустимый размер (16 МБ)".to_string());
+        }
         raw_json.to_string()
     };
+    if plain.len() > MAX_BACKUP_BYTES {
+        return Err("Расшифрованная резервная копия превышает допустимый размер (16 МБ)".to_string());
+    }
 
     let obj: serde_json::Value =
         serde_json::from_str(&plain).map_err(|e| format!("Некорректный JSON копии: {e}"))?;

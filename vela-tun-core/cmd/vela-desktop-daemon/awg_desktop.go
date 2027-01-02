@@ -51,6 +51,7 @@ type desktopAwgSession struct {
 	dev          *awgdevice.Device
 	ifName       string
 	bypassRoutes []bypassRouteEntry
+	resolvedIPs  []netip.Addr
 	defaultRoute bool
 	enableIPv6   bool
 	stopped      bool
@@ -190,9 +191,10 @@ func startDesktopAwg(rawJSON string, emitter *jsonEmitter) (activeSession, error
 	}
 
 	sess := &desktopAwgSession{
-		dev:        dev,
-		ifName:     ifName,
-		enableIPv6: enableIPv6,
+		dev:         dev,
+		ifName:      ifName,
+		resolvedIPs: addrs,
+		enableIPv6:  enableIPv6,
 	}
 
 	// Add explicit bypass routes for ALL resolved IPv4 and IPv6 endpoint addresses
@@ -236,6 +238,23 @@ func (s *desktopAwgSession) Stats() (uint64, uint64) {
 		return 0, 0
 	}
 	return parseAwgStatsText(ipcText)
+}
+
+func (s *desktopAwgSession) BypassIPs() []netip.Addr {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.resolvedIPs) > 0 {
+		out := make([]netip.Addr, len(s.resolvedIPs))
+		copy(out, s.resolvedIPs)
+		return out
+	}
+	out := make([]netip.Addr, 0, len(s.bypassRoutes))
+	for _, r := range s.bypassRoutes {
+		if r.ip.IsValid() {
+			out = append(out, r.ip)
+		}
+	}
+	return out
 }
 
 func (s *desktopAwgSession) Stop() error {
